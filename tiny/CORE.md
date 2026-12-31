@@ -749,8 +749,8 @@ repeat each time `walk` calls
 itself. The compiler finds these calls as it walks the blocks backwards
 to find calls inside loops.
 
-To limit the space needed for the copy, the compiler keeps bodies over 200
-instructions out of line. It also keeps counted loops separate so they
+To limit the space needed for the copy, the compiler normally keeps bodies over
+200 instructions out of line. It also keeps counted loops separate so they
 have the registers that the caller's values would take.
 
 When each block jumps to the next, the copy can use the arguments of a
@@ -780,10 +780,14 @@ through the original join, where the caller can take them apart.
 
 A search needs one outside call and a test that still has both arms after
 substitution. For example, the item or fallback in `xs.get(i).ok_or(0)`
-reaches the comparison as a block parameter. A function that ends with
-such a loop can pass it on to its own callers if the total cost across
-sites fits the copy limit. The search tests inside the body, so its back
-edge jumps without a test.
+reaches the comparison as a block parameter. After the search, the function can still
+read the item it found. The inliner can copy both into callers when
+their total cost across call sites fits the copy limit.
+
+When the search leads to a chain of edits to a packed list, a single
+caller can take both without duplicating either. The inliner allows up to
+300 instructions for the body and a cost of 200 for the copy. The search
+tests inside the body, so its back edge jumps without a test.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too
@@ -801,7 +805,8 @@ record needs no allocation.
 When copying word arithmetic the compiler can see constants that were
 arguments before. In `(x + a) + b` with two known offsets it adds them
 once at compile time, wrapping at the word size. Equal word expressions
-close together in a block can use the same result.
+close together in a block can use the same result. A bit for each of
+256 slots lets the compiler clear the table in four words.
 
 In pure code, two nearby calls to `at(xs, i)` can share one bounds check and
 one load. When building a block, the compiler reuses a scalar result if the
@@ -1172,7 +1177,9 @@ receives a bit for each operand that it has to release. After `n > 0`, only one 
 the two paths can have a large `n`, so the other doesn't release it.
 
 A number read from a list or record that something else keeps alive borrows its
-reference. It gets its own when something stores or returns it.
+reference. It gets its own when something stores or returns it. A read
+can still borrow through a join with a literal fallback. The literal
+lives until the program exits.
 
 A list or record remembers whether it has ever stored a large number. The kind in
 its header is zero until then, so releasing or copying one with only small numbers
@@ -1227,6 +1234,10 @@ arguments or more than 64 values has a frame from the start.
 A comparison puts a small integer constant on the right. For example,
 `2 < xs.size()` becomes `xs.size() > 2`, so x86-64 can compare the length
 in memory with 2 in a single instruction.
+
+When a jump supplies a known flag or tag for the next test, it can go
+straight to the chosen arm. The jump still puts the other arguments in
+the places that the arm expects.
 
 In `xs.get(i).ok_or(0)`, the constant for a missing item goes after the function,
 with the slow paths of arithmetic. A read inside the list then takes no jump.
