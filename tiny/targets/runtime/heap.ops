@@ -6,6 +6,8 @@ const LIMIT_ADDRESS = 24;
 const MAPPED = 32;
 const CONSTANTS = 40;
 const OUTPUT_USED = 48;
+# The empty list uses bytes 56 to 79 of the zeroed heap state.
+const EMPTY = 72;
 const SMALL_MAX = 1024;
 const KEEP_LOG = 25;
 # The word before the count says what a value refers to. In a list of numbers it

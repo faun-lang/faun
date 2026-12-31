@@ -80,7 +80,15 @@ fn suffix(list, start, stride) {
             return rest;
         }
     }
+    if start == load(list) { return empty_tail(list); }
     return drop_first(list, start, stride);
+}
+
+# Every empty tail can use the same zero length and literal count.
+fn empty_tail(list) {
+    drop(list);
+    store(heap + EMPTY - 8, -1);
+    return heap + EMPTY;
 }
 
 # A private suffix slides the header along. The first drop of less than
