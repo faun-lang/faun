@@ -1,6 +1,6 @@
 //! List lengths, indices and natural items before inlining. A function can
 //! have a bound on a parameter even when its callers pass different values.
-use super::{Bin, Body, End, Functions, Host, Inst, Repr, Val, wide};
+use super::{Args, Bin, Body, End, Functions, Host, Inst, Repr, Val, wide};
 use crate::check::{FAILED, NAT, NATS, NUMS, TRY_NAT, payload};
 use crate::range::Range;
 use crate::range::{Contents, FIELDS};
@@ -251,18 +251,21 @@ impl Lengths {
         }
     }
 
+    /// A record can reach a read through a list, a recursive call or
+    /// another record. Include all its constructors in the same proof.
+    fn record(&mut self, f: Body<'_>, base: usize, v: Val, args: Args) {
+        for (i, &x) in f.args(args).iter().enumerate() {
+            let ty = f.repr[x.index()];
+            if matches!(ty, Repr::NUMERAL | Repr::WORD) || ty.number() {
+                self.natural(self.field(f.repr[v.index()], i), x + base, ty);
+            }
+        }
+    }
+
     fn write(&mut self, f: Body<'_>, base: usize, v: Val, inst: Inst) {
         let list = match inst {
             Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
-            Inst::Record(args) => {
-                for (i, &x) in f.args(args).iter().enumerate() {
-                    let ty = f.repr[x.index()];
-                    if matches!(ty, Repr::NAT | Repr::NUMERAL | Repr::WORD) || ty.number() {
-                        self.natural(self.field(f.repr[v.index()], i), x + base, ty);
-                    }
-                }
-                return;
-            }
+            Inst::Record(args) => return self.record(f, base, v, args),
             Inst::Literal(..) | Inst::Host(..) => v,
             _ => return,
         };
