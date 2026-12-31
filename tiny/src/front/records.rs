@@ -2,7 +2,7 @@
 use super::{DefId, Front, Value, boxed::untyped};
 use crate::{
     check::{
-        BOOL, END_LIST, END_RECORD, ERRORS, INT, INTS, NAMED, NUM, RECORD, RESULT, TEXT, Ty,
+        BOOL, END_LIST, END_RECORD, ERRORS, INT, INTS, NAMED, NUM, RECORD, RESULT, TEXT, TEXTS, Ty,
         numerals, scalar,
     },
     index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
@@ -195,7 +195,7 @@ impl<'a> Front<'a, '_> {
     /// known.
     fn holds(&mut self, t: Ty, values: &[(&'a str, Value)]) -> bool {
         let file = self.frame.file;
-        let plain = |t: Ty| matches!(t, TEXT | INT..=BOOL | INTS..=END_LIST);
+        let plain = |t: Ty| matches!(t, TEXT | TEXTS | INT..=BOOL | INTS..=END_LIST);
         let known = |t: Ty| plain(t) && t != NUM && !numerals(t);
         let fields = file.layouts().find(|l| l.0 == t);
         fields.is_some_and(|(_, fields)| {

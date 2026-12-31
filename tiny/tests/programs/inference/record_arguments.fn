@@ -1,0 +1,7 @@
+# count: 0, 1, 2
+size : {args: List(Str)} -> Nat
+size(input) -> input.args.size()
+
+count(input) -> size({args: input.args.drop(1).map(|_| "x")})
+
+main!(host) -> host.run!(count)
