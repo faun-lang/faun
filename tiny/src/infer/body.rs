@@ -102,7 +102,8 @@ impl<'a> Infer<'a> {
             if let Some(name) = self.terms.conflict {
                 let message = format!("incompatible fields of `{name}` ({reason})");
                 self.conflict
-                    .get_or_insert((self.body.file, self.body.at, message));
+                    .get_or_insert_with(|| (self.body.file, self.body.at, message.clone()));
+                return self.fail(message);
             }
             self.fail(reason);
         }
@@ -404,16 +405,18 @@ impl<'a> Infer<'a> {
             }
             (Term::Tags(..), Term::Tags(..)) => {
                 let ((ours, end), (theirs, rest)) = (self.terms.row(from), self.terms.row(to));
-                let subset = ours.iter().all(|a| theirs.iter().any(|b| a.0 == b.0));
-                if rest != Terms::CLOSED || subset && end != rest {
+                if rest != Terms::CLOSED || end != rest {
                     return self.equate(to, from);
                 }
-                // The code generator reports a tag that the signature leaves out.
                 for (name, types) in ours {
-                    if let Some((_, others)) = theirs.iter().find(|t| t.0 == name) {
-                        for (x, y) in types.range().zip(others.range()) {
-                            self.equate(self.terms.part(x), self.terms.part(y));
-                        }
+                    let Some((_, others)) = theirs.iter().find(|t| t.0 == name) else {
+                        return self.fail(format!("result has no tag `{name}`"));
+                    };
+                    if types.len() != others.len() {
+                        return self.fail(format!("wrong number of fields in `{name}`"));
+                    }
+                    for (x, y) in types.range().zip(others.range()) {
+                        self.equate(self.terms.part(x), self.terms.part(y));
                     }
                 }
             }

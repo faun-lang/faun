@@ -392,7 +392,7 @@ impl<'a> Infer<'a> {
 
     fn needs_caller(&self, def: usize) -> bool {
         let (index, at) = self.indexed(def);
-        index.functions()[at].needs_caller()
+        index.functions()[at].needs_inference()
     }
 
     fn lacks_signature(&self, def: usize) -> bool {

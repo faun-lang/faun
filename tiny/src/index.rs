@@ -425,6 +425,10 @@ impl Def {
     pub(crate) const fn needs_caller(self) -> bool {
         self.patterns & NEEDS_CALLER != 0
     }
+    /// Tag sets are erased by the time the code generator checks a call.
+    pub(crate) const fn needs_inference(self) -> bool {
+        self.needs_caller() || self.fails() || self.ends()
+    }
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
     }
@@ -1820,7 +1824,7 @@ impl<'a> Index<'a> {
 
     /// Whether this file has expectations or needs the types of callers.
     pub(crate) fn needs_caller(&self) -> bool {
-        self.expects || self.functions().iter().any(|d| d.needs_caller())
+        self.expects || self.functions().iter().any(|d| d.needs_inference())
     }
 
     /// Whether some function or constant needs an inferred signature.
