@@ -58,6 +58,7 @@ enum Source {
     Value(Val),
     Add(Val, Val),
     Width(Bin, Val, Val),
+    Limit(Val),
     Sub(Val, Val),
     Min(Val, Val),
     Slice(Val, Val, Val),
@@ -69,6 +70,11 @@ impl Source {
         let min = |a: u32, b| Some(a.min(b));
         match *self {
             Self::Value(x) => get(x),
+            Self::Limit(x) => match get(x) {
+                Open => Open,
+                a if a.bits() <= 61 => Bits(a.bits()),
+                _ => Unknown,
+            },
             Self::Width(op, a, b) => {
                 let (a, b) = (get(a), get(b));
                 if a == Open || b == Open {
@@ -183,6 +189,9 @@ impl Lengths {
                 if ty == Repr::NAT && f.repr[x.index()].ty() == NATS =>
             {
                 Source::Value(self.items())
+            }
+            Inst::Binary(Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr, a, _) if ty == Repr::NAT => {
+                Source::Limit(a + base)
             }
             Inst::Binary(op @ (Bin::Mul | Bin::Add), a, b) if ty == Repr::NAT => {
                 Source::Width(op, a + base, b + base)
@@ -417,6 +426,18 @@ impl Functions {
             for (i, slot) in self.share.contents.fields.iter_mut().enumerate() {
                 if let Bits(bits) = lengths.sizes[count - FIELDS - 1 + i] {
                     *slot = Some(Range::new(0, (1 << bits) - 1));
+                }
+            }
+            for entry in &mut self.table {
+                let body = wide(entry.body);
+                let base = self.all.start(body)[0];
+                let f = self.all.get(body);
+                for p in f.blocks[0].params().take(64) {
+                    if f.repr[p.index()] == Repr::NAT
+                        && lengths.sizes[base + p.index()].bits() <= 61
+                    {
+                        entry.large &= !p.bit();
+                    }
                 }
             }
             self.out.bounds = lengths.sizes;
