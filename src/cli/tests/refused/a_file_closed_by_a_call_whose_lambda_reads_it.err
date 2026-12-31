@@ -1,0 +1,9 @@
+error: this `InputFile` is already passed to `close_then!`
+ --> a_file_closed_by_a_call_whose_lambda_reads_it.fn:3:21
+  |
+3 |   close_then!(file, |_| host.println!("${file.read_some!(1)}"))
+  |               ----  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ used again here
+  |               |
+  |               `close_then!` closes or returns it
+  |
+  = note: a resource is closed or returned once
