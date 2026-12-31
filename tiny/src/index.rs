@@ -1730,7 +1730,12 @@ impl<'a> Index<'a> {
             Ok(())
         };
         check(sig.name, sig.ty)?;
-        self.positions(batch.tree, sig.ty, true, sig.constraints.is_empty())?;
+        self.positions(
+            batch.tree,
+            sig.ty,
+            signature::Position::Output,
+            sig.constraints.is_empty(),
+        )?;
         for &constraint in &batch.tree[sig.constraints] {
             self.check_bound(batch.tree, constraint)?;
             if let ast::Constraint::Member { member, ty, .. } = constraint {

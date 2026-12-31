@@ -214,14 +214,14 @@ impl<'a> Index<'a> {
         &self,
         tree: &Tree,
         ty: ast::SignatureType,
-        gives: bool,
+        result: Position,
         holes: bool,
     ) -> Result<(), Diagnostic> {
-        use Position::{Argument, Input, Output, Parameter};
-        let (arg, result) = if gives {
-            (Parameter, Output)
+        use Position::{Argument, Output, Parameter};
+        let arg = if matches!(result, Output) {
+            Parameter
         } else {
-            (Argument, Input)
+            Argument
         };
         for &p in &tree[ty.parameters] {
             self.position(tree, p, arg, holes)?;
@@ -235,7 +235,9 @@ impl<'a> Index<'a> {
         bound: ast::Constraint,
     ) -> Result<(), Diagnostic> {
         let (name, args) = match bound {
-            ast::Constraint::Member { ty, .. } => return self.positions(tree, ty, false, false),
+            ast::Constraint::Member { ty, .. } => {
+                return self.positions(tree, ty, Position::Input, false);
+            }
             ast::Constraint::Alias {
                 name, arguments, ..
             } => (name, &tree[arguments]),
