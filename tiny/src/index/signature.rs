@@ -152,7 +152,105 @@ fn has_variable(source: &str, tree: &Tree, id: TypeId) -> bool {
     }
 }
 
+/// A caller chooses the rest of a row. Only a parameter may be a
+/// function, and the arguments passed to that function reverse direction.
+#[derive(Clone, Copy)]
+pub(super) enum Position {
+    Parameter,
+    Argument,
+    Input,
+    Output,
+}
+
 impl<'a> Index<'a> {
+    pub(super) fn position(
+        &self,
+        tree: &Tree,
+        id: TypeId,
+        at: Position,
+        holes: bool,
+    ) -> Result<(), Diagnostic> {
+        use Position::{Argument, Input, Output, Parameter};
+        use ast::Type as T;
+        let gives = matches!(at, Output | Argument);
+        let nested = if gives { Output } else { Input };
+        let data = |&t| self.position(tree, t, nested, holes);
+        match tree[id] {
+            T::Function {
+                parameters, result, ..
+            } if matches!(at, Parameter | Argument) => {
+                let arg = if gives { Parameter } else { Argument };
+                for &p in &tree[parameters] {
+                    self.position(tree, p, arg, holes)?;
+                }
+                data(&result)
+            }
+            T::Function { span, .. } => Err(self.at(span, "a function type must be a parameter")),
+            T::Hole { span } if !holes => Err(self.at(span, "no type hole is allowed here")),
+            T::Hole { .. } => Ok(()),
+            T::Record { open: true, .. } | T::Variants { open: true, .. } if gives => Err(self.at(
+                tree[id].span(),
+                "the caller cannot choose the rest of this type",
+            )),
+            T::Named {
+                name, arguments, ..
+            } => {
+                let word = name.text(self.source);
+                if self.constraints.iter().any(|a| a.0 == word) {
+                    return Err(self.at(name.0, "a set of bounds belongs in a where clause"));
+                }
+                tree[arguments].iter().try_for_each(data)
+            }
+            T::Tuple { members, .. } => tree[members].iter().try_for_each(data),
+            T::Record { fields, .. } => tree[fields].iter().try_for_each(|f| data(&f.ty)),
+            T::Variants { constructors, .. } => tree[constructors]
+                .iter()
+                .flat_map(|c| &tree[c.fields])
+                .try_for_each(data),
+        }
+    }
+
+    pub(super) fn positions(
+        &self,
+        tree: &Tree,
+        ty: ast::SignatureType,
+        gives: bool,
+        holes: bool,
+    ) -> Result<(), Diagnostic> {
+        use Position::{Argument, Input, Output, Parameter};
+        let (arg, result) = if gives {
+            (Parameter, Output)
+        } else {
+            (Argument, Input)
+        };
+        for &p in &tree[ty.parameters] {
+            self.position(tree, p, arg, holes)?;
+        }
+        self.position(tree, ty.result, result, holes)
+    }
+
+    pub(super) fn check_bound(
+        &self,
+        tree: &Tree,
+        bound: ast::Constraint,
+    ) -> Result<(), Diagnostic> {
+        let (name, args) = match bound {
+            ast::Constraint::Member { ty, .. } => return self.positions(tree, ty, false, false),
+            ast::Constraint::Alias {
+                name, arguments, ..
+            } => (name, &tree[arguments]),
+        };
+        for bound in self.alias_bounds(name.text(self.source)) {
+            let argument = args
+                .get(bound.variable)
+                .and_then(|&id| named(self.source, tree[id]));
+            if !argument.is_some_and(|(n, a)| n.starts_with(char::is_lowercase) && a.is_empty()) {
+                return Err(self.at(name.0, "a bound needs a type variable"));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn signature(&self, d: Def) -> Option<Signature<'_>> {
         let types = self.signatures.get(wide(d.signature.checked_sub(1)?)..)?;
         Some(Signature {
@@ -855,6 +953,12 @@ impl<'a> Index<'a> {
         // on the same variable can share bounds. Count the larger one.
         let mut costs = rustc_hash::FxHashMap::default();
         for &c in &tree[a.constraints] {
+            self.check_bound(tree, c)?;
+            if let ast::Constraint::Alias { name, .. } = c
+                && name.text(self.source) == a.name.text(self.source)
+            {
+                return Err(self.at(name.0, "recursive set of bounds"));
+            }
             if let ast::Constraint::Alias {
                 name, arguments, ..
             } = c

@@ -1730,7 +1730,9 @@ impl<'a> Index<'a> {
             Ok(())
         };
         check(sig.name, sig.ty)?;
+        self.positions(batch.tree, sig.ty, true, sig.constraints.is_empty())?;
         for &constraint in &batch.tree[sig.constraints] {
+            self.check_bound(batch.tree, constraint)?;
             if let ast::Constraint::Member { member, ty, .. } = constraint {
                 check(member, ty)?;
             }
@@ -1886,6 +1888,15 @@ impl<'a> Index<'a> {
             }
         }
         let first = self.constructors.len();
+        let check = |t| self.position(tree, t, signature::Position::Output, false);
+        match d.representation {
+            DataRepresentation::Wrapper(t) => check(t)?,
+            DataRepresentation::Sum(cs) => {
+                for &t in tree[cs].iter().flat_map(|c| &tree[c.fields]) {
+                    check(t)?;
+                }
+            }
+        }
         let ty = match d.representation {
             DataRepresentation::Wrapper(t)
                 if d.params.is_empty() && matches!(tree[t], ast::Type::Record { .. }) =>

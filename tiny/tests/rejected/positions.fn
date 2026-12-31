@@ -1,0 +1,20 @@
+# error: a function type must be a parameter at main.fn:1:13
+f : Nat -> (Nat -> Nat)
+f(n) -> n
+main!(host) -> host.exit!(0)
+
+# error: the caller cannot choose the rest of this type at main.fn:1:10
+apply : ({x: Nat, *} -> Nat) -> Nat
+apply(f) -> f({x: 1})
+main!(host) -> host.exit!(0)
+
+# error: no type hole is allowed here at main.fn:1:14
+shown : a -> _ where a.inspect : a -> Str
+shown(x) -> x.inspect()
+main!(host) -> host.exit!(0)
+
+# error: a bound needs a type variable at main.fn:2:25
+Nought(a) = where a.zero : a
+pick : Nat -> Nat where Nought(Nat)
+pick(x) -> x
+main!(host) -> host.exit!(0)
