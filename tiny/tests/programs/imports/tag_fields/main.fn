@@ -1,0 +1,7 @@
+import jobs {count, make}
+main!(host) -> (
+  work = make(3)
+  a = count({job: Ready(work), next: Idle})
+  host.println!("${a}")
+  host.exit!(0)
+)

@@ -105,7 +105,7 @@ impl<'a> Front<'a, '_> {
         let (_, fields) = self.home(t)?.layouts().find(|l| l.0 == t)?;
         let place = fields.iter().find(|f| f.0 == name)?.1;
         if place == ERRORS {
-            let errors = self.set_in_field(t, (name, NAMED_FIELD));
+            let errors = self.set_in_field(Some(t), (name, NAMED_FIELD));
             let value = self.frame.tokens.get(self.frame.at + 1)?.start;
             self.place_errors = errors.map(|errors| (value, errors));
         }

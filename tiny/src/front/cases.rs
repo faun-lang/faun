@@ -13,7 +13,7 @@ use crate::{
         BOOL, BYTES, ERRORS, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64,
         integer, variable,
     },
-    index::{Constructor, SCHEMA},
+    index::{Constructor, NAMED_FIELD, SCHEMA},
     ssa::{Bin, BlockId, Host, Inst, Val, narrow},
     standard::ty,
 };
@@ -1151,6 +1151,18 @@ impl<'a> Front<'a, '_> {
         let place = self.written_place().or(compared);
         if place == Some(ERRORS) {
             return self.shared_error(name, self.place_errors());
+        }
+        // In `{stdout: ToPipe(w)}`, a record from another file can give
+        // the set of tags even before the call decides the record's type.
+        if place.is_none()
+            && let [.., field, colon, _] = &self.frame.tokens[..self.frame.at]
+            && (field.kind, colon.kind) == (Ident, Colon)
+            && let Some(set) =
+                self.set_in_field(None, (field.text(self.frame.file.source), NAMED_FIELD))
+            && let Some(c) = self.shared_error(name, Some(set))
+            && self.one_of(c.name).is_some_and(|bit| bit & set != 0)
+        {
+            return Some(c);
         }
         let wanted = if let Some(place) = place {
             place

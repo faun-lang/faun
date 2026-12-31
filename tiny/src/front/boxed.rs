@@ -992,21 +992,23 @@ impl<'a> Front<'a, '_> {
         if scalar(value.1) || !holds || self.own_errors(value).is_some() {
             return;
         }
-        let errors = self.set_in_field(owner, place);
+        let errors = self.set_in_field(Some(owner), place);
         if errors.is_some() {
             self.set_own_errors(value, errors);
         }
     }
 
     /// The errors that a declaration gives for a field.
-    pub(super) fn set_in_field(&mut self, owner: Ty, place: (&str, u32)) -> Option<Errors> {
-        let owner = self.types.template(owner);
+    pub(super) fn set_in_field(&mut self, owner: Option<Ty>, place: (&str, u32)) -> Option<Errors> {
+        let owner = owner.map(|t| self.types.template(t));
         let files = self.files[..self.sources].iter();
         let all = files.flat_map(|f| f.fields.iter().map(move |field| (f, field)));
         let same = all.filter(|(_, field)| field.place == place);
         let same: Vec<_> = same.collect();
-        let known = same.iter().any(|(_, field)| field.owner == owner);
-        let same = same.iter().filter(|(_, f)| !known || f.owner == owner);
+        let known = same.iter().any(|(_, field)| Some(field.owner) == owner);
+        let same = same
+            .iter()
+            .filter(|(_, f)| !known || Some(f.owner) == owner);
         let mut sets = same.map(|(f, field)| self.set_bits(f, field.set));
         let first = sets.next().flatten()?;
         sets.all(|set| set == Some(first)).then_some(first)

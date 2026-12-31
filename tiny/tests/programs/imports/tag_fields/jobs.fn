@@ -1,0 +1,9 @@
+export {Queue, count, make}
+Job : [Job(Nat)]
+Queue = {job: [Idle, Ready(Job)], next: [Idle, Ready(Job)]}
+make : Nat -> Job
+make(n) -> Job(n)
+count({job, next: _}) -> job is (
+  Ready(Job(n)) then n
+  _ then 0
+)
