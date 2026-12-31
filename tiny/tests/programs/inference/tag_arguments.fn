@@ -1,0 +1,6 @@
+# count: 0, 1
+main!(host) -> (
+  xs = List.repeat(Ready, host.args!().size())
+  host.println!("${xs}")
+  host.exit!(0)
+)

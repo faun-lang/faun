@@ -511,6 +511,8 @@ impl<'a> Infer<'a> {
             Some(name) => {
                 let ty = self.argument();
                 self.require(Constraint::Tag { name, ty });
+                let at = self.body.tree[id].span.start;
+                self.defs[self.body.def].empties.push((at, ty));
                 ty
             }
             None => self.value(id),
