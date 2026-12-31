@@ -828,7 +828,11 @@ impl<'a> Infer<'a> {
             && let [value] = tree[args]
             && name.text(source) == "dbg"
         {
-            return self.expr(value);
+            let t = self.expr(value);
+            let shown = self.method_of(t, "inspect", &[t]);
+            let text = self.library(ty::STR, &[]);
+            self.equate(shown, text);
+            return t;
         }
         if let Some(name) = self.tag_name(function) {
             let args = self.exprs(args);

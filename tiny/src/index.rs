@@ -64,6 +64,7 @@ pub(crate) struct Methods<'a> {
     pub(crate) body: Range<usize>,
     pub(crate) equality: bool,
     pub(crate) ordered: bool,
+    pub(crate) printable: bool,
     pub(crate) names: FxHashMap<&'a str, DefId>,
 }
 
@@ -349,6 +350,7 @@ type ErrorSet<'a> = Vec<(&'a str, usize)>;
     reason = "facts that don't exclude each other"
 )]
 pub(crate) struct Index<'a> {
+    pub(crate) trace: bool,
     pub(crate) library: bool,
     pub(crate) prelude: Prelude<'a>,
     /// The file that `source` is from, unless `origin` is set.
@@ -441,6 +443,8 @@ const ENDS: u8 = 16;
 const OPEN: u8 = 32;
 /// A tag set can be nested too deeply to have a slot of its own.
 const NESTED_SET: u8 = 64;
+/// Checking a dbg call needs the source type of its argument.
+const DEBUG: u8 = 128;
 
 impl Def {
     fn new(start: usize, end: usize, arity: u16) -> Self {
@@ -473,7 +477,7 @@ impl Def {
     }
     /// Tag sets are erased by the time the code generator checks a call.
     pub(crate) const fn needs_inference(self) -> bool {
-        self.needs_caller() || self.patterns & (FAILS | ENDS | NESTED_SET) != 0
+        self.needs_caller() || self.patterns & (FAILS | ENDS | NESTED_SET | DEBUG) != 0
     }
     pub(crate) const fn matched(self) -> bool {
         self.patterns & MATCHED != 0
@@ -1842,6 +1846,16 @@ impl<'a> Index<'a> {
         }
     }
 
+    pub(crate) fn debug_call(&mut self, at: u32) {
+        let tokens = &self.tokens;
+        for d in &mut self.defs[..self.lambda_start] {
+            if tokens[d.start()].start <= at && tokens[d.end()].start > at {
+                d.patterns |= DEBUG;
+                break;
+            }
+        }
+    }
+
     /// The functions and constants, without the lambdas.
     pub(crate) fn functions(&self) -> &[Def] {
         &self.defs[..self.lambda_start]
@@ -1968,6 +1982,7 @@ impl<'a> Index<'a> {
             names: std::mem::take(&mut self.names),
             equality: false,
             ordered: false,
+            printable: false,
         });
     }
 
@@ -1981,12 +1996,13 @@ impl<'a> Index<'a> {
         let tree = batch.tree;
         self.enter_methods(d, *cursor, ty);
         let (mut signature, mut more) = (None, false);
-        let (mut equality, mut ordered) = (false, false);
+        let (mut equality, mut ordered, mut printable) = (false, false, false);
         for method in &tree[d.methods] {
             match method {
                 MethodItem::Signature(s) => {
                     equality |= s.name.text(self.source) == "equals";
                     ordered |= s.name.text(self.source) == "compare";
+                    printable |= s.name.text(self.source) == "inspect";
                     signature = Some(*s);
                 }
                 MethodItem::Expect(c) => {
@@ -2003,6 +2019,7 @@ impl<'a> Index<'a> {
         methods.body.end = *cursor;
         methods.equality = equality || ordered;
         methods.ordered = ordered;
+        methods.printable = printable || self.names.contains_key("inspect");
         std::mem::swap(&mut methods.names, &mut self.names);
         if equality && ordered {
             return Err(self.at(d.span, "compare already supplies equals"));

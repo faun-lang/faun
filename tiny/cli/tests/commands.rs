@@ -447,3 +447,41 @@ main!(h) -> h.exit!(0)
     assert_eq!(status, 1);
     assert!(message.contains("earlier file argument"), "{message}");
 }
+
+#[test]
+fn dbg_writes_during_run_and_is_silent_in_the_executable() {
+    let folder = Folder::new("debug");
+    folder.write(
+        "main.fn",
+        include_str!("../../../src/cli/tests/warned/a_dbg_left_in.fn"),
+    );
+    let (status, out, err) = folder.run(&["run"]);
+    assert_eq!((status, out.as_str()), (0, "8\n"));
+    assert!(
+        err.ends_with("[main.fn:5] \"started\" = started\n[main.fn:2] n * 2 = 8  (n = 4)\n"),
+        "{err}"
+    );
+    let (status, _, warnings) = folder.run(&["build", "-o", "built"]);
+    assert_eq!(status, 0);
+    assert_eq!(
+        warnings.matches("warning: this `dbg` is left in").count(),
+        2
+    );
+    let result = Command::new(folder.0.join("built")).output().unwrap();
+    assert_eq!(result.stdout, b"8\n");
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn dbg_needs_inspect_in_an_unused_definition() {
+    let folder = Folder::new("debug-unused");
+    folder.write(
+        "main.fn",
+        "Shape : [Dot, Box(Nat)]\nshow(n) -> dbg(Box(n))\nmain!(host) -> host.exit!(0)\n",
+    );
+    for command in ["check", "run", "build"] {
+        let (status, _, err) = folder.run(&[command]);
+        assert_eq!(status, 1, "{err}");
+        assert!(err.contains("no member inspect"), "{err}");
+    }
+}

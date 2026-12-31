@@ -5,7 +5,7 @@ use crate::check::{
     BOOL, BYTES, F64, FAILED, HOST, LONGS, RECORD, STATUS, STRIDE, TEXT, TEXTS, TRY, Ty, U8, U16,
     U32, U64, integer, variable,
 };
-use crate::ssa::{Bin, Host, Inst, Val};
+use crate::ssa::{Bin, Host, Inst, Val, wide};
 use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EffectIdent, Ident, InterpolationEnd, InterpolationStart, KwElse,
@@ -13,6 +13,89 @@ use faun_syntax::lex::Kind::{
 };
 
 impl Front<'_, '_> {
+    #[cold]
+    pub(super) fn debug_call(&mut self, next: u16) -> Option<Value> {
+        self.eat(CallParen)?;
+        let file = self.frame.file;
+        let start = self.frame.at;
+        let value = self.expr(next)?;
+        let tokens = &self.frame.tokens[start..self.frame.at];
+        self.end_args()?;
+        if file.trace {
+            let text = file.source;
+            let offset = wide(self.frame.tokens[start - 2].start);
+            let line = text[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
+            let path = file.path?.file_name()?.to_string_lossy();
+            let expr = &text[wide(tokens.first()?.start)..wide(tokens.last()?.end)];
+            let header = format!("[{path}:{line}] {expr} = ");
+            let header = self.ssa.literal(header.bytes().map(i64::from), TEXT);
+            let shown = self.shown(value, false)?;
+            let mut line = self.ssa.host(Host::Concat, &[header, shown], TEXT);
+            if tokens.len() > 1 {
+                line = self.debug_locals(line, tokens)?;
+            }
+            let line = self.add_text(line, "\n");
+            self.ssa.host(Host::ReportError, &[line], U64);
+        }
+        Some(value)
+    }
+
+    fn debug_locals(&mut self, mut line: Val, tokens: &[faun_syntax::lex::Token]) -> Option<Val> {
+        let mut names = Vec::new();
+        let mut any = self.ssa.bind(Inst::Num(0), BOOL);
+        for (i, t) in tokens.iter().enumerate() {
+            if t.kind != Ident
+                || i > 0 && tokens[i - 1].kind == Dot
+                || tokens
+                    .get(i + 1)
+                    .is_some_and(|n| n.kind == faun_syntax::lex::Kind::Colon)
+            {
+                continue;
+            }
+            let name = t.text(self.frame.file.source);
+            let Some((Arg::Data(ty), v)) = self.binding(name) else {
+                continue;
+            };
+            let ty = self.types.root(ty);
+            if names.contains(&name) || !self.small_local(name, ty) {
+                continue;
+            }
+            names.push(name);
+            let text = self.inspect((v, ty))?;
+            let n = self.bound(text);
+            let limit = self.ssa.int(40);
+            let short = self.ssa.binary(Bin::Le, n, limit, BOOL);
+            let first = self.add_text(line, "  (");
+            let more = self.add_text(line, ", ");
+            let prefix = self.ssa.select(any, more, first, TEXT);
+            let added = self.add_text(prefix, &format!("{name} = "));
+            let added = self.ssa.host(Host::Concat, &[added, text], TEXT);
+            line = self.ssa.select(short, added, line, TEXT);
+            any = self.ssa.select(short, short, any, BOOL);
+        }
+        let end = self.add_text(line, ")");
+        Some(self.ssa.select(any, end, line, TEXT))
+    }
+
+    /// Omit a parameter that has a different type for each caller.
+    fn small_local(&self, name: &str, ty: Ty) -> bool {
+        let (file, d) = self.definition(self.instances[self.frame.id].def);
+        let locals = &self.locals[self.frame.base..];
+        let start = locals.partition_point(|p| matches!(p.1, Arg::Type(_)));
+        if let Some(sig) = file.signature(d)
+            && let Some(i) = locals[start..].iter().rposition(|p| p.0 == name)
+            && matches!(sig.args.get(i), Some(crate::index::Type::Variable(..)))
+        {
+            return false;
+        }
+        integer(ty)
+            || matches!(ty, F64 | BOOL | TEXT)
+            || self.declared_type(ty).is_some_and(|m| m.printable)
+                && self
+                    .constructors(ty)
+                    .all(|c| c.variants > 0 && c.fields.is_empty())
+    }
+
     /// The status after running the program's function and printing its result.
     pub(super) fn run_host(&mut self, op: Op) -> Option<Value> {
         let rest = self.frame.tokens[self.frame.at..].iter().map(|t| t.kind);

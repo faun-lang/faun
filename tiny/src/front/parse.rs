@@ -925,6 +925,7 @@ impl<'a> Front<'a, '_> {
                 self.parameter_result(def, value)
             }
             Some((Arg::Type(t), _)) => self.type_function(t, next),
+            None if name == "dbg" => self.debug_call(next),
             None => self.library_call(name, next),
         }
     }
@@ -1260,6 +1261,7 @@ impl<'a> Front<'a, '_> {
                     self.capture_local(name, arg, v)?;
                 }
             } else if !file.in_library()
+                && name != "dbg"
                 && !mentions(&tokens[..body], name)
                 && file.find(self.frame.at, name) == Ok(None)
                 && (!*patterns

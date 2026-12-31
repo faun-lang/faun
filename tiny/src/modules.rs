@@ -39,6 +39,7 @@ pub(super) struct Package<'a> {
     /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
     resources: bool,
+    pub(super) trace: bool,
 }
 
 struct File<'a> {
@@ -46,6 +47,7 @@ struct File<'a> {
     tokens: Vec<Token>,
     body: usize,
     parsed: Option<Box<ast::Module>>,
+    debug: Vec<ast::Span>,
 }
 
 #[cfg(test)]
@@ -133,6 +135,7 @@ pub(super) fn load<'a>(
         library: 0,
         sets: false,
         resources: false,
+        trace: false,
     };
     package.paths.push(root.into());
     package.packages.push(0);
@@ -153,6 +156,17 @@ impl<'a> Package<'a> {
         // The main file is the last one.
         let size = self.files.last().map_or(0, |f| f.source.len());
         self.check(|| target.begin(size))
+    }
+
+    pub(super) fn debug_warnings(&self) -> impl Iterator<Item = Diagnostic> {
+        use faun_diagnostics::{diagnostic::Message, warnings::Warning};
+        self.paths.iter().zip(&self.files).flat_map(|(path, file)| {
+            file.debug.iter().map(move |&span| {
+                Message::from(Warning::LeftInDbg)
+                    .at_source(&source(path, &file.source), span)
+                    .into_warning()
+            })
+        })
     }
 
     /// Refuse a program that needs a part of the library for another target.
@@ -381,7 +395,8 @@ impl<'a> Package<'a> {
         let mut tokens = lex::lex(&source).map_err(|e| e.to_string())?;
         let mut body = 0;
         let mut parsed = None;
-        if let Some(last) = self.scan(&source, &tokens) {
+        let mut debug = Vec::new();
+        if let Some(last) = self.scan(&source, &tokens, &mut debug) {
             if let Some((header, end)) = faun_syntax::module_header(&source, &tokens)
                 && end > last
             {
@@ -401,12 +416,18 @@ impl<'a> Package<'a> {
             tokens,
             body,
             parsed,
+            debug,
         });
         Ok(())
     }
 
     /// Note the library's types. Return the last package, import or export directive.
-    fn scan(&mut self, source: &str, tokens: &[Token]) -> Option<usize> {
+    fn scan(
+        &mut self,
+        source: &str,
+        tokens: &[Token],
+        debug: &mut Vec<ast::Span>,
+    ) -> Option<usize> {
         let mut last = None;
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
@@ -429,6 +450,14 @@ impl<'a> Package<'a> {
                         && tokens[i + 1].kind != Kind::CallParen =>
                 {
                     self.add_field(t.text(source));
+                }
+                Kind::Ident
+                    if i > 0
+                        && tokens[i - 1].kind != Kind::Dot
+                        && tokens[i + 1].kind == Kind::CallParen
+                        && t.text(source) == "dbg" =>
+                {
+                    debug.push(t.span());
                 }
                 Kind::EffectIdent => self.add_field(t.text(source)),
                 _ => {}
@@ -792,6 +821,10 @@ impl<'a> Package<'a> {
             let parsed = file.parsed.as_deref();
             let mut scope = index(path, &file.source, tokens, parsed, next, &used)?;
             drop(used);
+            for at in &file.debug {
+                scope.trace = self.trace;
+                scope.debug_call(at.start);
+            }
             scope.share_errors(&mut prelude.tags);
             next = scope.end();
             if shares {

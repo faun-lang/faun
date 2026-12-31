@@ -102,7 +102,7 @@ impl<'a> Front<'a, '_> {
         self.add_text(start, ")")
     }
 
-    fn add_text(&mut self, out: Val, text: &str) -> Val {
+    pub(super) fn add_text(&mut self, out: Val, text: &str) -> Val {
         let text = self.ssa.literal(text.bytes().map(i64::from), TEXT);
         self.ssa.host(Host::Concat, &[out, text], TEXT)
     }
