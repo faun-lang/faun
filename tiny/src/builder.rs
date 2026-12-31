@@ -390,6 +390,11 @@ impl Builder {
         self.bind(Inst::Call(FunId::new(fun), args), ty)
     }
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
+        if routine == Host::Concat
+            && let Some(inst) = self.ssa.rejoin(values[0], values[1])
+        {
+            return self.bind(inst, ty);
+        }
         self.ssa.framed |= matches!(routine, Host::Frame | Host::Enter | Host::Leave);
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
@@ -415,7 +420,9 @@ impl Builder {
     /// A traversal can use a part directly. Another use may still need a copy.
     /// Return the list, where the part starts, and the length of the part.
     pub(crate) fn part(&mut self, v: Val, named: bool) -> Option<(Val, Val, Val)> {
-        let Inst::Host(op @ (Host::Suffix | Host::Sublist), args) = self.ssa.definition(v)? else {
+        let Inst::Host(op @ (Host::Prefix | Host::Suffix | Host::Sublist), args) =
+            self.ssa.definition(v)?
+        else {
             return None;
         };
         if !named && self.ssa.code.last()?.0 == v {
@@ -423,6 +430,10 @@ impl Builder {
         }
         let args = args.range();
         let [list, from] = [0, 1].map(|i| self.ssa.operands[args.start + i]);
+        if op == Host::Prefix {
+            let start = self.int(0);
+            return Some((list, start, from));
+        }
         let size = self.length(list);
         if op == Host::Suffix {
             return Some((list, from, self.binary(Bin::Sub, size, from, U64)));

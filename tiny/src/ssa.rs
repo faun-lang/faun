@@ -236,6 +236,43 @@ impl Ssa {
         (x == v).then_some(inst)
     }
 
+    fn producer(&self, v: Val) -> Option<(Host, &[Val])> {
+        let at = self.code.binary_search_by_key(&v, |c| c.0).ok()?;
+        let Inst::Host(op, args) = self.code[at].1 else {
+            return None;
+        };
+        Some((op, self.args(args)))
+    }
+
+    /// Reordering a prefix leaves the suffix in place. Joining the halves
+    /// in the other order rotates the whole list.
+    pub(crate) fn rejoin(&mut self, a: Val, b: Val) -> Option<Inst> {
+        let (op, args) = self.producer(a)?;
+        if let (Host::Suffix, &[xs, by]) = (op, args) {
+            let (Host::Prefix, &[list, n, size]) = self.producer(b)? else {
+                return None;
+            };
+            ((xs, by) == (list, n)).then_some(())?;
+            return Some(Inst::Host(Host::Rotate, self.arguments([xs, size, by])));
+        }
+        if !matches!(op, Host::Reverse | Host::Rotate) {
+            return None;
+        }
+        let (Host::Prefix, &[xs, n, _]) = self.producer(args[0])? else {
+            return None;
+        };
+        let (Host::Suffix, rest) = self.producer(b)? else {
+            return None;
+        };
+        (rest == [xs, n]).then_some(())?;
+        let args = match *args {
+            [_, end] => self.arguments([xs, end]),
+            [_, end, by] => self.arguments([xs, end, by]),
+            _ => unreachable!(),
+        };
+        Some(Inst::Host(op, args))
+    }
+
     /// Leave room for this many values, and for fewer of what a function has less of.
     pub(crate) fn reserve(&mut self, values: usize) {
         self.repr.reserve(values);
@@ -280,7 +317,10 @@ impl Ssa {
             }
             Host::Flatten
             | Host::Array
+            | Host::Reverse
+            | Host::Rotate
             | Host::Concat
+            | Host::Prefix
             | Host::Suffix
             | Host::Sublist
             | Host::Sort
@@ -621,7 +661,10 @@ routines! {
     Array(INDEX) -> LIST,
     Cons(LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
+    Prefix(LIST, INDEX, INDEX) -> LIST,
     Suffix(LIST, INDEX) -> LIST,
+    Reverse(LIST, INDEX) -> LIST,
+    Rotate(LIST, INDEX, INDEX) -> LIST,
     Swap(LIST, INDEX, INDEX) -> LIST,
     Append(LIST, INDEX) -> LIST,
     RoundWord(U64) -> F64,

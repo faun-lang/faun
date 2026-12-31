@@ -242,16 +242,33 @@ impl<'a> Front<'a, '_> {
             return self.join_lists(xs, ty, next);
         }
         match op {
+            Reverse if t != RANGE => self.reverse(xs, ty, next),
             Swap | Append if t != RANGE => self.extend_or_swap(xs, op, next),
             Set | Update | Replace if t != RANGE => self.change_item(xs, op, next),
             KeepWhile => self.keep_while(xs, ty, next),
-            _ => self.traverse(xs, ty, op, next),
+            _ => self.traverse(xs, ty, op, next, false),
         }
+    }
+
+    fn reverse(&mut self, (v, t): Value, item: Ty, next: u16) -> Option<Value> {
+        self.end_args()?;
+        if matches!(
+            self.peek_method(ty::LIST),
+            Some(Fold | FoldRight | Map | KeepIf | Sum | Any | All | Count | FindIndex)
+        ) {
+            let op = self.method(ty::LIST)?;
+            return self.traverse((v, t), item, op, next, true);
+        }
+        let n = self.bound(v);
+        let list = self.ssa.host(Host::Reverse, &[v, n], t);
+        self.set_length(list, Local(n));
+        self.share_errors(v, list);
+        Some((list, t))
     }
 
     /// Count the items to keep before copying them.
     fn keep_while(&mut self, (v, t): Value, ty: Ty, next: u16) -> Option<Value> {
-        let (n, _) = self.traverse((v, t), ty, KeepWhile, next)?;
+        let (n, _) = self.traverse((v, t), ty, KeepWhile, next, false)?;
         if t == RANGE {
             return Some((n, RANGE));
         }
@@ -299,7 +316,16 @@ impl<'a> Front<'a, '_> {
         }
         let n = self.typed(NAT, next)?;
         let (from, count) = match op {
-            Keep | SplitAt => (self.ssa.int(0), n),
+            Keep => (self.ssa.int(0), n),
+            SplitAt => {
+                self.end_args()?;
+                let size = self.bound(v);
+                let count = self.ssa.least(n, size);
+                let front = self.ssa.host(Host::Prefix, &[v, count, size], t);
+                let rest = self.ssa.suffix(v, count, t);
+                self.set_length(front, Local(count));
+                return self.tuple(&[(front, t), (rest, t)]);
+            }
             Drop => {
                 self.end_args()?;
                 return Some(self.without((v, t), n));
@@ -311,10 +337,6 @@ impl<'a> Front<'a, '_> {
         };
         self.end_args()?;
         let front = self.ssa.host(Host::Sublist, &[v, from, count], t);
-        if op == SplitAt {
-            let rest = self.without((v, t), n);
-            return self.tuple(&[(front, t), rest]);
-        }
         Some((front, t))
     }
 
@@ -500,7 +522,14 @@ impl<'a> Front<'a, '_> {
         self.loaded((old, item))
     }
 
-    fn traverse(&mut self, (v, t): Value, ty: Ty, mut op: Op, next: u16) -> Option<Value> {
+    fn traverse(
+        &mut self,
+        (v, t): Value,
+        ty: Ty,
+        mut op: Op,
+        next: u16,
+        reversed: bool,
+    ) -> Option<Value> {
         let (list, start, bound) = self.walked((v, t), op);
         let indexed = op == WithIndex;
         let mut collect = false;
@@ -528,6 +557,7 @@ impl<'a> Front<'a, '_> {
                     start,
                     bound,
                     indexed,
+                    reversed,
                     collect,
                     ..Input::default()
                 };
@@ -696,6 +726,7 @@ struct Input {
     start: Option<Val>,
     bound: Val,
     indexed: bool,
+    reversed: bool,
     zipped: Option<(Value, Option<Val>)>,
     other: Option<(Value, Option<Val>)>,
     /// The items go to a list, because no operation follows that can take them.
@@ -953,7 +984,7 @@ impl Front<'_, '_> {
     }
 
     fn loop_item(&mut self, input: Input, op: Op, i: Val) -> Option<Value> {
-        let at = if matches!(op, FoldRight | Reverse) {
+        let at = if input.reversed != matches!(op, FoldRight | Reverse) {
             let one = self.ssa.int(1);
             let end = self.ssa.binary(Bin::Sub, input.bound, one, U64);
             self.ssa.binary(Bin::Sub, end, i, U64)
@@ -1003,7 +1034,8 @@ impl Front<'_, '_> {
         }
         let x = self.fused_item(x, op)?;
         let (source, t) = input.list;
-        let whole = input.start.is_none() && input.zipped.is_none() && t != RANGE;
+        let whole =
+            !input.reversed && input.start.is_none() && input.zipped.is_none() && t != RANGE;
         let mut reuse = None;
         if whole && op == Map && filters.is_empty() && self.types.item(t) == Some(x.1) {
             let packed = self.packed(x.1).is_some();

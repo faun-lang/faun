@@ -722,7 +722,13 @@ impl Program {
             return !self.borrow(ssa, v, op);
         }
         // A traversal can read the original list. Keep a copy only if it escapes.
-        if matches!(op, Inst::Host(Host::Suffix | Host::Sublist, _)) {
+        if matches!(
+            op,
+            Inst::Host(
+                Host::Prefix | Host::Suffix | Host::Sublist | Host::Reverse | Host::Rotate,
+                _
+            )
+        ) {
             ssa.code[j].1 = Inst::Num(0);
             ssa.repr[v.index()] = Repr::NUMERAL;
         } else if !matches!(

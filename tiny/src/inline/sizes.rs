@@ -80,8 +80,11 @@ impl Source {
         let arg = |i: usize| args[i] + base;
         Some(match host {
             Host::Array | Host::RepeatWord => Self::Value(arg(args.len() - 1)),
-            Host::Private | Host::Swap | Host::SetWord => Self::Value(arg(0)),
+            Host::Private | Host::Swap | Host::SetWord | Host::Reverse | Host::Rotate => {
+                Self::Value(arg(0))
+            }
             Host::Concat => Self::Add(arg(0), arg(1)),
+            Host::Prefix => Self::Value(arg(1)),
             Host::Sublist => Self::Slice(arg(0), arg(1), arg(2)),
             _ => return None,
         })
@@ -408,7 +411,10 @@ const fn copies(host: Host) -> bool {
             | Host::Append
             | Host::Cons
             | Host::Concat
+            | Host::Reverse
+            | Host::Rotate
             | Host::Swap
+            | Host::Prefix
             | Host::Suffix
             | Host::Sublist
             | Host::Private

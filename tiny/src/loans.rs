@@ -11,8 +11,11 @@ pub(crate) const fn takes(op: Host) -> u64 {
     match op {
         Host::SetWord => 0b101,
         Host::Cons
+        | Host::Reverse
+        | Host::Rotate
         | Host::Swap
         | Host::Append
+        | Host::Prefix
         | Host::Suffix
         | Host::Sublist
         | Host::Private

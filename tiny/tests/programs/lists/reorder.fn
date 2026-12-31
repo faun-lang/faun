@@ -1,0 +1,20 @@
+# Keep aliases to the original list and both halves.
+reordered : (List(a), Nat, Nat) -> List(a)
+reordered(xs, n, by) -> (
+  (front, rest) = xs.split_at(n)
+  front.rotate_left(by).concat(rest)
+)
+
+main!(host) -> (
+  xs = List.range(6).map(|n| [n, n + 10])
+  (front, rest) = xs.split_at(4)
+  changed = front.reverse().concat(rest).update(1, .append(50))
+  host.println!("${changed} ${front} ${rest} ${xs}")
+  host.println!("${reordered(xs, 5, 2)} ${reordered(xs, 0, 1)}")
+  ns = [1, 2, 3, 4, 5, 6]
+  host.println!("${reordered(ns, 100, 7)} ${reordered(ns, 4, 10)} ${ns}")
+  host.println!("${ns.reverse().fold_right(0, |x, n| n * 10 + x)}")
+  host.println!("${ns.reverse().fold(0, |n, x| n * 10 + x)}")
+  host.println!("${ns.reverse().map(.add(1))} ${ns.reverse().keep_if(|x| x <= 3)}")
+  host.exit!(0)
+)

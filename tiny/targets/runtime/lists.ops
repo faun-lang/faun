@@ -61,6 +61,11 @@ fn sublist(list, start, count, stride) {
     return result;
 }
 
+fn prefix(list, count, size, stride) {
+    if count == size { return list; }
+    return sublist(list, 0, count, stride);
+}
+
 fn suffix(list, start, stride) {
     if !start { return list; }
     if load(list - 8) == 1 {
@@ -477,4 +482,52 @@ fn sort_numbers(list, keys, stride) {
         store(at, load(at) ^ (1 << 63));
     }
     return sort(list, keys, stride);
+}
+
+fn reverse(list, n, stride) {
+    if n < 2 { return list; }
+    if load32(list - 8) != 1 { list = move_items(list, 0, stride); }
+    a = list + 8;
+    b = a + (n - 1) * stride;
+    if stride == 8 {
+        while a < b {
+            x = load(a);
+            store(a, load(b));
+            store(b, x);
+            a = a + 8;
+            b = b - 8;
+        }
+    } else {
+        while a < b {
+            i = stride;
+            while i {
+                i = i - 1;
+                x = load8(a + i);
+                store8(a + i, load8(b + i));
+                store8(b + i, x);
+            }
+            a = a + stride;
+            b = b - stride;
+        }
+    }
+    return list;
+}
+
+fn rotate(list, n, by, stride) {
+    if (!by) | (by == n) { return list; }
+    if load32(list - 8) != 1 { list = move_items(list, 0, stride); }
+    if by == 1 && stride == 8 {
+        x = load(list + 8);
+        a = list + 8;
+        end = list + n * 8;
+        while a < end {
+            store(a, load(a + 8));
+            a = a + 8;
+        }
+        store(a, x);
+        return list;
+    }
+    list = reverse(list, by, stride);
+    list = reverse(list, n, stride);
+    return reverse(list, n - by, stride);
 }

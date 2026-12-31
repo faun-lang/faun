@@ -749,6 +749,12 @@ impl Writer {
             }
         }
         let repr = f.repr[v.index()];
+        if let Inst::Host(Host::Concat, args) = inst
+            && let &[a, b] = self.ssa.args(args)
+            && let Some(joined) = self.ssa.rejoin(a, b)
+        {
+            inst = joined;
+        }
         let inst = self.evaluate(inst, repr);
         let known = self.known(inst, repr);
         let value = known.unwrap_or_else(|| self.push(inst, repr));
@@ -818,6 +824,11 @@ impl Writer {
 
     /// A value that already has what an instruction computes.
     fn known(&self, inst: Inst, repr: Repr) -> Option<Val> {
+        if let Inst::Length(v) = inst
+            && let Some(Inst::Host(Host::Prefix, args)) = self.ssa.definition(v)
+        {
+            return Some(self.ssa.args(args)[1]);
+        }
         let Inst::Field(base, i) = inst else {
             return None;
         };
