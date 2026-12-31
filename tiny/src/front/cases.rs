@@ -20,7 +20,7 @@ use crate::{
 use faun_syntax::lex::Kind::{
     self, Arrow, Bar, CallParen, Char, Colon, Comma, Dot, EffectIdent, EqEq, Ident, KwElse, KwIf,
     KwIs, KwReturn, KwThen, LBrace, LBracket, LParen, Minus, Number, RBrace, RBracket, RParen,
-    Star, StrStart, TypeIdent, Wild,
+    Star, StrEnd, StrStart, StrText, TypeIdent, Wild,
 };
 use std::mem::take;
 
@@ -65,6 +65,11 @@ pub(super) enum Pat {
     /// Values that coverage doesn't count.
     Some,
     Equal,
+    Text(String),
+    /// An integer, Zero, or a pattern under Succ.
+    Number(i64, i64),
+    /// A range can hide later rows but cannot prove completeness.
+    Range(i64, i64),
     /// One of this many cases, or of infinitely many if zero.
     /// Omit trailing fields that match everything.
     Case(u64, usize, Vec<Self>),
@@ -74,7 +79,7 @@ pub(super) enum Pat {
 impl Pat {
     fn counts(&self) -> bool {
         match self {
-            Self::Any => true,
+            Self::Any | Self::Text(_) | Self::Number(..) | Self::Range(..) => true,
             Self::Some | Self::Equal => false,
             Self::Case(_, _, fields) | Self::Or(fields) => fields.iter().all(Self::counts),
         }
@@ -83,7 +88,7 @@ impl Pat {
     /// The part of it that coverage counts, if any.
     fn counted(self) -> Option<Self> {
         Some(match self {
-            Self::Any => self,
+            Self::Any | Self::Text(_) | Self::Number(..) | Self::Range(..) => self,
             Self::Some | Self::Equal => return None,
             Self::Case(tag, n, fields) => {
                 let fields = fields.into_iter().map(Self::counted);
@@ -94,6 +99,26 @@ impl Pat {
                 (!all.is_empty()).then_some(Self::Or(all))?
             }
         })
+    }
+
+    fn has_range(&self) -> bool {
+        match self {
+            Self::Range(..) => true,
+            Self::Case(_, _, fields) | Self::Or(fields) => fields.iter().any(Self::has_range),
+            _ => false,
+        }
+    }
+
+    /// Lift a pattern on n to Succ(n). Literals this large use a separate
+    /// representation in the builder, leaving MAX for an open end.
+    fn successor(self) -> Self {
+        match self {
+            Self::Any => Self::Number(1, i64::MAX),
+            Self::Number(a, b) => Self::Number(a + 1, b.saturating_add(1)),
+            Self::Range(a, b) => Self::Range(a.max(0) + 1, b.saturating_add(1)),
+            Self::Or(ps) => Self::Or(ps.into_iter().map(Self::successor).collect()),
+            _ => Self::Some,
+        }
     }
 
     /// The alternatives at the head of a column.
@@ -134,6 +159,12 @@ fn reach(rows: &[Pat], width: usize, last: bool) -> (bool, bool) {
     )
 }
 
+/// Is the match still exhaustive with the clause at `i` removed?
+fn redundant(rows: &[Pat], width: usize, i: usize) -> bool {
+    let others: Vec<_> = rows[..i].iter().chain(&rows[i + width..]).collect();
+    !useful(&others, &vec![&Pat::Any; width])
+}
+
 /// Does some value match the query but none of the earlier rows?
 /// The rows all have the same width as the query.
 fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
@@ -147,33 +178,88 @@ fn useful(rows: &[&Pat], query: &[&Pat]) -> bool {
         return false;
     }
     let (head, rest) = query.split_first().unwrap();
-    let width = query.len();
     match head {
         Pat::Or(all) => all.iter().any(|p| useful(rows, &[&[p], rest].concat())),
+        Pat::Text(s) => literal(rows, rest, |p| matches!(p, Pat::Text(t) if s == t)),
+        Pat::Number(a, b) | Pat::Range(a, b) => interval(rows, rest, *a, *b, false),
         Pat::Case(tag, _, fields) => missing(rows, Some(*tag), fields, rest),
-        Pat::Any | Pat::Some | Pat::Equal => {
-            let mut cases = vec![];
-            let mut total = 0;
-            for row in rows.chunks_exact(width) {
-                row[0].each(&mut |p| {
-                    if let Pat::Case(tag, n, _) = p {
-                        total = *n;
-                        if !cases.contains(tag) {
-                            cases.push(*tag);
-                        }
-                    }
-                });
+        Pat::Any | Pat::Some | Pat::Equal => wildcard(rows, rest),
+    }
+}
+
+/// When a wildcard heads the query, try each possible constructor.
+fn wildcard(rows: &[&Pat], rest: &[&Pat]) -> bool {
+    let width = rest.len() + 1;
+    let mut cases = vec![];
+    let mut total = 0;
+    let mut succ = false;
+    for row in rows.chunks_exact(width) {
+        row[0].each(&mut |p| {
+            succ |= matches!(p, Pat::Number(_, i64::MAX));
+            if let Pat::Case(tag, n, _) = p {
+                total = *n;
+                if !cases.contains(tag) {
+                    cases.push(*tag);
+                }
             }
-            if total != 0 && cases.len() == total {
-                cases
-                    .into_iter()
-                    .any(|tag| missing(rows, Some(tag), &[], rest))
-            } else {
-                // A case that no row names only meets the wildcards.
-                missing(rows, None, &[], rest)
+        });
+    }
+    if succ {
+        interval(rows, rest, 0, i64::MAX, true)
+    } else if total != 0 && cases.len() == total {
+        cases
+            .into_iter()
+            .any(|tag| missing(rows, Some(tag), &[], rest))
+    } else {
+        // A case that no row names only meets the wildcards.
+        missing(rows, None, &[], rest)
+    }
+}
+
+/// Check the remaining columns of the rows that match one value.
+fn literal(rows: &[&Pat], rest: &[&Pat], mut matches: impl FnMut(&Pat) -> bool) -> bool {
+    let mut next = vec![];
+    for row in rows.chunks_exact(rest.len() + 1) {
+        let mut hit = false;
+        row[0].each(&mut |p| hit |= matches!(p, Pat::Any) || matches(p));
+        if hit {
+            if rest.is_empty() {
+                return false;
             }
+            next.extend_from_slice(&row[1..]);
         }
     }
+    useful(&next, rest)
+}
+
+/// The set of matching rows changes only where an interval starts or ends.
+fn interval(rows: &[&Pat], rest: &[&Pat], mut lo: i64, hi: i64, covering: bool) -> bool {
+    while lo <= hi {
+        let mut end = hi;
+        if literal(rows, rest, |p| {
+            let (a, b) = match *p {
+                Pat::Number(a, b) => (a, b),
+                Pat::Range(a, b) if !covering => (a, b),
+                _ => return false,
+            };
+            if a > lo {
+                end = end.min(a - 1);
+                false
+            } else if b >= lo {
+                end = end.min(b);
+                true
+            } else {
+                false
+            }
+        }) {
+            return true;
+        }
+        if end == hi {
+            break;
+        }
+        lo = end + 1;
+    }
+    false
 }
 
 /// Replace the first pattern in each matching row with its fields.
@@ -200,6 +286,7 @@ fn missing<'a>(rows: &[&'a Pat], tag: Option<u64>, fields: &'a [Pat], rest: &[&'
     for row in rows {
         row[0].each(&mut |p| {
             let fs = match p {
+                Pat::Text(_) | Pat::Number(..) | Pat::Range(..) => return,
                 Pat::Case(c, _, _) if Some(*c) != tag => return,
                 Pat::Case(_, _, fs) => fs.as_slice(),
                 _ => &[],
@@ -268,6 +355,7 @@ impl<'a> Front<'a, '_> {
 
     /// Clauses of a function. The first one starts at the current token.
     pub(super) fn cases(&mut self, end: usize) -> Option<Value> {
+        let mut hidden = vec![];
         let mut exits = self.joins.pop().unwrap_or_default();
         exits.function = Some(self.frame.id);
         self.frame.at = self.present(self.frame.at, end, &mut exits.rows);
@@ -277,22 +365,7 @@ impl<'a> Front<'a, '_> {
             exits.inputs.push((arg, self.incoming(i, arg, &mut slot)?));
         }
         loop {
-            let mut failed = Failed::default();
-            for (i, &(arg, slot)) in exits.inputs.iter().enumerate() {
-                let value = match arg {
-                    Arg::Data(t) if t != HOST => (slot, t),
-                    _ => {
-                        self.local(i, arg, slot)?;
-                        exits.rows.push(Pat::Any);
-                        continue;
-                    }
-                };
-                self.separator(i)?;
-                exits.rows.push(self.alternatives(value, &mut failed)?);
-            }
-            self.rests()?;
-            self.end_args()?;
-            self.frame.outer = self.frame.base;
+            let mut failed = self.clause_patterns(&mut exits)?;
             let total = self.outcome(Arrow, EXPR_DEPTH, &mut failed, &mut exits)?;
             if self.frame.at != end {
                 self.next_clause()?;
@@ -301,12 +374,38 @@ impl<'a> Front<'a, '_> {
                 exits.rows[own..].rotate_left(exits.inputs.len());
             }
             let more = self.frame.at != end;
-            self.covered(&mut exits.rows, (&exits.inputs, total), &failed, more)?;
+            self.covered(
+                &mut exits.rows,
+                &mut hidden,
+                (&exits.inputs, total),
+                &failed,
+                more,
+            )?;
             if !more {
                 return self.finish(exits);
             }
             self.locals.truncate(self.frame.base);
         }
+    }
+
+    fn clause_patterns(&mut self, exits: &mut Exits) -> Option<Failed> {
+        let mut failed = Failed::default();
+        for (i, &(arg, slot)) in exits.inputs.iter().enumerate() {
+            let value = match arg {
+                Arg::Data(t) if t != HOST => (slot, t),
+                _ => {
+                    self.local(i, arg, slot)?;
+                    exits.rows.push(Pat::Any);
+                    continue;
+                }
+            };
+            self.separator(i)?;
+            exits.rows.push(self.alternatives(value, &mut failed)?);
+        }
+        self.rests()?;
+        self.end_args()?;
+        self.frame.outer = self.frame.base;
+        Some(failed)
     }
 
     /// Skip the clauses for `Ok(…)` from the one whose patterns start at `at`, if
@@ -356,6 +455,7 @@ impl<'a> Front<'a, '_> {
         let value = self.resolve_argument(value)?;
         let value = self.materialize(value);
         let (base, known, outer) = (self.locals.len(), self.known.len(), self.frame.outer);
+        let mut hidden = vec![];
         let mut exits = self.joins.pop().unwrap_or_default();
         loop {
             let mut failed = Failed::default();
@@ -377,6 +477,7 @@ impl<'a> Front<'a, '_> {
             let more = self.kind() != RParen;
             self.covered(
                 &mut exits.rows,
+                &mut hidden,
                 (&[(Arg::Data(value.1), value.0)], total),
                 &failed,
                 more,
@@ -465,6 +566,7 @@ impl<'a> Front<'a, '_> {
     fn covered(
         &mut self,
         rows: &mut Vec<Pat>,
+        hidden: &mut Vec<usize>,
         (inputs, total): (&[(Arg, Val)], bool),
         failed: &Failed,
         more: bool,
@@ -476,7 +578,12 @@ impl<'a> Front<'a, '_> {
             let (reachable, complete) = reach(rows, width, !more && counts);
             // The function that a library function takes doesn't have to fail in every way.
             if !reachable && !self.frame.file.in_library() {
-                return self.types.fail("unreachable clause");
+                // A range can hide a later clause that the match still needs.
+                // For example, after 0.._ the pair Zero and Succ(_) is exhaustive.
+                if !counts || !rows[..at].iter().any(Pat::has_range) {
+                    return self.types.fail("unreachable clause");
+                }
+                hidden.push(at);
             }
             if !(more || counts && complete || self.empty_input(inputs)) {
                 return self.types.fail(if self.unsure {
@@ -498,6 +605,9 @@ impl<'a> Front<'a, '_> {
             }
             self.otherwise(failed)?;
         } else {
+            if hidden.iter().any(|&i| redundant(rows, width, i)) {
+                return self.types.fail("unreachable clause");
+            }
             for block in failed.blocks() {
                 self.ssa.certain(block);
             }
@@ -717,8 +827,7 @@ impl<'a> Front<'a, '_> {
 
     /// A string, or a name after `==`.
     fn same(&mut self, value: Value, failed: &mut Failed) -> Option<Pat> {
-        let name = self.eat(EqEq).is_some();
-        let other = if name {
+        let (other, pat) = if self.eat(EqEq).is_some() {
             if self.frame.certain {
                 return self.types.fail("a binding cannot compare a name");
             }
@@ -726,13 +835,20 @@ impl<'a> Front<'a, '_> {
             let (Arg::Data(t), v) = self.lookup(name)? else {
                 return None;
             };
-            (v, t)
+            ((v, t), Pat::Equal)
         } else {
-            (self.string(0, false)?, TEXT)
+            self.eat(StrStart)?;
+            let mut s = String::new();
+            while let Some(text) = self.take(StrText) {
+                s.push_str(&faun_syntax::literal::decode_text(text).ok()?);
+            }
+            self.eat(StrEnd)?;
+            let v = self.ssa.literal(s.bytes().map(i64::from), TEXT);
+            ((v, TEXT), Pat::Text(s))
         };
         let equal = self.equal(value, other)?;
         self.check(equal, failed);
-        Some(if name { Pat::Equal } else { Pat::Some })
+        Some(pat)
     }
 
     /// A number, or a range from one number to another.
@@ -745,14 +861,11 @@ impl<'a> Front<'a, '_> {
         if self.kind() != Dot {
             let equal = self.arithmetic(Bin::Eq, (v, t), low?)?;
             self.check(equal.0, failed);
-            let nat = self.types.root(t) == NAT;
-            return Some(match self.ssa.number(low?.0) {
-                Some(n @ 0..=32) if nat => {
-                    (0..n).fold(Pat::Case(0, 2, vec![]), |n, _| Pat::Case(1, 2, vec![n]))
-                }
-                Some(n) if !nat => Pat::Case(n.cast_unsigned(), 0, vec![]),
-                _ => Pat::Some,
-            });
+            return Some(
+                self.ssa
+                    .number(low?.0)
+                    .map_or(Pat::Some, |n| Pat::Number(n, n)),
+            );
         }
         self.expect([Dot, Dot])?;
         let high = self.limit()?;
@@ -762,7 +875,12 @@ impl<'a> Front<'a, '_> {
                 self.check(test.0, failed);
             }
         }
-        Some(Pat::Some)
+        let lower = low.map_or(Some(i64::MIN), |(v, _)| self.ssa.number(v));
+        let upper = high.map_or(Some(i64::MAX), |(v, _)| self.ssa.number(v));
+        Some(match (lower, upper) {
+            (Some(a), Some(b)) => Pat::Range(a, b),
+            _ => Pat::Some,
+        })
     }
 
     /// A number in a pattern, or `None` for the open end of a range.
@@ -1107,7 +1225,7 @@ impl<'a> Front<'a, '_> {
             let zero = self.ssa.int(0);
             let test = self.ssa.binary(Bin::Eq, v, zero, BOOL);
             self.check(test, failed);
-            return Some(Pat::Case(0, 2, vec![]));
+            return Some(Pat::Number(0, 0));
         }
         let [zero, one] = [0, 1].map(|n| self.ssa.int(n));
         let test = self.ssa.binary(Bin::Ne, v, zero, BOOL);
@@ -1116,7 +1234,7 @@ impl<'a> Front<'a, '_> {
         let n = self.ssa.binary(Bin::Sub, v, one, NAT);
         let pat = self.alternatives((n, NAT), failed)?;
         self.end_args()?;
-        Some(Pat::Case(1, 2, vec![pat]))
+        Some(pat.successor())
     }
 
     /// `True` or `False`.
@@ -1490,6 +1608,7 @@ impl<'a> Front<'a, '_> {
         if !matches!(pat, Pat::Any) {
             self.covered(
                 &mut vec![pat],
+                &mut vec![],
                 (&[(Arg::Data(value.1), value.0)], true),
                 &failed,
                 false,
@@ -1858,4 +1977,25 @@ fn cover_nested_cases() {
         case(1, vec![case(0, vec![])]),
         case(1, vec![any()])
     ]));
+}
+
+#[test]
+fn intervals_keep_the_other_columns_of_each_row() {
+    use Pat::{Any, Case, Number, Range};
+    let yes = || Case(1, 2, vec![]);
+    let no = || Case(0, 2, vec![]);
+    let rows = [Range(0, 3), Any, Range(4, 9), yes(), Number(6, 6), no()];
+    let earlier: Vec<_> = rows.iter().collect();
+    assert!(!useful(&earlier, &[&Range(2, 7), &yes()]));
+    assert!(useful(&earlier, &[&Range(2, 7), &no()]));
+    assert!(!useful(&earlier, &[&Number(6, 6), &Any]));
+    assert!(useful(&earlier, &[&Number(7, 7), &Any]));
+    let hidden = [Range(0, i64::MAX), Number(0, 0), Any.successor()];
+    assert!(!redundant(&hidden, 1, 1));
+    assert!(!redundant(&hidden, 1, 2));
+    // Even adjacent ranges need a catch-all.
+    assert!(useful(
+        &[&Range(i64::MIN, -1), &Range(0, i64::MAX)],
+        &[&Any]
+    ));
 }
