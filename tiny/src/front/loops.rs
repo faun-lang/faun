@@ -831,9 +831,9 @@ impl Front<'_, '_> {
 
         let mut body = self.begin_loop(init, op, input.bound, zero, output, None)?;
         let acc = self.loop_value(&body)?;
-        let x = self.loop_item(input, op, body.i)?;
+        let read @ (x, _) = (self.loop_item(input, op, body.i)?, self.ssa.mark());
         match op {
-            Map | KeepIf | Sum => return self.fuse(&body, input, x, op, next),
+            Map | KeepIf | Sum => return self.fuse(&body, input, read, op, next),
             Count | Any | All | FindIndex | KeepWhile => {
                 return self.search(&body, x, op, wanted, init, next);
             }
@@ -853,6 +853,7 @@ impl Front<'_, '_> {
             (TryFold | TryEach, _) => self.try_fold(&body, result),
             (Attempt, Some(dst)) => self.try_map(&body, dst, result),
             (Sort | SortOn, Some(dst)) => self.sort(&body, input.list, dst, result),
+            (MapWithState, _) => self.map_with_state(&body, input, read, result),
             (_, Some(dst)) => self.collect_loop(&body, op, dst, result),
             _ => self.finish_fold(&mut body, result, op == Times),
         }
@@ -1077,12 +1078,11 @@ impl Front<'_, '_> {
         &mut self,
         body: &Loop,
         input: Input,
-        mut x: Value,
+        (mut x, end): (Value, usize),
         mut op: Op,
         next: u16,
     ) -> Option<Value> {
         let old = x;
-        let end = self.ssa.mark();
         let mut filters = Vec::new();
         while !input.collect && op != Sum {
             let y = self.apply(&[x], next)?;
@@ -1100,23 +1100,37 @@ impl Front<'_, '_> {
             }
         }
         let x = self.fused_item(x, op)?;
-        let (source, t) = input.list;
-        let whole =
-            !input.reversed && input.start.is_none() && input.zipped.is_none() && t != RANGE;
-        let mut reuse = None;
-        if whole && op == Map && filters.is_empty() && self.types.item(t) == Some(x.1) {
-            let packed = self.packed(x.1).is_some();
-            self.ssa.map_over(body.header, source, end, packed);
-            if packed {
-                let old = if input.indexed {
-                    self.members_of(old)?[1]
-                } else {
-                    old
-                };
-                reuse = Some(old.0);
-            }
-        }
+        let reuse = if op == Map && filters.is_empty() {
+            self.map_over(body, input, old, x.1, end)?
+        } else {
+            None
+        };
         self.finish_fusion(body, x, op, filters, reuse)
+    }
+
+    /// Let a loop over a whole list write its results to that list if the items
+    /// keep their type. `end` is where the loop has read the item `x`. Return
+    /// the old item if its fields are in the list.
+    #[expect(clippy::option_option, reason = "reading a member can fail")]
+    fn map_over(
+        &mut self,
+        body: &Loop,
+        input: Input,
+        x: Value,
+        ty: Ty,
+        end: usize,
+    ) -> Option<Option<Val>> {
+        let (source, t) = input.list;
+        let part = input.reversed || input.start.is_some() || input.zipped.is_some();
+        if part || t == RANGE || self.types.item(t) != Some(ty) {
+            return Some(None);
+        }
+        let packed = self.packed(ty).is_some();
+        self.ssa.map_over(body.header, source, end, packed);
+        if packed && input.indexed {
+            return Some(Some(self.members_of(x)?[1].0));
+        }
+        Some(packed.then_some(x.0))
     }
 
     fn fused_item(&mut self, (v, t): Value, op: Op) -> Option<Value> {
@@ -1158,11 +1172,7 @@ impl Front<'_, '_> {
             self.ssa.binary(Bin::Add, body.slots[0].0, one, U64)
         } else {
             self.set_length(body.output?, Local(body.bound));
-            if old.is_some() {
-                self.replace(body.output?, body.i, (x, ty), old)?;
-            } else {
-                self.store(body.output?, body.i, (x, ty))?;
-            }
+            self.put(body.output?, body.i, (x, ty), old)?;
             body.slots[0].0
         };
         for (test, yes) in filters.into_iter().rev() {
@@ -1357,21 +1367,39 @@ impl Front<'_, '_> {
         Some((sorted, t))
     }
 
-    fn collect_loop(&mut self, body: &Loop, op: Op, dst: Val, result: Value) -> Option<Value> {
-        if op == MapWithState {
-            if !untyped(result.1) {
-                self.types.expect(result.1, crate::check::tuple(2)?)?;
-            }
-            let &[state, value] = &self.members_of(result)?[..] else {
-                return None;
-            };
-            let value = self.stored(value)?;
-            let ty = self.state(body.slots[0], state)?;
-            self.store(dst, body.i, value)?;
-            let (_, list) = self.list_with(dst, value)?;
-            self.ssa.loop_end(body.header, body.i, [state.0]);
-            return self.tuple(&[(body.i + 1, ty), (dst, list)]);
+    /// `end` is where a step has read its item `x`.
+    fn map_with_state(
+        &mut self,
+        body: &Loop,
+        input: Input,
+        (x, end): (Value, usize),
+        result: Value,
+    ) -> Option<Value> {
+        if !untyped(result.1) {
+            self.types.expect(result.1, crate::check::tuple(2)?)?;
         }
+        let &[state, item] = &self.members_of(result)?[..] else {
+            return None;
+        };
+        let item = self.stored(item)?;
+        let ty = self.state(body.slots[0], state)?;
+        let old = self.map_over(body, input, x, item.1, end)?;
+        self.put(body.output?, body.i, item, old)?;
+        let list = self.list_with(body.output?, item)?;
+        self.ssa.loop_end(body.header, body.i, [state.0]);
+        self.tuple(&[(body.i + 1, ty), list])
+    }
+
+    /// Store an item, or what differs from the `old` one there.
+    fn put(&mut self, list: Val, at: Val, x: Value, old: Option<Val>) -> Option<()> {
+        if old.is_some() {
+            self.replace(list, at, x, old)
+        } else {
+            self.store(list, at, x)
+        }
+    }
+
+    fn collect_loop(&mut self, body: &Loop, op: Op, dst: Val, result: Value) -> Option<Value> {
         let result = if op == RunningFold {
             self.boxed(result)? // It's also the next state.
         } else {
