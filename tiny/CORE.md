@@ -1015,6 +1015,12 @@ the loop reads the fields and stores only the ones that change. A callback
 that captures the list still reads the original, so the usual ownership
 rules make a copy in that case.
 
+In `xs.swap(i, j)`, both items stay in the same list. Once the list is
+private and both indices are in bounds, swapping the words preserves
+every reference count. For one or two words per item, the emitter
+can do this directly with the list in a register. A shared list still
+takes the usual copy before the swap.
+
 A later use can decide what `[1, 2, 3]` holds. Until then its value has a type
 variable for the items, which `list_layout` makes and every list made from it
 shares. The builder reads the sizes from these variables when it finishes the
@@ -1030,6 +1036,11 @@ forward, saving a pointer to the original allocation. If the first step
 removes less than a word, the runtime copies the remaining items once
 to make room for that pointer. Taking a prefix of a private list drops
 only the discarded tail. Shared lists keep their original contents.
+
+When `rest` is empty and the header can't slide freely, the runtime drops
+its reference to the list and returns a shared empty list. Its length is
+zero and its count is the same as a literal's. No item type needs a
+separate empty list.
 
 In `[x, *rest]`, the header can slide the other way. When it runs out
 of room, the runtime copies the items to the middle of a larger buffer.
