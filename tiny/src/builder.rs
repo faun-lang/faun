@@ -22,6 +22,9 @@ pub(crate) struct Builder {
     moved: bool,
     /// Numbers that a block before theirs can pass on, in order.
     early: Vec<Val>,
+    /// The most recently closed, unfiltered map. A `flat_map` can take
+    /// its stores if the map itself is the result of the callback.
+    pub(crate) mapped: Option<BlockId>,
     /// The last product of an index and a size, and its block.
     word: Option<(Val, u8, BlockId, Val)>,
     /// A list that an operation took, a block after it, and the list's length.
@@ -110,6 +113,7 @@ impl Builder {
         self.records.clear();
         self.moved = false;
         self.early.clear();
+        self.mapped = None;
         self.word = None;
         self.taken = None;
         self.found = None;
@@ -652,6 +656,100 @@ impl Builder {
                 }
             }
         }
+    }
+
+    /// Reserve the width and product before checking the body of `flat_map`.
+    pub(crate) fn flat_capacity(&mut self) {
+        self.int(1);
+        self.bind(Inst::Num(0), NAT);
+    }
+
+    /// A map returned immediately by a `flat_map` fills one row of the
+    /// final array. Its allocation becomes the row's starting index.
+    pub(crate) fn flat_row(&mut self, header: BlockId, outer: Val, row: Val) -> Option<Val> {
+        let inner = self.mapped.take()?.index();
+        let f = &self.ssa;
+        if row <= outer
+            || inner + 3 != f.blocks.len()
+            || f.blocks.last()?.range().start != f.code.len()
+        {
+            return None;
+        }
+        let pre = f.blocks[inner - 1].range().end - 1;
+        let (list, Inst::Host(Host::Array, args)) = f.code[pre] else {
+            return None; // Mapping over an input in place.
+        };
+        let index = f.blocks[inner].params().next()?;
+        // loop_end follows the store with the increment.
+        let store = f.code.len() - 3;
+        let (slot, Inst::Store(base, at, x, 0)) = f.code[store] else {
+            return None;
+        };
+        if (list, base, at) != (row, row, index) {
+            return None;
+        }
+        let n = self.number(f.args(args)[0])?;
+        (0..SMALL).contains(&n).then_some(())?;
+        let (dst, width, size) = self.resize_rows(header, n);
+        self.ssa.code[pre].1 = Inst::Binary(Bin::Mul, outer, width);
+        self.refine(row, U64);
+        if n == 8
+            && let Some(word) = self.bytes(index, x)
+        {
+            self.ssa.blocks.truncate(inner);
+            self.ssa.code.truncate(pre + 1);
+            self.bind(Inst::StoreBytes(dst, row, word), U64);
+        } else {
+            self.ssa.code[store].1 = Inst::Binary(Bin::Add, row, index);
+            self.ssa.blocks.pop();
+            self.store(dst, slot, x);
+            self.start();
+        }
+        Some(size)
+    }
+
+    fn resize_rows(&mut self, header: BlockId, n: i64) -> (Val, Val, Val) {
+        let f = &mut self.ssa;
+        let before = f.blocks[header.index() - 1].range();
+        let [
+            ..,
+            (width, w),
+            (size, product),
+            (dst, Inst::Host(Host::Array, args)),
+        ] = &mut f.code[before]
+        else {
+            unreachable!()
+        };
+        let length = &mut f.operands[args.range().start];
+        *w = Inst::Num(n);
+        *product = Inst::Binary(Bin::Mul, *length, *width);
+        *length = *size;
+        (*dst, *width, *size)
+    }
+
+    /// The bytes of a word, from its low end to its high end.
+    fn bytes(&self, index: Val, x: Val) -> Option<Val> {
+        let f = &self.ssa;
+        let body = f.blocks[f.blocks.len() - 2].range();
+        let &[
+            (eight, Inst::Num(8)),
+            (bits, Inst::Binary(Bin::Mul, a, b)),
+            (shifted, Inst::Binary(Bin::Shr, word, by)),
+            (byte, Inst::Binary(Bin::To, from, _)),
+            _,
+            _,
+            _,
+        ] = &f.code[body]
+        else {
+            return None;
+        };
+        (([a, b] == [eight, index] || [a, b] == [index, eight])
+            && (by, from, byte) == (bits, shifted, x)
+            && word < index
+            && f.repr[word.index()] == Repr::WORD
+            && f.repr[shifted.index()] == Repr::WORD
+            && f.repr[x.index()] == Repr::U8)
+            .then_some(word)
     }
 
     /// Read each item from the private list that will receive its replacement.

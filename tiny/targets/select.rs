@@ -67,6 +67,13 @@ impl Code {
         let home = home.unwrap_or(Loc::None);
         self.homes.release(home);
         match inst {
+            Inst::StoreBytes(list, at, word) => {
+                for input in [list, at, word] {
+                    self.homes.read(input, 0);
+                }
+                self.write_item(self.homes.loc(word), self.item(list, at, 0).0, 8);
+                self.locate(list, at);
+            }
             Inst::Store(list, at, item, i) => self.store((list, at, i), item),
             Inst::Replace(list, at, item, i) => {
                 self.store((list, at, i), item);

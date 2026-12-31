@@ -419,7 +419,11 @@ impl Function {
                 | Inst::Store(_, _, _, 1..)
                 | Inst::Replace(_, _, _, 1..) => 0,
                 Inst::Call(to, _) if to.index() == id => 1,
-                Inst::Call(..) | Inst::Host(..) | Inst::Store(..) | Inst::Replace(..) => 4,
+                Inst::Call(..)
+                | Inst::Host(..)
+                | Inst::Store(..)
+                | Inst::StoreBytes(..)
+                | Inst::Replace(..) => 4,
                 _ => 1,
             })
             .sum::<usize>()

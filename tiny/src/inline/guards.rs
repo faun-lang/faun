@@ -110,7 +110,11 @@ impl Writer {
             if v == Val::NONE
                 || matches!(
                     inst,
-                    Inst::Store(..) | Inst::Replace(..) | Inst::MoveItem(..) | Inst::Host(..)
+                    Inst::Store(..)
+                        | Inst::StoreBytes(..)
+                        | Inst::Replace(..)
+                        | Inst::MoveItem(..)
+                        | Inst::Host(..)
                 )
             {
                 return None;

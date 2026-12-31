@@ -819,7 +819,7 @@ impl Program {
                     self.effect(after, Host::Hold, v);
                 }
             }
-            Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) => {
+            Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) | Inst::StoreBytes(to, _, x) => {
                 self.use_value(ssa, to, j, false);
                 self.use_value(ssa, x, j, true);
             }

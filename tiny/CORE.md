@@ -515,6 +515,10 @@ loops for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
 length. A fallible fold stops on the first error. A lambda in a traversal
 can use loop parameters directly. A named helper gets its own body.
 Maps and filters can share a loop with each other and a final sum.
+If a `flat_map` returns a fresh map of constant length, each inner loop
+fills its own slice of one array. The row allocation becomes the offset
+of that slice. On both little-endian targets a row that simply writes
+the eight bytes of a word from low to high takes one store.
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 

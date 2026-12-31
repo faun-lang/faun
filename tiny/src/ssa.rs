@@ -428,6 +428,8 @@ pub enum Inst {
     /// Write to a list or a record in place, at an index and a field, a value.
     /// Index -1 is the length.
     Store(Val, Val, Val, u8),
+    /// Write a word at a byte offset, least significant byte first.
+    StoreBytes(Val, Val, Val),
     /// The same for a number of any size that takes the place of another one.
     Replace(Val, Val, Val, u8),
     /// A small number, or the bits of a double.
@@ -463,7 +465,7 @@ impl Inst {
     #[inline]
     pub fn inputs(self, operands: &[Val], mut mark: impl FnMut(Val)) {
         match self {
-            Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) => {
+            Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) | Self::StoreBytes(a, b, c) => {
                 [a, b, c].into_iter().for_each(mark);
             }
             Self::Read(a, b, _)
@@ -496,7 +498,7 @@ impl Inst {
     /// Change the operands that aren't in a run.
     pub(crate) fn rename(&mut self, mut to: impl FnMut(Val) -> Val) {
         match self {
-            Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) => {
+            Self::Store(a, b, c, _) | Self::Replace(a, b, c, _) | Self::StoreBytes(a, b, c) => {
                 for v in [a, b, c] {
                     *v = to(*v);
                 }

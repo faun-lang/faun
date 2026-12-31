@@ -724,6 +724,9 @@ impl Front<'_, '_> {
         let zero = self.ssa.int(0);
         let op = self.inputs_for_loop(&mut input, op, next)?;
         let (op, init, wanted) = self.loop_seed(op, ty, zero, next)?;
+        if op == FlatMap {
+            self.ssa.flat_capacity();
+        }
         let output = op.length().map(|length| {
             let dst = self.ssa.host(Host::Array, &[input.bound], LONGS);
             if op != Map && matches!(length, Length::Input | Length::Minimum) {
@@ -1078,6 +1081,9 @@ impl Front<'_, '_> {
             let length = self.ssa.int(-1);
             self.ssa.store(body.output?, length, body.slots[0].0);
         }
+        if !filtered {
+            self.ssa.mapped = Some(body.header);
+        }
         self.list_with(body.output?, (x, ty))
     }
 
@@ -1270,6 +1276,9 @@ impl Front<'_, '_> {
             self.stored(result)?
         };
         let mut ty = self.types.root(result.1);
+        if op == FlatMap {
+            return self.flatten_row(body, dst, (result.0, ty));
+        }
         self.store(dst, body.i, (result.0, ty))?;
         if op == RunningFold {
             ty = self.state(body.slots[0], result)?;
@@ -1277,12 +1286,23 @@ impl Front<'_, '_> {
         } else {
             self.ssa.loop_end(body.header, body.i, [body.i + 1]);
         }
-        if op == FlatMap {
-            self.types.item(ty)?;
-            self.ssa.refine(dst, ROWS);
-            return Some((self.ssa.host(Host::Flatten, &[dst], ty), ty));
-        }
         self.list_with(dst, (result.0, ty))
+    }
+
+    fn flatten_row(&mut self, body: &Loop, dst: Val, (row, ty): Value) -> Option<Value> {
+        self.types.item(ty)?;
+        let size = self.ssa.flat_row(body.header, body.i, row);
+        if size.is_none() {
+            self.store(dst, body.i, (row, ty))?;
+        }
+        self.ssa.loop_end(body.header, body.i, [body.i + 1]);
+        if let Some(n) = size {
+            self.ssa.refine(dst, ty);
+            self.set_length(dst, Local(n));
+            return Some((dst, ty));
+        }
+        self.ssa.refine(dst, ROWS);
+        Some((self.ssa.host(Host::Flatten, &[dst], ty), ty))
     }
 
     fn finish_fold(&mut self, body: &mut Loop, result: Value, times: bool) -> Option<Value> {

@@ -175,6 +175,7 @@ fn contents(f: &Ssa) -> Range {
             Inst::Num(n) => range = range.join(constant(n, f.repr[v.index()])),
             Inst::Literal(..)
             | Inst::Record(_)
+            | Inst::StoreBytes(..)
             | Inst::Store(..)
             | Inst::Host(Host::Array, _)
             | Inst::Effect(Host::Pin, _) => {}

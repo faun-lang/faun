@@ -357,6 +357,7 @@ impl Program {
                 is(at, INDEX)
                     && (list == EMPTY || packed(list) || item(list).is_some_and(|t| is(v, t)))
             }
+            Inst::StoreBytes(to, at, x) => is(to, BYTES) && is(at, INDEX) && is(x, U64),
             Inst::Store(to, at, x, _) | Inst::Replace(to, at, x, _) => {
                 // Slot -1 is the length. A record's fields have their own types.
                 let fits = match element(to) {
@@ -1589,6 +1590,42 @@ fn check_compilable_programs() {
     }
     eprintln!("{checked} programs");
     assert!(checked > 0);
+}
+
+#[test]
+fn store_fixed_rows_directly() {
+    for (width, shift, whole, flat) in [
+        ("8", "8 * i", true, true),
+        ("8", "7 * i", false, true),
+        ("7", "8 * i", false, true),
+        ("n", "8 * i", false, false),
+    ] {
+        let text = format!(
+            "words : List(U64)
+words = [257, 1024]
+main!(host) -> (
+  n = host.args!().size()
+  bytes = words.flat_map(|r| List.range({width}).map(|i| U8.wrap(r >> ({shift}))))
+  host.exit!(bytes.get(0).ok_or(0))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        program.function(main).unwrap();
+        let instructions = code(main);
+        assert_eq!(
+            instructions
+                .iter()
+                .any(|op| matches!(op, Inst::StoreBytes(..))),
+            whole
+        );
+        assert_eq!(
+            instructions
+                .iter()
+                .any(|op| matches!(op, Inst::Host(Host::Flatten, _))),
+            !flat
+        );
+    }
 }
 
 #[test]
