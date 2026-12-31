@@ -1,6 +1,5 @@
-//! Checks the programs in `src/cli/tests/refused`, which the full compiler
-//! refuses. This compiler has to refuse them too. Only the ones with a `main!`
-//! are here, because this compiler has nothing to do for the others.
+//! Check refusals with and without an entry point. For files without one,
+//! a trivial entry leaves every definition in the file unreachable.
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -10,8 +9,9 @@ use std::{
 
 const THREADS: usize = 4;
 
-/// The name and the file of each program that has a `main!`.
-fn cases(folder: &Path) -> Vec<(String, PathBuf)> {
+fn cases(has_main: bool) -> Vec<(String, PathBuf)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folder = root.join("../../src/cli/tests/refused");
     let mut cases = Vec::new();
     for entry in fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -22,7 +22,7 @@ fn cases(folder: &Path) -> Vec<(String, PathBuf)> {
             path
         };
         if file.extension().is_some_and(|e| e == "fn")
-            && fs::read_to_string(&file).unwrap().contains("main!")
+            && fs::read_to_string(&file).unwrap().contains("main!") == has_main
         {
             cases.push((name, file));
         }
@@ -48,8 +48,7 @@ fn accepts(file: &Path, image: &Path) -> bool {
 
 #[test]
 fn refuses_what_the_full_compiler_refuses() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let cases = cases(&root.join("../../src/cli/tests/refused"));
+    let cases = cases(true);
     let accepted: Vec<_> = thread::scope(|s| {
         let parts = cases.chunks(cases.len().div_ceil(THREADS)).enumerate();
         #[expect(clippy::needless_collect, reason = "every thread starts first")]
@@ -65,6 +64,36 @@ fn refuses_what_the_full_compiler_refuses() {
         work.into_iter().flat_map(|w| w.join().unwrap()).collect()
     });
     assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+/// Keep the path so imports resolve beside the original file. Check the
+/// exact outstanding set so a fix and a regression cannot cancel out.
+#[test]
+fn checks_unused_definitions() {
+    use faun_tiny_x86_64::{Helper, X86_64Linux};
+    const TARGET: X86_64Linux = X86_64Linux(include!(concat!(env!("OUT_DIR"), "/x86_64-linux.rs")));
+    let mut accepted = std::collections::BTreeSet::new();
+    for (name, path) in cases(false) {
+        let mut source = fs::read_to_string(&path).unwrap();
+        // An empty file only fails because it has no definitions.
+        let code = source.lines().map(str::trim);
+        if code.filter(|s| !s.is_empty()).any(|s| !s.starts_with('#')) {
+            source.push_str("\n\nmain!(host) -> host.exit!(0)\n");
+        }
+        if faun_tiny::compile(&TARGET, path.to_str().unwrap(), &source).is_ok() {
+            accepted.insert(name);
+        }
+    }
+    let outstanding = include_str!("accepted.txt")
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let new = &accepted - &outstanding;
+    let fixed = &outstanding - &accepted;
+    assert!(
+        new.is_empty() && fixed.is_empty(),
+        "new {new:?}, fixed {fixed:?}"
+    );
 }
 
 #[test]
