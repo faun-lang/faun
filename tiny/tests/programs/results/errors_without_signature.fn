@@ -41,3 +41,6 @@ item(items, n) -> (
   found = items.get(at)?
   Ok(found + 1)
 )
+
+expect item([1], 1) == Error(OutOfBounds)
+expect item([1], 9) == Error(Late)

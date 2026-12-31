@@ -100,6 +100,10 @@ impl<'a> Infer<'a> {
     }
 
     fn test(&mut self, a: T, b: T) {
+        // A method such as List.get can add errors to the value being tested.
+        if !self.body.constraints.is_empty() {
+            self.solve();
+        }
         self.terms.testing = true;
         self.equate(a, b);
         self.terms.testing = false;
