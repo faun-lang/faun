@@ -760,6 +760,19 @@ A recursive call can pass the same value, or a natural that cannot grow.
 For example, calling `walk(xs.size())` and then `walk(n - 1)` keeps `n`
 small at every step.
 
+[List lengths](src/inline/sizes.rs) follow arguments and results before
+inlining. A jump gives a length to a block parameter in the same way that
+a call gives one to a function parameter. For instance, a call can pass
+a list of 32 items and each recursive step can pass the list with two
+items swapped. The swap preserves the length, so every call sees 32.
+A return can pass the same length back to the caller.
+
+The first known length can travel around a cycle. If a different length
+or an unknown input reaches it, the length becomes unknown. A filter can
+shorten its array, so its capacity gives no answer. Only after the lengths
+stop changing does the compiler replace reads with constants. If they
+still change after 16 rounds, the compiler leaves the reads alone.
+
 A copied body can have different types from its caller. A record can stand for any
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.
@@ -1256,8 +1269,8 @@ The compiler registers a specialization before checking its body. This
 gives recursive calls a function number. A single table indexed by
 specialization records whether to pass a record's fields separately and
 how to return the result.
-An ordinary scalar function needs no entry. The caller reads the length of a list at runtime. A known
-empty input still evaluates its producer and skips the loop.
+An ordinary scalar function needs no entry. A known empty input still
+evaluates its producer and skips the loop.
 
 Each finished function goes into shared arrays, and the next one reuses the SSA
 buffers.

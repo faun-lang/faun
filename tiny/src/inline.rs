@@ -7,10 +7,11 @@ use crate::{
     loops::Loops,
     range::Range,
     share::Program,
-    ssa::{Args, Bin, Block, BlockId, End, Expressions, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, Bin, Block, BlockId, End, Expressions, Host, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
 mod guards;
+mod sizes;
 mod trees;
 mod unpack;
 use unpack::{Shapes, Source};
@@ -71,9 +72,13 @@ impl Bodies {
         self.ends.len() - 1
     }
 
+    fn start(&self, n: usize) -> [usize; 5] {
+        n.checked_sub(1).map_or([0; 5], |n| self.ends[n])
+    }
+
     fn get(&self, n: usize) -> Body<'_> {
         let all = &self.all;
-        let from = n.checked_sub(1).map_or([0; 5], |n| self.ends[n]);
+        let from = self.start(n);
         let to = self.ends[n];
         Body {
             repr: &all.repr[from[0]..to[0]],
@@ -152,6 +157,7 @@ pub(crate) struct Functions {
     table: Vec<Function>,
     constants: Vec<usize>,
     trees: Vec<trees::Site>,
+    arrays: bool,
     out: Writer,
     spare: Ssa,
     shapes: Shapes,
@@ -197,6 +203,10 @@ impl Functions {
         for (block, looping) in blocks(&f.blocks) {
             for i in block.range() {
                 let (v, inst) = f.code[i];
+                self.arrays |= matches!(
+                    inst,
+                    Inst::Literal(..) | Inst::Host(Host::Array | Host::RepeatWord, _)
+                );
                 if let Inst::Call(to, args) = inst {
                     self.known(to.index());
                     let callee = &mut self.table[to.index()];
@@ -234,6 +244,9 @@ impl Functions {
     /// Pass on every function that a constant or `main!` still calls.
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter) {
         self.fuse();
+        if self.arrays {
+            self.sizes();
+        }
         let mut open = vec![];
         for root in std::mem::take(&mut self.constants).into_iter().chain([0]) {
             open.push((root, 0, false));

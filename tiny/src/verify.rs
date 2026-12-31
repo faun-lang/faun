@@ -737,7 +737,10 @@ grow(xs, ys, zs) -> (
   fresh = ys.append(n)
   fresh.sum() + zs.size()
 )
-main!(h) -> h.exit!(U8.wrap(grow([1], [2], [3])))";
+main!(h) -> (
+  n = h.args!().size()
+  h.exit!(U8.wrap(grow(List.repeat(U8.wrap(1), n), [2], List.repeat(U16.wrap(3), n))))
+)";
     let program = build("main.fn", text).unwrap();
     let grow = &program.functions[&1];
     program.function(grow).unwrap();
@@ -1016,7 +1019,7 @@ fn share_the_bounds_check_in_a_repeated_lookup() {
 at(xs, i) -> xs.get(i).ok_or(0)
 twice : (List(U32), Nat) -> U32
 twice(xs, i) -> at(xs, i) + at(xs, i)
-main!(h) -> h.exit!(U8.wrap(twice([4, 5, 6], h.args!().size())))";
+main!(h) -> h.exit!(U8.wrap(twice(List.repeat(U32.wrap(4), h.args!().size()), 1)))";
     let program = build("main.fn", text).unwrap();
     let main = &program.functions[&0];
     program.function(main).unwrap();
@@ -1243,6 +1246,35 @@ main!(h) -> (
         })
         .collect();
     assert_eq!(fields, [1, 3]);
+}
+
+#[test]
+fn a_recursive_update_keeps_a_length_only_if_every_call_agrees() {
+    for (other, update, fixed) in [
+        ("[3, 4]", "xs.swap(0, n)", true),
+        ("[3, 4, 5]", "xs.swap(0, n)", false),
+        ("[3, 4]", "[n, *xs]", false),
+        ("[3, 4]", "xs.keep_if(|x| x > n)", false),
+    ] {
+        let text = format!(
+            "step : (List(Nat), Nat) -> List(Nat)
+step(xs, 0) -> xs
+step(xs, n) -> step({update}, n - 1)
+main!(h) -> (
+  n = h.args!().size()
+  a = step([1, 2], n)
+  b = step({other}, n)
+  h.exit!(U8.wrap(a.size() + b.size()))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let reads = code(main)
+            .iter()
+            .filter(|i| matches!(i, Inst::Length(_)))
+            .count();
+        assert_eq!(reads, if fixed { 0 } else { 2 }, "{text}");
+    }
 }
 
 #[test]
