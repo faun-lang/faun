@@ -1835,6 +1835,21 @@ main!(h) -> h.exit!(U8.wrap(last(h.args!().size())))";
 }
 
 #[test]
+fn borrow_a_map_slot_even_with_a_literal_fallback() {
+    let text = "main!(h) -> (
+  n = h.args!().size()
+  xs = List.range(10).fold(Map.empty, |m, x| m.insert(x, x + n))
+  h.exit!(U8.wrap(xs.get(n).ok_or(0)))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(!main.code.windows(2).any(|pair| {
+        matches!(pair, [(v, Inst::Read(..)), (_, Inst::Effect(Host::Hold, x))] if x == v)
+    }));
+}
+
+#[test]
 fn borrow_an_item_through_a_join() {
     let text = "Row = {cells: List(Nat), next: Nat}
 blank = {cells: [], next: 0}
