@@ -272,7 +272,7 @@ impl Functions {
                         // Fusion moves the result to the earlier call.
                         // Copy the caller to renumber its values in order.
                         State::Done => {
-                            inlines |= to.index() >= first_worker || !f.signature.is_empty()
+                            inlines |= to.index() >= first_worker || !f.signature.is_empty();
                         }
                     }
                 }
