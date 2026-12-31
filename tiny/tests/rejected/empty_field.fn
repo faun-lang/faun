@@ -1,0 +1,9 @@
+# error: no value has type `[]` at main.fn:3:60
+rank : {never: [], count: Nat} -> Nat
+rank({never: _, count: _}) -> 0
+main!(host) -> host.run!(|_| (x = rank({never: 3, count: 6}) "${x}"))
+
+# error: no value has type `[]` at main.fn:3:40
+rank : [] -> Nat
+rank(_) -> 0
+main!(host) -> host.run!(|_| "${rank(3)}")

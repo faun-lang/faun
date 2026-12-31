@@ -1,0 +1,8 @@
+rank : ({never: [], count: Nat}, Bool) -> Nat
+rank(_, True) -> 1
+rank({never: _, count: 0}, False) -> 2
+
+ranks : List({never: [], count: Nat}) -> List(Nat)
+ranks(xs) -> xs.map(|x| rank(x, False))
+
+main!(host) -> host.run!(|_| "${ranks([])}")

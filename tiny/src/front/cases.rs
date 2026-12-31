@@ -301,7 +301,7 @@ impl<'a> Front<'a, '_> {
                 exits.rows[own..].rotate_left(exits.inputs.len());
             }
             let more = self.frame.at != end;
-            self.covered(&mut exits.rows, (exits.inputs.len(), total), &failed, more)?;
+            self.covered(&mut exits.rows, &exits.inputs, total, &failed, more)?;
             if !more {
                 return self.finish(exits);
             }
@@ -375,7 +375,13 @@ impl<'a> Front<'a, '_> {
             self.held = held;
             self.locals.truncate(base);
             let more = self.kind() != RParen;
-            self.covered(&mut exits.rows, (1, total), &failed, more)?;
+            self.covered(
+                &mut exits.rows,
+                &[(Arg::Data(value.1), value.0)],
+                total,
+                &failed,
+                more,
+            )?;
             if !more {
                 break;
             }
@@ -442,14 +448,30 @@ impl<'a> Front<'a, '_> {
         }
     }
 
+    /// No call can supply a value of `[]` or a record containing one.
+    fn empty_input(&mut self, inputs: &[(Arg, Val)]) -> bool {
+        inputs.iter().any(|&(arg, _)| {
+            let Arg::Data(t) = arg else { return false };
+            let t = self.types.layout(t);
+            t == crate::check::NOTHING
+                || self.fields(t).is_some_and(|fields| {
+                    fields
+                        .iter()
+                        .any(|&(name, ty)| !name.is_empty() && ty == crate::check::NOTHING)
+                })
+        })
+    }
+
     /// Add a clause to those before it, then start the next one.
     fn covered(
         &mut self,
         rows: &mut Vec<Pat>,
-        (width, total): (usize, bool),
+        inputs: &[(Arg, Val)],
+        total: bool,
         failed: &Failed,
         more: bool,
     ) -> Option<()> {
+        let width = inputs.len();
         let at = rows.len() - width;
         let counts = total && rows[at..].iter().all(Pat::counts);
         if at != 0 || !more {
@@ -458,7 +480,7 @@ impl<'a> Front<'a, '_> {
             if !reachable && !self.frame.file.in_library() {
                 return self.types.fail("unreachable clause");
             }
-            if !(more || counts && complete) {
+            if !(more || counts && complete || self.empty_input(inputs)) {
                 return self.types.fail(if self.unsure {
                     "missing clause, or the errors need a signature"
                 } else {
@@ -1460,7 +1482,13 @@ impl<'a> Front<'a, '_> {
         self.rests()?;
         self.distinct(base)?;
         if !matches!(pat, Pat::Any) {
-            self.covered(&mut vec![pat], (1, true), &failed, false)?;
+            self.covered(
+                &mut vec![pat],
+                &[(Arg::Data(value.1), value.0)],
+                true,
+                &failed,
+                false,
+            )?;
         }
         self.known.truncate(known);
         Some(())

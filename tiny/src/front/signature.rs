@@ -231,7 +231,7 @@ impl<'a> Front<'a, '_> {
                 self.fields(layout)?.iter().find(|f| f.0 == name)?.1
             };
             let ty = self.resolve(sig, expected, Some(field), bindings)?;
-            self.types.unify(field, ty)?;
+            self.types.supply(field, ty)?;
         }
         Some(actual)
     }
@@ -289,7 +289,7 @@ impl<'a> Front<'a, '_> {
             for (i, &param) in params.iter().enumerate() {
                 let given = self.types.given(root, i)?;
                 let expected = self.resolve(sig, param, Some(given), bindings)?;
-                self.types.unify(given, expected)?;
+                self.types.supply(given, expected)?;
             }
             self.types.layout(root);
             return Some(self.types.root(root));
@@ -472,7 +472,7 @@ impl<'a> Front<'a, '_> {
                 (Arg::Data(t), _) => {
                     let actual = self.types.root(t);
                     let expected = self.resolve(sig, ty, Some(actual), bindings)?;
-                    self.types.unify(t, expected)?;
+                    self.types.supply(t, expected)?;
                     self.args[at] = Arg::Data(expected);
                 }
                 (Arg::Callback(_), Type::Callback(..)) => {}

@@ -707,6 +707,17 @@ impl Types {
         self.bind(t, var)
     }
 
+    /// A non-returning expression fits any slot. The converse does not hold.
+    pub(super) fn supply(&mut self, actual: Ty, expected: Ty) -> Option<()> {
+        if expected == NOTHING && !self.is_never(actual) {
+            let t = self.root(actual);
+            if !variable(t) || self.undecided(t) {
+                return self.fail("no value has type `[]`");
+            }
+        }
+        self.unify(actual, expected)
+    }
+
     pub(super) fn unify(&mut self, a: Ty, b: Ty) -> Option<()> {
         if a == b {
             return Some(());

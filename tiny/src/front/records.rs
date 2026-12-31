@@ -452,7 +452,7 @@ impl<'a> Front<'a, '_> {
                 let value = self.materialize(values[count].1);
                 let value = self.kept_as(value, t)?;
                 let (v, u) = self.like(value, t)?;
-                self.types.unify(u, t)?;
+                self.types.supply(u, t)?;
                 v
             } else {
                 self.ssa.field(spread?.0, i, t)
