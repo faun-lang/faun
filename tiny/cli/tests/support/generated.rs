@@ -78,11 +78,11 @@ fn inferred_effects() -> Check {
 
 fn method_results() -> Check {
     let source = include_str!("../../../tests/programs/inference/method_results.fn");
-    let inferred = source
-        .lines()
-        .filter(|line| !line.starts_with("lists :") && !line.starts_with("mapped :"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    // The receiver alone suffices to instantiate each method twice.
+    let inferred = source.replace("-> (List(Nat), List(Bool))", "-> _");
+    for signature in ["lists : Source -> _", "mapped : List(Nat) -> _"] {
+        rejects(&inferred.replace(signature, ""))?;
+    }
     let folder = Folder::new();
     let image = folder.build(&inferred)?;
     let output = execute(&image, &[], b"")?;
