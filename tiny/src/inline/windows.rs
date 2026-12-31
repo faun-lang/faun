@@ -210,9 +210,14 @@ impl Writer {
         let start = self.window(f, &run);
         let done = self.block();
         let fast = self.ssa.arguments([self.names[run.result.index()]]);
+        // Each branch arm has one predecessor. Join the misses before the fallback.
+        let fallback = BlockId::new(self.ssa.blocks.len() + 2);
+        for (from, test, yes) in [(order_block, order, guard), (guard, fits, start)] {
+            self.start(std::iter::empty());
+            self.ssa.blocks[from.index()].end = End::Branch(test, yes, self.block());
+            self.end(End::Jump(fallback, Args::default()), false);
+        }
         self.start(std::iter::empty());
-        self.ssa.blocks[order_block.index()].end = End::Branch(order, guard, self.block());
-        self.ssa.blocks[guard.index()].end = End::Branch(fits, start, self.block());
         let slow = if inline {
             self.fallback(f, id, f.repr[run.result.index()])
         } else {
