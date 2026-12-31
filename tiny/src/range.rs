@@ -309,10 +309,8 @@ fn computed(
             operand(f, all, a).result(op, operand(f, all, b), natural)
         }
         // These give small results for any word.
-        Inst::Binary(Bin::Shr, _, b) if ty == Repr::WORD => match all[b.index()] {
-            Range {
-                min: min @ 3..64, ..
-            } => Range::new(0, i64::MAX >> (min - 1)),
+        Inst::Binary(Bin::Shr, _, b) if ty == Repr::WORD => match all[b.index()].min {
+            min @ 3..64 => Range::new(0, i64::MAX >> (min - 1)),
             _ => return None,
         },
         Inst::Binary(op @ (Bin::And | Bin::Rem), a, b) if ty == Repr::WORD => {
