@@ -660,7 +660,6 @@ impl Writer {
             self.end(end, !block.code.is_empty());
         }
         self.targets(first);
-        self.starts.truncate(first);
         results
     }
 
@@ -694,6 +693,7 @@ impl Writer {
                 .end
                 .each_target(|t| *t = starts[t.index()]);
         }
+        self.starts.truncate(first);
     }
 
     /// Append the instructions of one block.
