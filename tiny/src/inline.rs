@@ -499,6 +499,8 @@ struct Writer {
     records: Vec<(Val, Args)>,
     /// What the values of the function being copied are called here.
     names: Vec<Val>,
+    /// The position of the current search if all its values fit in a small natural.
+    position: Option<Val>,
     /// Where the blocks of the function being copied start.
     starts: Vec<BlockId>,
     /// The values that something reads.
@@ -821,6 +823,7 @@ impl Writer {
         self.convert(base, body.repr, body.arity());
         self.names.resize(base + body.repr.len(), Val::NONE);
         let results = self.copy(body, base, None, search);
+        self.position = None;
         self.names.truncate(base);
         self.names.extend_from_slice(self.ssa.args(results));
         self.convert(base, &f.repr[v.index()..], more + 1);
@@ -1074,6 +1077,12 @@ impl Writer {
 
     /// A value that already has what an instruction computes.
     fn known(&self, inst: Inst, repr: Repr) -> Option<Val> {
+        if repr == Repr::NAT
+            && let Inst::Binary(Bin::To, x, _) = inst
+            && Some(x) == self.position
+        {
+            return Some(x);
+        }
         if repr == Repr::WORD
             && let Inst::Binary(op, a, b) = inst
             && self.ssa.repr[a.index()] == Repr::WORD
@@ -1248,6 +1257,9 @@ impl Writer {
         let initial = self.ssa.arguments([self.names[slot]]);
         self.end(End::Jump(header, initial), true);
         self.names[slot] = self.start(std::iter::once(ty));
+        if ty == Repr::NUMERAL {
+            self.position = Some(self.names[slot]);
+        }
         self.starts.push(header);
         self.end(
             End::Jump(BlockId::new(header.index() + 1), Args::default()),
