@@ -273,9 +273,8 @@ impl Functions {
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
         }
-        let ssa = &mut self.out.ssa;
+        let ssa = self.out.optimize(&mut self.loops);
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
-        self.loops.run(ssa);
         self.share.add(id, ssa, !self.table[id].large, emitter);
     }
 
@@ -411,6 +410,14 @@ impl Writer {
             .extend(blocks(f.blocks).map(|(_, looping)| looping));
         let results = self.copy(f, 0, Some(calls));
         self.finish(results);
+    }
+
+    /// Drop the fallback arms of bounds checks the loop made redundant.
+    fn optimize(&mut self, loops: &mut Loops) -> &mut Ssa {
+        if loops.run(&mut self.ssa) {
+            self.prune();
+        }
+        &mut self.ssa
     }
 
     /// Return from the last block.

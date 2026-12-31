@@ -46,7 +46,8 @@ const GONE: u32 = u32::MAX;
 const NUMBERS: u32 = u32::MAX - 1;
 
 impl Loops {
-    pub(crate) fn run(&mut self, f: &mut Ssa) {
+    /// Return whether a bounds check went away.
+    pub(crate) fn run(&mut self, f: &mut Ssa) -> bool {
         self.all.clear();
         cells::count(f);
         for (i, block) in f.blocks.iter().enumerate() {
@@ -67,10 +68,12 @@ impl Loops {
                 .sort_unstable_by_key(|l| (l.header, Reverse(l.last)));
             self.all.dedup_by_key(|l| l.header);
             self.nest(f);
-            self.place(f);
+            let changed = self.place(f);
             self.arrange(f);
             self.number(f);
+            return changed;
         }
+        false
     }
 
     /// Find the loop around each block, and the block above it.
@@ -130,7 +133,8 @@ impl Loops {
     }
 
     /// Choose a block for each instruction.
-    fn place(&mut self, f: &mut Ssa) {
+    fn place(&mut self, f: &mut Ssa) -> bool {
+        let mut changed = false;
         self.values.clear();
         self.values.resize(f.repr.len(), (Val::NONE, 0));
         // Some instructions may be in no block.
@@ -165,7 +169,45 @@ impl Loops {
                 }
             }
             rename_end(&mut f.operands, &mut f.blocks[i].end, &self.values);
+            changed |= self.in_bounds(f, i);
         }
+        changed
+    }
+
+    /// A loop body runs only if its bound is positive. A natural taken
+    /// modulo that bound always fits in the list.
+    fn in_bounds(&self, f: &mut Ssa, i: usize) -> bool {
+        let block = &f.blocks[i];
+        let End::Branch(test, _, no) = block.end else {
+            return false;
+        };
+        let mut code = f.code[block.range()].iter().rev();
+        let Some(&(v, Inst::Binary(Bin::Ge, a, n))) = code.next() else {
+            return false;
+        };
+        if test != v
+            || f.repr[a.index()] != Repr::NAT
+            || !matches!(code.find(|c| c.0 == a), Some((_, Inst::Binary(Bin::Rem, _, x))) if *x == n)
+        {
+            return false;
+        }
+        let mut at = self.around[i];
+        while let Some(l) = self.enclosing(at) {
+            let header = &f.blocks[wide(l.header)];
+            if let End::Branch(t, yes, _) = header.end
+                && let Some(&(v, Inst::Binary(Bin::Lt, counter, bound))) =
+                    f.code[header.range()].last()
+                && v == t
+                && n == bound
+                && f.repr[counter.index()] == Repr::WORD
+                && self.precedes(narrow(yes.index()), narrow(i))
+            {
+                f.blocks[i].end = End::Jump(no, Args::default());
+                return true;
+            }
+            at = l.outer;
+        }
+        false
     }
 
     /// The block for one instruction, unless an earlier value takes its place.
@@ -176,6 +218,10 @@ impl Loops {
         let number =
             matches!(inst, Inst::Num(_)) && (block.params.is_empty() || block.code.len() > 1);
         if !number && self.around[wide(here)] == 0 {
+            // A traversal computes its bound once, before entering the loop.
+            if matches!(inst, Inst::Length(x) if !self.written.contains(&x)) {
+                self.seen.previous(v, inst, f.repr[v.index()]);
+            }
             return here;
         }
         // List construction can change the length. Keep comparisons next to

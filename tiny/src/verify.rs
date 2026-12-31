@@ -984,6 +984,27 @@ main!(h) -> (
 }
 
 #[test]
+fn only_a_loop_over_the_same_length_proves_the_remainder_fits() {
+    for (bound, checks) in [("xs.size()", 1), ("k", 2)] {
+        let text = format!(
+            "rotate : (List(Nat), Nat) -> Nat
+rotate(xs, k) -> List.range({bound}).fold(0, |sum, i|
+  sum + xs.get((i + k) % xs.size()).ok_or(2)
+)
+main!(h) -> h.exit!(U8.wrap(rotate([4, 5, 6], h.args!().size())))"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let rotate = &program.functions[&1];
+        program.function(rotate).unwrap();
+        let branches = rotate
+            .blocks
+            .iter()
+            .filter(|b| matches!(b.end, End::Branch(..)));
+        assert_eq!(branches.count(), checks);
+    }
+}
+
+#[test]
 fn share_the_bounds_check_in_a_repeated_lookup() {
     let text = "at : (List(U32), Nat) -> U32
 at(xs, i) -> xs.get(i).ok_or(0)
