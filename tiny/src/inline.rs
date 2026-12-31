@@ -411,22 +411,24 @@ impl Function {
         (size, edits > 1)
     }
 
+    /// Each search and the edits it feeds can move through a single
+    /// caller together. Bound the total body even for a long chain.
+    fn limits(&self, f: Body<'_>, single: bool) -> Option<(usize, usize)> {
+        if self.constant || self.framed || f.code.len() > 4 * COPY_LIMIT {
+            return None;
+        }
+        let (exit, searches) = f.after_search()?;
+        let limit = if single { searches * COPY_LIMIT } else { 0 };
+        (f.code.len() <= COPY_LIMIT.max(limit + LARGE)).then_some((exit, limit))
+    }
+
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
     fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, sizes: &[sizes::Size]) -> bool {
-        if self.constant || self.framed || f.code.len() > 4 * COPY_LIMIT {
-            return true;
-        }
-        let Some((exit, searches)) = f.after_search() else {
+        let [once, repeated] = self.sites;
+        let Some((exit, chain_limit)) = self.limits(f, once + repeated == 1) else {
             return true;
         };
-        let [once, repeated] = self.sites;
-        // Each search and the edits it feeds can move through a single
-        // caller together. Bound the total body even for a long chain.
-        let chain_limit = usize::from(once + repeated == 1) * searches * COPY_LIMIT;
-        if f.code.len() > COPY_LIMIT.max(chain_limit + LARGE) {
-            return true;
-        }
         let (size, chain) = self.cost(f, id);
         let called = fixed || self.recursive;
         if self.recursive
