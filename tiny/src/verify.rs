@@ -157,6 +157,15 @@ impl Ssa {
         self.code.iter().any(num)
     }
 
+    /// Whether only new records take a value.
+    fn holds(&self, v: Val) -> bool {
+        self.code.iter().all(|&(_, inst)| {
+            let mut read = false;
+            inst.inputs(&self.operands, |x| read |= x == v);
+            !read || matches!(inst, Inst::Record(_))
+        })
+    }
+
     /// Whether a value is zero or the number of an error.
     fn stops(&self, v: Val) -> bool {
         let num = |&(x, inst): &_| x == v && matches!(inst, Inst::Num(..=0));
@@ -345,7 +354,8 @@ impl Program {
             // An error is negative in the first word. Any second word is an unused 0.
             // A value that can be an error has another type, so `inline` can read
             // the fields of any record.
-            Inst::Num(_) if (RECORD..=END_RECORD).contains(&f.ty(v)) => false,
+            // A field that a later call fills starts at 0.
+            Inst::Num(n) if (RECORD..=END_RECORD).contains(&f.ty(v)) => n == 0 && f.holds(v),
             Inst::Num(..0)
                 if f.ty(v) == FAILED
                     || payload(f.ty(v)).is_some() && (record(f.ty(v)) || list(f.ty(v))) =>
@@ -373,6 +383,7 @@ impl Program {
             Inst::Store(to, at, x, _) | Inst::Replace(to, at, x, _) => {
                 // Slot -1 is the length. A record's fields have their own types.
                 let fits = match element(to) {
+                    _ if f.ty(to) == U64 => f.number(at, 0) && f.repr[x.index()].pointer(),
                     _ if f.number(at, -1) => is(x, INDEX),
                     None => record(f.ty(to)) || packed(f.ty(to)),
                     Some(t) => is(x, t),
@@ -413,6 +424,8 @@ impl Program {
                 // Combining word constants can fold a sign change into to_bits.
                 Bin::Xor if is(a, F64) => is(v, U64) && (f.number(b, 0) || f.number(b, i64::MIN)),
                 Bin::Shl | Bin::Shr => is(a, f.ty(v)) && is(b, INDEX),
+                // The address of a field.
+                Bin::Add if f.ty(v) == U64 && record(f.ty(a)) => f.repr[b.index()] == Repr::WORD,
                 _ if matches!(f.ty(v), F64 | U8 | U16 | U32) => is(a, f.ty(v)) && is(b, f.ty(v)),
                 // The compiler also counts with words, from a length that a program gave it.
                 _ => is(a, INDEX) && is(b, INDEX) && is(v, INDEX),
@@ -559,6 +572,36 @@ main!(h) -> h.exit!(U8.wrap(seek([1, 2], U64.wrap(h.args!().size() % 2 + 1), 0))
     let ops = code(main);
     assert!(ops.iter().any(|op| matches!(op, Inst::Read(..))));
     assert!(!ops.iter().any(|op| matches!(op, Inst::Call(..))));
+}
+
+#[test]
+fn fill_a_field_from_the_next_step() {
+    let text = "Chain : [End, Link(Nat, Chain)]
+step : (Chain, Nat) -> Chain
+step(End, _) -> End
+step(Link(x, rest), n) -> CALL
+sum : Chain -> Nat
+sum(End) -> 0
+sum(Link(x, rest)) -> x + sum(rest)
+main!(h) -> h.exit!(U8.wrap(sum(step(Link(h.args!().size(), Link(2, End)), 3))))";
+    let returns = |call: &str| {
+        let program = build("main.fn", &text.replace("CALL", call)).unwrap();
+        for f in program.functions.values() {
+            program.function(f).unwrap();
+        }
+        program.functions.values().any(|f| {
+            let fills =
+                |op: &_| matches!(op, Inst::Store(to, ..) if f.repr[to.index()] == Repr::WORD);
+            code(f).iter().any(fills)
+        })
+    };
+    assert!(returns("Link(x + n, step(rest, n))"));
+    assert!(returns("Link(x, Link(n, step(rest, n + 1)))"));
+    assert!(returns(
+        "if x > n then Link(x, step(rest, n)) else step(rest, n)"
+    ));
+    // Something else reads the result, so the call has to come first.
+    assert!(!returns("(next = step(rest, n) Link(sum(next), next))"));
 }
 
 #[test]
