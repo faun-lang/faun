@@ -28,7 +28,7 @@ impl Size {
         }
     }
 
-    const fn bits(self) -> u32 {
+    pub(super) const fn bits(self) -> u32 {
         match self {
             Known(n) | AtMost(n) => 32 - n.leading_zeros(),
             Bits(n) => n,
@@ -37,7 +37,11 @@ impl Size {
     }
 
     pub(super) fn below(self, n: i64) -> bool {
-        matches!(self, Known(a) | AtMost(a) if i64::from(a) < n)
+        match self {
+            Known(a) | AtMost(a) => i64::from(a) < n,
+            Bits(bits) => (1_i64 << bits) <= n,
+            _ => false,
+        }
     }
 
     fn join(&mut self, source: Self) -> bool {
@@ -340,7 +344,9 @@ impl Lengths {
                 let to = wide(fs.table[callee].body);
                 let target = Val::new(fs.all.start(to)[0]);
                 for (j, &x) in f.args(args).iter().enumerate() {
-                    if fs.all.get(to).repr[j] == Repr::NAT && f.repr[x.index()] == Repr::WORD {
+                    if fs.all.all.repr[target.index() + j] == Repr::NAT
+                        && f.repr[x.index()] == Repr::WORD
+                    {
                         self.sizes[target.index() + j].join(Bits(Range::INDEX.bits()));
                     } else {
                         self.sources.push((target + j, Source::Value(x + base)));
@@ -468,28 +474,12 @@ impl Functions {
                     _ => {}
                 }
             }
+            let fields = &lengths.sizes[count - FIELDS - 1..];
+            lengths
+                .contents
+                .widths
+                .extend(fields.iter().copied().map(Size::bits));
             self.share.contents = lengths.contents;
-            self.share.contents.fields.resize(FIELDS, None);
-            if let Bits(bits) = lengths.sizes[count - 1] {
-                self.share.contents.items = Some(Range::new(0, (1 << bits) - 1));
-            }
-            for (i, slot) in self.share.contents.fields.iter_mut().enumerate() {
-                if let Bits(bits) = lengths.sizes[count - FIELDS - 1 + i] {
-                    *slot = Some(Range::new(0, (1 << bits) - 1));
-                }
-            }
-            for entry in &mut self.table {
-                let body = wide(entry.body);
-                let base = self.all.start(body)[0];
-                let f = self.all.get(body);
-                for p in f.blocks[0].params().take(64) {
-                    if f.repr[p.index()] == Repr::NAT
-                        && lengths.sizes[base + p.index()].bits() <= 61
-                    {
-                        entry.small |= p.bit();
-                    }
-                }
-            }
             self.out.bounds = lengths.sizes;
         }
     }

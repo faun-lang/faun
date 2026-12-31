@@ -155,8 +155,6 @@ struct Function {
     /// Calls made once and calls inside loops or before a recursive step.
     sites: [u32; 2],
     recursive: bool,
-    /// Parameters for which no caller can pass a large number.
-    small: u64,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
     /// fields of a record instead.
     signature: Args,
@@ -305,11 +303,12 @@ impl Functions {
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
         }
-        self.emit(id, emitter);
+        let small = self.small_parameters(wide(f.body), self.table[id].signature);
+        self.emit(id, small, emitter);
     }
 
     /// Form counted loops and drop the fallback arms of redundant checks.
-    fn emit(&mut self, id: usize, emitter: &mut dyn Emitter) {
+    fn emit(&mut self, id: usize, small: u64, emitter: &mut dyn Emitter) {
         let f = &self.table[id];
         if f.recursive && !f.framed {
             self.out.windows(id, &mut self.spare);
@@ -319,7 +318,7 @@ impl Functions {
         }
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
-        self.share.add(id, ssa, f.small, emitter);
+        self.share.add(id, ssa, small, emitter);
     }
 
     /// Unpack from the original body, or from the one just written.
@@ -327,13 +326,9 @@ impl Functions {
         let out = &mut self.out;
         let entry = &mut self.table[id];
         entry.signature = signature;
-        // A new signature may have moved the parameters around.
-        if !signature.is_empty() {
-            entry.small = 0;
-            // A copy would still call itself with the old arguments and results.
-            if entry.recursive {
-                entry.state = State::Done;
-            }
+        // A copy would still call itself with the old arguments and results.
+        if !signature.is_empty() && entry.recursive {
+            entry.state = State::Done;
         }
         let f = if inlines {
             std::mem::swap(&mut out.ssa, &mut self.spare);
@@ -758,6 +753,17 @@ impl Writer {
         }
     }
 
+    fn below(&self, a: Val, b: Val) -> bool {
+        let bound = self.bounds[self.params.start + a.index()];
+        if let Some(n) = self.number(b) {
+            return bound.below(n);
+        }
+        // Exact literals outside the immediate range start at 2^61.
+        self.ssa.repr[b.index()] == Repr::NAT
+            && bound.bits() <= 61
+            && matches!(self.ssa.definition(b), Some(Inst::Numeral(..)))
+    }
+
     /// After substitution, fold where signed and unsigned arithmetic
     /// agree and neither operand nor the result needs truncation.
     fn evaluate(&self, inst: Inst, ty: Repr) -> Inst {
@@ -767,8 +773,7 @@ impl Writer {
         if matches!(op, Bin::Ge | Bin::Lt)
             && a.index() < self.params.len()
             && matches!(self.ssa.repr[a.index()], Repr::NAT | Repr::INT | Repr::WORD)
-            && let Some(n) = self.number(b)
-            && self.bounds[self.params.start + a.index()].below(n)
+            && self.below(a, b)
         {
             return Inst::Num(i64::from(op == Bin::Lt));
         }

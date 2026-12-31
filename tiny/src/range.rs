@@ -7,11 +7,19 @@ pub(crate) const FIELDS: usize = 128;
 #[derive(Default)]
 pub(crate) struct Contents {
     pub(crate) templates: Vec<Ty>,
-    pub(crate) fields: Vec<Option<Range>>,
-    pub(crate) items: Option<Range>,
+    pub(crate) widths: Vec<u32>,
 }
 
 impl Contents {
+    fn range(&self, i: usize) -> Option<Range> {
+        let &bits = self.widths.get(i)?;
+        (bits <= 61).then(|| Range::new(0, (1 << bits) - 1))
+    }
+
+    pub(crate) fn field(&self, repr: Repr, i: usize) -> Option<Range> {
+        self.range(self.slot(repr, i))
+    }
+
     /// All applications of a generic record share its fields. Two
     /// unrelated fields can share a slot, which only widens their bound.
     pub(crate) fn slot(&self, repr: Repr, i: usize) -> usize {
@@ -266,17 +274,15 @@ fn computed(
                 && f.repr[x.index()].ty() == crate::check::NATS
                 && all[x.index()] == Range::ANY =>
         {
-            stored.items?
+            stored.range(FIELDS)?
         }
         Inst::Read(x, _, i)
             if natural && f.repr[x.index()].packed() && all[x.index()] == Range::ANY =>
         {
-            (*stored
-                .fields
-                .get(stored.slot(f.repr[x.index()], usize::from(i)))?)?
+            stored.field(f.repr[x.index()], usize::from(i))?
         }
         Inst::Field(x, i) if natural && all[x.index()] == Range::ANY => {
-            (*stored.fields.get(stored.slot(f.repr[x.index()], wide(i)))?)?
+            stored.field(f.repr[x.index()], wide(i))?
         }
         Inst::Field(x, _) | Inst::Read(x, _, _) if ty.number() || ty.pointer() => all[x.index()],
         Inst::Binary(Bin::To, a, _) if ty.number() => {

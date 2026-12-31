@@ -645,3 +645,35 @@ impl Writer {
         results.len() - 1
     }
 }
+
+impl super::Functions {
+    /// Keep the proofs for the new calling convention. Each parameter
+    /// arrives either whole or as its fields in signature order.
+    pub(super) fn small_parameters(&self, body: usize, signature: Args) -> u64 {
+        if self.out.bounds.is_empty() {
+            return 0;
+        }
+        let f = self.all.get(body);
+        let base = self.all.start(body)[0];
+        let params = &self.shapes.signatures[signature.range()];
+        let mut mask = 0;
+        let mut next = 0;
+        let mut pass = |small: bool| {
+            if small && next < 64 {
+                mask |= 1 << next;
+            }
+            next += 1;
+        };
+        for i in 0..f.arity() {
+            let ty = f.repr[i];
+            if let Some(fields) = params.get(i).and_then(|s| s.fields(&self.shapes)) {
+                for &(field, repr) in fields {
+                    pass(repr == Repr::NAT && self.share.contents.field(ty, wide(field)).is_some());
+                }
+            } else {
+                pass(ty == Repr::NAT && self.out.bounds[base + i].bits() <= 61);
+            }
+        }
+        mask
+    }
+}
