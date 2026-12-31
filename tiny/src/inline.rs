@@ -371,14 +371,16 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
 }
 
 impl Function {
-    fn cost(&mut self, f: Body<'_>, id: usize) -> usize {
+    fn cost(&mut self, f: Body<'_>, id: usize) -> (usize, bool) {
         // After substitution the arm that made a recursive call can be gone.
         self.recursive = false;
         // A call can spill registers, and a write can need a private copy.
         // Charge each as much as a branch with two arms and a join.
-        f.code
+        let mut edits = 0;
+        let size = f
+            .code
             .iter()
-            .map(|&(_, inst)| match inst {
+            .map(|&(v, inst)| match inst {
                 Inst::Num(_)
                 | Inst::Field(..)
                 | Inst::Record(..)
@@ -386,6 +388,11 @@ impl Function {
                 | Inst::Read(_, _, 1..)
                 | Inst::Store(_, _, _, 1..)
                 | Inst::Replace(_, _, _, 1..) => 0,
+                // Consecutive edits can share the first check for a private list.
+                Inst::Host(Host::Private, _) if f.repr[v.index()].packed() => {
+                    edits += 1;
+                    if edits == 1 { 4 } else { 1 }
+                }
                 Inst::Call(to, _) if to.index() == id => {
                     self.recursive = true;
                     1
@@ -398,7 +405,8 @@ impl Function {
                 _ => 1,
             })
             .sum::<usize>()
-            + f.blocks.len()
+            + f.blocks.len();
+        (size, edits > 1)
     }
 
     /// Choose where to copy this body and whether any call still needs it.
@@ -412,14 +420,19 @@ impl Function {
         {
             return true;
         }
-        let size = self.cost(f, id);
+        let (size, chain) = self.cost(f, id);
         let called = fixed || self.recursive;
         let [once, repeated] = self.sites;
         if size <= SMALL
             || self.recursive && !fixed && once + repeated == 1 && f.code.len() <= SMALL
             || size <= LARGE
                 && !called
-                && (once == 0 || once + repeated == 1 || f.straight_line(repeated))
+                && (once == 0
+                    || once + repeated == 1
+                    || f.straight_line(repeated)
+                    || chain
+                        && size * wide(once + repeated) <= LARGE
+                        && !f.code.iter().any(|i| matches!(i.1, Inst::Call(..))))
         {
             self.state = State::Inline;
             return called;

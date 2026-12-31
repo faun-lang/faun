@@ -737,7 +737,14 @@ A function costing up to 14 is small. One costing up to 100 also gets copied
 if its body can go away and it has only one call or all its calls can
 repeat. A function without branches also qualifies if any call can repeat
 or it updates a list. Copying consecutive updates together lets them share
-the first check for a private list. In `walk(n - 1, mix(x, n))`, `mix` can
+the first check for a private list.
+
+For a list of packed records, the estimate charges one for each check after
+the first. Even a function with branches can then be worth copying to several
+places. It must edit packed records more than once, call no other function
+and cost at most 100 across all copies.
+
+In `walk(n - 1, mix(x, n))`, `mix` can
 repeat each time `walk` calls
 itself. The compiler finds these calls as it walks the blocks backwards
 to find calls inside loops.

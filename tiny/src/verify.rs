@@ -522,6 +522,26 @@ main!(h) -> (
 }
 
 #[test]
+fn copy_a_chain_of_packed_edits() {
+    let text = "Point = {x: Nat, y: Nat}
+swap : (List(Point), Nat) -> List(Point)
+swap(points, i) -> (
+  p = points.get(i).ok_or({x: 0, y: 0})
+  points = points.update(i, |q| {x: q.y, *q})
+  points.update(i, |q| {y: p.x, *q})
+)
+main!(h) -> (
+  n = h.args!().size()
+  points = [{x: n, y: 2}, {x: 3, y: n}]
+  done = swap(swap(points, n), 0)
+  h.exit!(U8.wrap(done.get(0).ok_or({x: 0, y: 0}).x))
+)";
+    let program = build("main.fn", text).unwrap();
+    let ops = code(&program.functions[&0]);
+    assert!(!ops.iter().any(|op| matches!(op, Inst::Call(..))));
+}
+
+#[test]
 fn search_the_first_slot_in_the_caller() {
     let text = "seek : (List(U64), U64, U64) -> Nat
 seek(xs, key, i) -> (
