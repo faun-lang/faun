@@ -1030,6 +1030,7 @@ impl<'a> Front<'a, '_> {
             return self.set_constructor(name, wanted);
         };
         if (found.ty == ERRORS || file.sets.contains(&found.ty))
+            && !file.in_library()
             && file.methods.iter().any(|m| m.name == name)
         {
             return self.types.fail(format!("{name} is a type"));
