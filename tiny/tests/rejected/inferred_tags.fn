@@ -37,3 +37,10 @@ Level : Nat
 probe : Nat -> Result(Nat, [Bad, Worse(Level)])
 probe(k) -> if k == 3 then Error(Worse(Level(k))) else Ok(k)
 main!(host) -> host.exit!(if probe(host.args!().size()) == Ok(1) then 0 else 1)
+
+# error: this type has no equals method at main.fn:5:66
+Fault = [Bad, Worse(Level)]
+Level : Nat
+probe : Nat -> Result(Nat, Fault)
+probe(k) -> if k == 3 then Error(Worse(Level(k))) else Ok(k)
+main!(host) -> host.exit!(if probe(host.args!().size()) == Ok(1) then 0 else 1)

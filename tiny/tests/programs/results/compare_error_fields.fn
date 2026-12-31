@@ -1,0 +1,7 @@
+Fault = [Bad, Worse(Nat)]
+probe : Nat -> Result(Nat, Fault)
+probe(k) -> if k == 0 then Ok(k) else Error(Worse(k))
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  "${probe(n) == probe(n + 1)} ${probe(n) == probe(1)}"
+))

@@ -169,6 +169,10 @@ impl<'a> Front<'a, '_> {
 
     /// The numbers of errors have no useful order.
     fn comparable_errors(&mut self, derived: Derived) -> Option<()> {
+        // Comparing two errors can read fields that no pattern mentions.
+        if self.files.iter().any(|f| f.erased_fields) {
+            return None;
+        }
         let mut sets = self.files[..self.sources]
             .iter()
             .flat_map(|f| &f.error_sets);
@@ -197,6 +201,7 @@ impl<'a> Front<'a, '_> {
 
     /// Whether two results are equal if one is certainly `Ok`.
     fn equal_values(&mut self, a: Value, b: Value) -> Option<Val> {
+        self.comparable_errors(Derived::Equals)?;
         let (a, b) = (self.boxed(a)?, self.boxed(b)?);
         let [a, b] = [a, b].map(|(v, t)| (self.compared_half(v, t), t));
         let [x, y] = [a.0, b.0].map(|v| self.succeeds(v, true));
