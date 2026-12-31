@@ -445,6 +445,15 @@ impl Code {
             && args.len() <= f.arity().max(ARGS)
         {
             self.homes.reach(start + i);
+            // Pass the preceding call's result straight to the argument moves.
+            // Stack arguments can use the result register as scratch.
+            if args.len() <= ARGS
+                && matches!(code[i].1, Inst::Call(..))
+                && let Some(&(v, Inst::Call(..))) = code[..i].last()
+                && f.args(args).contains(&v)
+            {
+                self.homes.set(v, RESULTS[0]);
+            }
             if self.tail_call(code[i].1, f.args(args), f.constants(code[i])) {
                 return &code[..i];
             }
