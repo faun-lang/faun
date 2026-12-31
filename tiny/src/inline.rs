@@ -5,7 +5,6 @@ use crate::{
     Emitter,
     check::{END_RECORD, RECORD},
     loops::Loops,
-    range::Range,
     share::Program,
     ssa::{Args, Bin, Block, BlockId, End, Expressions, Host, Inst, Repr, Ssa, Val, narrow, wide},
 };
@@ -156,8 +155,8 @@ struct Function {
     /// Calls made once and calls inside loops or before a recursive step.
     sites: [u32; 2],
     recursive: bool,
-    /// Parameters for which a caller can pass a large number.
-    large: u64,
+    /// Parameters for which no caller can pass a large number.
+    small: u64,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
     /// fields of a record instead.
     signature: Args,
@@ -179,32 +178,6 @@ pub(crate) struct Functions {
     shapes: Shapes,
     loops: Loops,
     share: Program,
-}
-
-/// When the parameter is an exact number, a word passed to it is a
-/// length or an index. In a recursive call, passing `n - 1` for `n`
-/// preserves any upper bound on the natural that the other calls give it.
-fn small_argument(f: &Ssa, block: &Block, x: Val, param: Option<usize>) -> bool {
-    let fits = |v: Val| f.repr[v.index()] == Repr::WORD || Range::of(f.repr[v.index()]).small();
-    if param == Some(x.index()) || fits(x) {
-        return true;
-    }
-    if f.repr[x.index()] != Repr::NAT || x.index() < wide(block.params.end) {
-        return false;
-    }
-    // Values usually follow the parameters in instruction order. Check
-    // the candidate in case an instruction moved or left a gap.
-    let at = x.index() - wide(block.params.end);
-    let Some((_, Inst::Binary(op, a, b))) = f.code[block.range()].get(at).filter(|c| c.0 == x)
-    else {
-        return false;
-    };
-    let bounded = |v: Val| fits(v) || (param == Some(v.index()) && f.repr[v.index()] == Repr::NAT);
-    match op {
-        Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr => bounded(*a),
-        Bin::And => bounded(*a) || bounded(*b),
-        _ => false,
-    }
 }
 
 impl Functions {
@@ -229,7 +202,6 @@ impl Functions {
                     let repeated = looping || self.table[id].recursive;
                     let callee = &mut self.table[to.index()];
                     callee.sites[usize::from(repeated)] += 1;
-                    callee.arguments(f, block, args, to.index() == id);
                     if to.index() != id
                         && let &[tree] = f.args(args)
                         && f.repr[tree.index()].is_record()
@@ -258,7 +230,7 @@ impl Functions {
     pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter, types: &crate::check::Types) {
         let first_worker = self.table.len();
         self.fuse();
-        if self.arrays {
+        if self.arrays || self.table.len() > 1 {
             self.sizes(types);
         }
         let mut open = vec![];
@@ -347,7 +319,7 @@ impl Functions {
         }
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
-        self.share.add(id, ssa, !f.large, emitter);
+        self.share.add(id, ssa, f.small, emitter);
     }
 
     /// Unpack from the original body, or from the one just written.
@@ -357,7 +329,7 @@ impl Functions {
         entry.signature = signature;
         // A new signature may have moved the parameters around.
         if !signature.is_empty() {
-            entry.large = u64::MAX;
+            entry.small = 0;
             // A copy would still call itself with the old arguments and results.
             if entry.recursive {
                 entry.state = State::Done;
@@ -386,14 +358,6 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
 }
 
 impl Function {
-    fn arguments(&mut self, f: &Ssa, block: &Block, args: Args, recursive: bool) {
-        for (i, &x) in f.args(args).iter().enumerate().take(64) {
-            if !small_argument(f, block, x, recursive.then_some(i)) {
-                self.large |= Val::new(i).bit();
-            }
-        }
-    }
-
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
     fn keep(&mut self, f: Body<'_>, id: usize, called: bool) -> bool {

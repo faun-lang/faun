@@ -321,9 +321,14 @@ impl Lengths {
         for (i, &(v, inst)) in f.code.iter().enumerate() {
             if let Inst::Call(to, args) = inst {
                 callee = to.index();
-                let target = Val::new(fs.all.start(wide(fs.table[callee].body))[0]);
+                let to = wide(fs.table[callee].body);
+                let target = Val::new(fs.all.start(to)[0]);
                 for (j, &x) in f.args(args).iter().enumerate() {
-                    self.sources.push((target + j, Source::Value(x + base)));
+                    if fs.all.get(to).repr[j] == Repr::NAT && f.repr[x.index()] == Repr::WORD {
+                        self.sizes[target.index() + j].join(Bits(Range::INDEX.bits()));
+                    } else {
+                        self.sources.push((target + j, Source::Value(x + base)));
+                    }
                 }
             }
             self.write(f, base, v, inst);
@@ -436,7 +441,7 @@ impl Functions {
                     if f.repr[p.index()] == Repr::NAT
                         && lengths.sizes[base + p.index()].bits() <= 61
                     {
-                        entry.large &= !p.bit();
+                        entry.small |= p.bit();
                     }
                 }
             }
