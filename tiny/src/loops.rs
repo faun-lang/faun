@@ -29,7 +29,8 @@ pub(crate) struct Loops {
     lengths: Vec<(Val, Val)>,
     /// The block that each instruction moves to, `NUMBERS` or `GONE`.
     places: Vec<u32>,
-    /// Where the next instruction of each block goes.
+    /// Before placing instructions, which block reaches each block.
+    /// Afterwards, where the next instruction of each block goes.
     next: Vec<u32>,
     code: Vec<(Val, Inst)>,
     repr: Vec<Repr>,
@@ -135,9 +136,7 @@ impl Loops {
         a == b
     }
 
-    /// Choose a block for each instruction.
-    fn place(&mut self, f: &mut Ssa) -> bool {
-        let mut changed = false;
+    fn begin(&mut self, f: &Ssa) {
         self.values.clear();
         self.values.resize(f.repr.len(), (Val::NONE, 0));
         // Some instructions may be in no block.
@@ -152,14 +151,23 @@ impl Loops {
             }
         }
         self.seen.clear();
+        // A block starts unreachable. One incoming edge records its source
+        // plus one. GONE means the block is live without a single source.
+        self.next.clear();
+        self.next.resize(f.blocks.len(), 0);
+        self.next[0] = GONE;
         self.wrapped.clear();
         self.lengths.clear();
+    }
+
+    /// Choose a block for each instruction.
+    fn place(&mut self, f: &mut Ssa) -> bool {
+        self.begin(f);
+        let mut changed = false;
         for i in 0..f.blocks.len() {
             let block = f.blocks[i].clone();
             let here = narrow(i);
-            for p in block.params() {
-                self.values[p.index()] = (p, here);
-            }
+            self.arrive(f, i, changed);
             for at in block.range() {
                 rename(&mut f.operands, &mut f.code[at].1, &self.values);
                 let (v, inst) = f.code[at];
@@ -175,8 +183,41 @@ impl Loops {
             }
             rename_end(&mut f.operands, &mut f.blocks[i].end, &self.values);
             changed |= self.in_bounds(f, i);
+            if self.next[i] != 0 {
+                f.blocks[i].end.each_target(|to| {
+                    let from = &mut self.next[to.index()];
+                    *from = if *from == 0 { here + 1 } else { GONE };
+                });
+            }
         }
         changed
+    }
+
+    /// After a test goes away, a join may have only one way in.
+    /// Use its values directly. A loop header still has a back edge to come.
+    fn arrive(&mut self, f: &Ssa, i: usize, changed: bool) {
+        let params = f.blocks[i].params();
+        let from = self.next[i];
+        if changed
+            && from != 0
+            && from != GONE
+            && self
+                .enclosing(self.around[i])
+                .is_none_or(|l| wide(l.header) != i)
+            && let End::Jump(_, args) = f.blocks[wide(from - 1)].end
+            && params
+                .clone()
+                .zip(f.args(args))
+                .all(|(p, v)| f.repr[p.index()] == f.repr[v.index()] && !self.written.contains(&p))
+        {
+            for (p, v) in params.zip(f.args(args)) {
+                self.values[p.index()] = self.values[v.index()];
+            }
+        } else {
+            for p in params {
+                self.values[p.index()] = (p, narrow(i));
+            }
+        }
     }
 
     fn remember(&mut self, f: &Ssa, v: Val, inst: Inst, to: u32) {
