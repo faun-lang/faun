@@ -53,7 +53,7 @@ impl<'a> Front<'a, '_> {
             let value = self.resolve_argument(value)?;
             args[i] = self.pass(value, f, i, true)?;
         }
-        self.dispatch(f, &mut args, base, true)
+        self.dispatch(f, &mut args, base, true, None)
     }
 
     /// The record of a builder, from nested pairs of its fields and the last one.

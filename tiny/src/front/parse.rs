@@ -1446,6 +1446,14 @@ impl<'a> Front<'a, '_> {
             return self.builder(def, next);
         }
         let (file, d) = self.definition(def);
+        let caller = self.frame.file;
+        let result = if receiver.is_none() && !caller.empties.is_empty() && self.varied_result(def)
+        {
+            let start = self.frame.tokens[self.frame.at - 2].start;
+            caller.empties.get(&start).copied()
+        } else {
+            None
+        };
         let arity = d.arity();
         (arity > 0).then_some(())?;
         let mut local = [Arg::Data(INT); 4];
@@ -1474,7 +1482,7 @@ impl<'a> Front<'a, '_> {
         {
             self.parameter_types(def, args)?;
         }
-        let value = self.dispatch(def, args, base, eager);
+        let value = self.dispatch(def, args, base, eager, result);
         if !spill.is_empty() {
             self.spill = spill;
         }
@@ -1487,9 +1495,17 @@ impl<'a> Front<'a, '_> {
         args: &mut [Arg],
         base: usize,
         eager: bool,
+        result: Option<Def>,
     ) -> Option<Value> {
         let force = eager || (1..32).contains(&self.depth);
         let (id, mut t) = self.instance(def, args)?;
+        // A call of `make(n)` can need a particular record layout even
+        // before the caller passes it to the function that decides it.
+        if let Some(d) = result {
+            let sig = self.frame.file.signature(d)?;
+            let ty = self.resolve(&sig, sig.result, None, &mut vec![])?;
+            self.types.unify(t, ty)?;
+        }
         // Check readers early to propagate borrows up the call chain. Main
         // has no parameters to lend and should constrain inferred results first.
         let reader = self.depth == 0

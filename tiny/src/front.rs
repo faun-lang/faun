@@ -746,14 +746,19 @@ impl<'a, 's> Front<'a, 's> {
         self.register(id, def, args)
     }
 
+    /// Whether uses of the result can decide its numbers independently.
+    fn varied_result(&self, def: DefId) -> bool {
+        let (file, _) = self.definition(def);
+        file.varied.contains(&(def.index() - file.base))
+    }
+
     /// Whether each call of a function has its own instance, because the arguments
     /// don't decide the type of the result.
     fn varies(&mut self, def: DefId, first: usize) -> bool {
         if self.varied.get(&first) == Some(&true) {
             return true;
         }
-        let (file, _) = self.definition(def);
-        let number = file.varied.contains(&(def.index() - file.base));
+        let number = self.varied_result(def);
         if number && !self.may_repeat(first) {
             self.shared.push(self.instances[first].result);
             return false;

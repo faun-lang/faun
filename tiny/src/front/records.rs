@@ -81,6 +81,15 @@ impl<'a> Front<'a, '_> {
         }
         let mut open = values.iter();
         let open = open.any(|v| untyped(v.1.1) || self.types.open_number(v.1.1));
+        // A field that each caller decides cannot take its type from a
+        // declaration that happens to have the same field names.
+        if open && self.varied_result(self.instances[self.frame.id].def) {
+            let ty = self.expected_result();
+            if self.has_names(ty, values) && self.declared_type(ty).is_none() {
+                return self.fill_record(ty, values, None);
+            }
+            return self.named_record(values);
+        }
         let record = self.whole_record(values, None, None)?;
         if open && self.types.has_guess(record.1) {
             self.guesses.push(((file.base, at), record.1));

@@ -616,7 +616,12 @@ impl<'a> Infer<'a> {
         let written = match kind {
             ExprKind::List(items, None) => items.is_empty(),
             ExprKind::Record(_) => true,
-            ExprKind::Call(..) | ExprKind::Name(_) => matches!(self.terms.get(t), Term::Tags(..)),
+            ExprKind::Call(f, _) => match self.terms.get(t) {
+                Term::Record(..) => matches!(self.body.tree[f].kind, ExprKind::Name(_)),
+                Term::Tags(..) => true,
+                _ => false,
+            },
+            ExprKind::Name(_) => matches!(self.terms.get(t), Term::Tags(..)),
             ExprKind::Member(owner, _) => matches!(
                 self.body.tree[owner].kind,
                 ExprKind::Name(name) if name.text(self.body.source).starts_with(char::is_uppercase)

@@ -279,13 +279,6 @@ Point : {x: Nat, y: Nat}.(
 x_of(v) -> v.x
 main!(h) -> h.exit!(U8.wrap(x_of(Point.of(1, 2))))
 
-# error: two calls of a function need numbers of different types
-Shape = {count: Nat, delta: Int}
-make(n) -> {count: n, delta: List.repeat(5, n).sum() - 64}
-delta_of : Shape -> Int
-delta_of(shape) -> shape.delta
-main!(h) -> h.exit!(U8.wrap(delta_of(make(3))) + U8.wrap(make(3).delta))
-
 # error: type Loop has no values at main.fn:1:1
 Loop : [Next(Loop)]
 main!(h) -> h.exit!(0)
