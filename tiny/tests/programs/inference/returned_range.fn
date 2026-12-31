@@ -1,0 +1,6 @@
+steps(n) -> List.range(n)
+
+main!(host) -> host.run!(|{args}| (
+  xs = steps(args.size() + 2)
+  "${xs}"
+))

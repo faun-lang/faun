@@ -1535,6 +1535,9 @@ impl Front<'_, '_> {
         }
         let instance = &self.instances[id];
         let expected = self.types.root(instance.result);
+        if value.1 == crate::check::RANGE && expected == crate::check::NATS {
+            return Some(self.materialize(value));
+        }
         let value = self.with_fields_kept(value, expected)?;
         let value = self.like(value, expected)?;
         if self
