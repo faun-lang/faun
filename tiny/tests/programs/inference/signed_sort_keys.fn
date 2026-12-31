@@ -1,0 +1,11 @@
+signed : List(Nat) -> List(Int)
+signed(xs) -> xs.map(|_| 18446744073709551616).sort()
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  state = n.times([Int.of_nat(n)], |_| [(
+    _ = U32.wrap(31)
+    64
+  )].sort())
+  "${signed([n, n])} ${state}"
+))

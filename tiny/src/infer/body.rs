@@ -419,7 +419,7 @@ impl<'a> Infer<'a> {
                 }
             }
             _ => {
-                let t = self.expr(id);
+                let t = self.value(id);
                 self.flow(t, self.body.result);
             }
         }
@@ -583,8 +583,9 @@ impl<'a> Infer<'a> {
         types.collect()
     }
 
-    /// The type of an argument or an item. The code generator can need it for a
-    /// literal, because it can't tell the types of two calls apart.
+    /// Keep the type of a literal passed to a call, stored in a list or
+    /// returned from a body. Sorting a list can need it before a later use
+    /// says whether the items are signed.
     pub(super) fn value(&mut self, id: ExprId) -> T {
         let t = self.expr(id);
         let ast::Expr { kind, span } = self.body.tree[id];
@@ -720,7 +721,7 @@ impl<'a> Infer<'a> {
                 self.arms(value, arms, Some(never)).unwrap_or(never)
             }
             ExprKind::Block(lines) => match self.lines(lines) {
-                Some(Statement::Value(last)) => self.expr(last),
+                Some(Statement::Value(last)) => self.value(last),
                 _ => self.unit(),
             },
             _ => self.fresh(),
