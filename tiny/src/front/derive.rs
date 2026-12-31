@@ -202,8 +202,7 @@ impl<'a> Front<'a, '_> {
     /// Whether two results are equal if one is certainly `Ok`.
     fn equal_values(&mut self, a: Value, b: Value) -> Option<Val> {
         self.comparable_errors(Derived::Equals)?;
-        let (a, b) = (self.boxed(a)?, self.boxed(b)?);
-        let [a, b] = [a, b].map(|(v, t)| (self.compared_half(v, t), t));
+        let [a, b] = [self.boxed(a)?, self.boxed(b)?].map(|(v, t)| (self.compared_half(v, t), t));
         let [x, y] = [a.0, b.0].map(|v| self.succeeds(v, true));
         let both = self.ssa.binary(Bin::And, x, y, BOOL);
         let yes = self.ssa.start();
@@ -285,10 +284,10 @@ impl<'a> Front<'a, '_> {
     /// All error sets share a layout. Only the tags of the two operands
     /// need equality on their fields.
     fn equal_pair(&mut self, a: Value, b: Value, errors: Errors) -> Option<Val> {
-        let (x, e) = self.halves(a)?;
-        let (y, f) = self.halves(b)?;
-        let same = self.equal(x, y)?;
-        let [e, f] = [e?.0, f?.0].map(|v| self.compared_half(v, TRY + ERRORS));
+        let (value, first) = self.halves(a)?;
+        let (other, second) = self.halves(b)?;
+        let same = self.equal(value, other)?;
+        let [e, f] = [first?.0, second?.0].map(|v| self.compared_half(v, TRY + ERRORS));
         let left = self.succeeds(e, true);
         let right = self.succeeds(f, true);
         let both = self.ssa.binary(Bin::And, left, right, BOOL);

@@ -26,15 +26,15 @@ impl<'a> Front<'a, '_> {
         let v = self.boxed(v)?;
         self.decide_errors(v.1)?;
         let t = self.types.fix(v.1)?;
+        self.inspect_value(v, t)
+    }
+
+    fn inspect_value(&mut self, v: Value, t: Ty) -> Option<Val> {
         let layout = self.types.layout(t);
         if layout == FAILED || payload(layout).is_some() {
             return self.types.fail("can't show a result or its error");
         }
-        if self.valued
-            && let Some(item) = self.types.item(t)
-            && self.carried(item).is_some()
-            && self.lists.get(&v.0).and_then(|p| p.inner.get()).is_some()
-        {
+        if self.keeps_errors(v.0, t) {
             return self.inspect_results(v);
         }
         let own = if let Some(own) = self.own(t, Derived::Inspect) {
@@ -56,6 +56,15 @@ impl<'a> Front<'a, '_> {
         let (text, t) = self.invoke_values(own, &[v])?;
         self.types.unify(t, TEXT)?;
         Some(text)
+    }
+
+    fn keeps_errors(&mut self, list: Val, t: Ty) -> bool {
+        self.valued
+            && self.lists.get(&list).and_then(|p| p.inner.get()).is_some()
+            && self
+                .types
+                .item(t)
+                .is_some_and(|item| self.carried(item).is_some())
     }
 
     /// The list knows which errors its items can have. Keep this information
