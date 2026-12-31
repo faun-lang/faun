@@ -4,12 +4,25 @@ use super::{Code, Loc, RESULT, RESULTS};
 use faun_tiny::ssa::{Constants, Host, Val};
 
 impl Code {
-    /// Swap only needs the stride. Other updates keep it above the two bits
-    /// that say how to count the items.
-    pub(super) fn update(&mut self, op: Host, v: Val, args: &[Val], constants: Constants) {
-        let more = i32::from(constants[0].or(constants[1]).unwrap());
-        let home = self.homes.loc(v);
-        let to = Self::source(home, RESULT);
+    pub(super) fn host_call(&mut self, op: Host, v: Val, args: &[Val], constants: Constants) {
+        let inline = match op {
+            Host::Append | Host::Private | Host::SetWord => true,
+            Host::Swap => {
+                let home = self.homes.loc(v);
+                matches!(home, Loc::Reg(_))
+                    && !RESULTS.contains(&home)
+                    && matches!(self.homes.ty(v).stride(), 8 | 16)
+            }
+            _ => false,
+        };
+        if inline {
+            self.update(op, v, args, constants);
+        } else {
+            self.host(op, v, args, constants);
+        }
+    }
+
+    fn update_operands(&mut self, home: Loc, args: &[Val]) -> [Loc; 3] {
         // The other operands are still needed after the list is in its new home.
         self.homes.occupy(home);
         let mut operands = [Loc::None; 3];
@@ -18,24 +31,21 @@ impl Code {
         }
         self.homes.release(home);
         operands[0] = self.homes.read(args[0], home.register().unwrap_or(0));
+        operands
+    }
+
+    /// Swap only needs the stride. Other updates keep it above the two bits
+    /// that say how to count the items.
+    fn update(&mut self, op: Host, v: Val, args: &[Val], constants: Constants) {
+        let more = i32::from(constants[0].or(constants[1]).unwrap());
+        let home = self.homes.loc(v);
+        let to = Self::source(home, RESULT);
+        let operands = self.update_operands(home, args);
         let end = self.position();
         let mut tests = [0; 3];
         match op {
             Host::Swap => {
-                // Keep both addresses in scratch registers. The floating point
-                // registers move whole words, including pointers, unchanged.
-                let left = RESULT;
-                let right = RESULTS[1].register().unwrap();
-                for offset in (8..=more).step_by(8) {
-                    let a = Self::memory_at(left, offset);
-                    let b = Self::memory_at(right, offset);
-                    self.write_item(Loc::Double(1), a, 8);
-                    self.write_item(Loc::Double(0), b, 8);
-                    self.load(Loc::Double(1), b, 8);
-                    self.load(Loc::Double(0), a, 8);
-                }
-                self.item_address(to, operands[2], more, right);
-                self.item_address(to, operands[1], more, left);
+                self.swap_items(to, operands[1], operands[2], more);
                 tests[2] = self.check_bound(to, operands[2]);
                 tests[1] = self.check_bound(to, operands[1]);
             }
@@ -65,5 +75,22 @@ impl Code {
         self.copy(home, Loc::Reg(to));
         self.copy(Loc::Reg(to), operands[0]);
         self.leave_with(op, operands, home, end, &tests, more);
+    }
+
+    fn swap_items(&mut self, list: u8, i: Loc, j: Loc, stride: i32) {
+        // Keep both addresses in scratch registers. The floating point
+        // registers move whole words, including pointers, unchanged.
+        let left = RESULT;
+        let right = RESULTS[1].register().unwrap();
+        for offset in (8..=stride).step_by(8) {
+            let a = Self::memory_at(left, offset);
+            let b = Self::memory_at(right, offset);
+            self.write_item(Loc::Double(1), a, 8);
+            self.write_item(Loc::Double(0), b, 8);
+            self.load(Loc::Double(1), b, 8);
+            self.load(Loc::Double(0), a, 8);
+        }
+        self.item_address(list, j, stride, right);
+        self.item_address(list, i, stride, left);
     }
 }
