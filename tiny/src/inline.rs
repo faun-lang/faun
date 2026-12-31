@@ -771,6 +771,20 @@ impl Writer {
         }
     }
 
+    /// A natural still fits in as many bits after conversion to a word.
+    fn bits(&self, mut v: Val) -> u32 {
+        if let Some(Inst::Binary(Bin::To, x, _)) = self.ssa.definition(v)
+            && self.ssa.repr[x.index()] == Repr::NAT
+        {
+            v = x;
+        }
+        if v.index() < self.params.len() {
+            self.bounds[self.params.start + v.index()].bits()
+        } else {
+            64
+        }
+    }
+
     fn below(&self, a: Val, b: Val) -> bool {
         let bound = self.bounds[self.params.start + a.index()];
         if let Some(n) = self.number(b) {
@@ -795,9 +809,19 @@ impl Writer {
         {
             return Inst::Num(i64::from(op == Bin::Lt));
         }
+        if ty == Repr::WORD
+            && op == Bin::Shr
+            && let Some(n) = self.number(b)
+            && i64::from(self.bits(a)) <= n
+        {
+            return Inst::Num(0);
+        }
         let Some(a) = self.number(a) else {
             return inst;
         };
+        if ty == Repr::WORD && op == Bin::Mul && a == 0 {
+            return Inst::Num(0);
+        }
         let Some(b) = self.number(b) else {
             return inst;
         };
@@ -824,6 +848,16 @@ impl Writer {
 
     /// A value that already has what an instruction computes.
     fn known(&self, inst: Inst, repr: Repr) -> Option<Val> {
+        if repr == Repr::WORD
+            && let Inst::Binary(op, a, b) = inst
+            && self.ssa.repr[a.index()] == Repr::WORD
+        {
+            match (op, self.number(b)) {
+                (Bin::And, Some(mask)) if mask.trailing_ones() >= self.bits(a) => return Some(a),
+                (Bin::Add | Bin::Sub, Some(0)) => return Some(a),
+                _ => {}
+            }
+        }
         if let Inst::Length(v) = inst
             && let Some(Inst::Host(Host::Prefix, args)) = self.ssa.definition(v)
         {

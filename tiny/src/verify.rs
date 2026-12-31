@@ -1074,6 +1074,26 @@ main!(h) -> (
 }
 
 #[test]
+fn split_only_a_word_with_high_bits() {
+    let text = "pack : (U64, U64) -> U64
+pack(x, k) -> (x & 255) + (x >> 8) * k
+step : Nat -> U64
+step(n) -> pack(U64.wrap(n), 3)
+main!(h) -> h.exit!(U8.wrap(step((U64.wrap(h.args!().size()) % 256).to_nat()).to_nat()))";
+    for (modulus, expected) in [("256", 0), ("257", 4)] {
+        let program = build("main.fn", &text.replace("256", modulus)).unwrap();
+        let ops = code(&program.functions[&0]);
+        let split = ops.iter().filter(|op| {
+            matches!(
+                op,
+                Inst::Binary(Bin::And | Bin::Shr | Bin::Mul | Bin::Add, ..)
+            )
+        });
+        assert_eq!(split.count(), expected);
+    }
+}
+
+#[test]
 fn bound_arguments_that_cannot_grow() {
     let text = "walk : (Nat, Nat, Nat) -> Nat
 walk(0, left, right) -> left + right
