@@ -1,0 +1,51 @@
+# A record whose small records are all numbers has no pointers, so a list can
+# hold its words side by side. `Move` has seven words and `Wide` has eight.
+Point = {x: Nat, y: Nat, z: Nat}
+
+Move = {from: Point, to: Point, fast: Bool}
+
+Wide = {low: Point, high: Point, count: Nat, open: Bool}
+
+point : Nat -> Point
+point(n) -> {x: n, y: n * n, z: 7}
+
+moves : Nat -> List(Move)
+moves(n) -> List.range(n).map(|i| {from: point(i), to: point(i + 1), fast: i % 2 == 0})
+
+length : Move -> Nat
+length({from, to, *}) -> to.x + to.y - from.x - from.y
+
+# Only one number of each item changes.
+raise : List(Move) -> List(Move)
+raise(all) -> all.map(|m| {to.z: .add(1), *m})
+
+# The end of a move is the start of the next.
+join : List(Move) -> (Point, List(Move))
+join(all) -> all.map_with_state(point(9), |last, m| (m.to, {from: last, *m}))
+
+reverse : (List(Move), List(Move)) -> List(Move)
+reverse([], done) -> done
+reverse([first, *rest], done) -> reverse(rest, [first, *done])
+
+widen : Move -> Wide
+widen({from, to, fast}) -> {low: from, high: to, count: length({from, to, fast}), open: fast}
+
+main!(host) -> (
+  n = host.args!().size() + 2
+  all = moves(n)
+  still = {from: point(0), to: point(0), fast: True}
+  first = all.first().ok_or(still)
+  host.println!("${all}")
+  host.println!("${raise(all)}")
+  host.println!("${join(all)}")
+  host.println!("${reverse(all, []).append(all.get(1).ok_or(still))}")
+  host.println!("${all.swap(0, 2).map(length)} ${all.sort_on(|m| 100 - m.to.y).map(.to.y)}")
+  jumped = all.set(1, {fast: True, from.y: 50, *first})
+  host.println!("${jumped.map(.from.y)} ${jumped == all} ${jumped.set(1, still) == jumped}")
+  wide = all.map(widen).update(1, |w| {high.x: .add(w.count), *w})
+  host.println!("${wide}")
+  points = all.map(.to).concat(all.map(.from))
+  sum = points.fold(point(0), |a, p| {x: a.x + p.x, y: a.y.max(p.y), *a})
+  host.println!("${sum}")
+  host.exit!(0)
+)
