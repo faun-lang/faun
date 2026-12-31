@@ -556,9 +556,10 @@ fn discard_only_the_call_in_the_wildcard_binding() {
     let text = "f : Nat -> Nat
 f(n) -> if n > 9 then f(n - 1) else n + 1
 main!(h) -> (
-  x = f(2)
+  n = h.args!().size()
+  x = f(n)
   _ = x
-  _ = f(3)
+  _ = f(n + 1)
   h.exit!(U8.wrap(x))
 )";
     let program = build("main.fn", text).unwrap();
@@ -1076,6 +1077,22 @@ main!(h) -> (
             checks
         );
     }
+}
+
+#[test]
+fn choose_an_arm_after_substituting_a_constant() {
+    let text = "choose : Nat -> Nat
+choose(n) -> if n * 2 + 1 == 7 then 9 else 42
+main!(h) -> h.exit!(U8.wrap(choose(3)))";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let ops = code(main);
+    assert!(ops.iter().any(|i| matches!(i, Inst::Num(9))));
+    assert!(!ops.iter().any(|i| matches!(
+        i,
+        Inst::Num(42) | Inst::Binary(Bin::Mul | Bin::Add | Bin::Eq, ..)
+    )));
 }
 
 #[test]

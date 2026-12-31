@@ -612,7 +612,12 @@ impl Writer {
                     continue;
                 }
                 End::Jump(to, args) => End::Jump(to, self.renamed(f, base, args)),
-                End::Branch(test, yes, no) => End::Branch(self.names[base + test.index()], yes, no),
+                End::Branch(test, yes, no) => {
+                    let v = self.names[base + test.index()];
+                    self.number(v).map_or(End::Branch(v, yes, no), |n| {
+                        End::Jump(if n == 0 { no } else { yes }, Args::default())
+                    })
+                }
             };
             self.end(end, !block.code.is_empty());
         }
@@ -730,12 +735,51 @@ impl Writer {
             }
         }
         let repr = f.repr[v.index()];
+        let inst = self.evaluate(inst, repr);
         let known = self.known(inst, repr);
         let value = known.unwrap_or_else(|| self.push(inst, repr));
         if let Inst::Record(args) = inst {
             self.records.push((value, args));
         }
         self.names[base + v.index()] = value;
+    }
+
+    /// Numbering advances with the code except at parameters. Check
+    /// the value itself so we can miss across blocks without searching.
+    fn number(&self, v: Val) -> Option<i64> {
+        let distance = self.ssa.repr.len() - v.index();
+        let (x, inst) = self.ssa.code[self.ssa.code.len().checked_sub(distance)?];
+        match inst {
+            Inst::Num(n) if x == v && n >= 0 && self.ssa.repr[v.index()] != Repr::DOUBLE => Some(n),
+            _ => None,
+        }
+    }
+
+    /// After substitution, fold where signed and unsigned arithmetic
+    /// agree and neither operand nor the result needs truncation.
+    fn evaluate(&self, inst: Inst, ty: Repr) -> Inst {
+        let Inst::Binary(op, a, b) = inst else {
+            return inst;
+        };
+        let Some(a) = self.number(a) else {
+            return inst;
+        };
+        let Some(b) = self.number(b) else {
+            return inst;
+        };
+        let test = match op {
+            Bin::Eq => a == b,
+            Bin::Ne => a != b,
+            Bin::Lt => a < b,
+            Bin::Ge => a >= b,
+            Bin::Gt => a > b,
+            Bin::Le => a <= b,
+            _ if ty.exact() || ty == Repr::WORD => {
+                return op.fold(a, b).filter(|&n| n >= 0).map_or(inst, Inst::Num);
+            }
+            _ => return inst,
+        };
+        Inst::Num(i64::from(test))
     }
 
     /// The fields of a record made here or received in parts.

@@ -232,24 +232,9 @@ impl Writer {
         }
     }
 
-    fn number(&self, v: Val) -> Option<i64> {
-        self.ssa
-            .code
-            .iter()
-            .rev()
-            .find_map(|&(x, inst)| match inst {
-                Inst::Num(n) if x == v => Some(n),
-                _ => None,
-            })
-    }
-
     /// Share equal subtrees within a block. All the operations here are pure.
-    fn pure(&mut self, mut inst: Inst, ty: Repr) -> Val {
-        if let Inst::Binary(Bin::Eq, a, b) = inst
-            && let (Some(a), Some(b)) = (self.number(a), self.number(b))
-        {
-            inst = Inst::Num(i64::from(a == b));
-        }
+    fn pure(&mut self, inst: Inst, ty: Repr) -> Val {
+        let inst = self.evaluate(inst, ty);
         let first = self.ssa.blocks.last().unwrap().range().start;
         for &(v, other) in &self.ssa.code[first..] {
             let same = match (inst, other) {
