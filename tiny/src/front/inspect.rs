@@ -30,6 +30,13 @@ impl<'a> Front<'a, '_> {
         if layout == FAILED || payload(layout).is_some() {
             return self.types.fail("can't show a result or its error");
         }
+        if self.valued
+            && let Some(item) = self.types.item(t)
+            && self.carried(item).is_some()
+            && self.lists.get(&v.0).and_then(|p| p.inner.get()).is_some()
+        {
+            return self.inspect_results(v);
+        }
         let own = if let Some(own) = self.own(t, Derived::Inspect) {
             own
         } else if self.composite(t) {
@@ -51,6 +58,25 @@ impl<'a> Front<'a, '_> {
         Some(text)
     }
 
+    /// The list knows which errors its items can have. Keep this information
+    /// when reading an item, before a shared library call loses it.
+    fn inspect_results(&mut self, list: Value) -> Option<Val> {
+        let count = self.bound(list.0);
+        let zero = self.ssa.int(0);
+        let initial = self.ssa.literal([i64::from(b'[')], TEXT);
+        let (header, i) = self.ssa.loop_start(count, zero, [(initial, TEXT)]);
+        let known = self.known.len();
+        let item = self.read(list, i)?;
+        let text = self.inspect(item)?;
+        let first = self.ssa.binary(Bin::Eq, i, zero, BOOL);
+        let more = self.add_text(i + 1, ", ");
+        let start = self.ssa.select(first, i + 1, more, TEXT);
+        let added = self.ssa.host(Host::Concat, &[start, text], TEXT);
+        self.ssa.loop_end(header, i, [added]);
+        self.known.truncate(known);
+        Some(self.add_text(i + 1, "]"))
+    }
+
     fn inspect_composite(&mut self, v: Value, t: Ty) -> Option<Val> {
         let template = self.types.template(t);
         if self.declared_type(template).is_some_and(|m| !m.printable)
@@ -59,6 +85,18 @@ impl<'a> Front<'a, '_> {
             return self.types.fail("this type has no inspect method");
         }
         let empty = self.ssa.literal([], TEXT);
+        if self.is_union(template)
+            && let Some(bits) = self.errors_of(v.0)
+        {
+            let all = self
+                .constructors(template)
+                .filter(|c| self.one_of(c.name).is_none_or(|bit| bits & bit != 0))
+                .collect::<Vec<_>>();
+            if all.is_empty() {
+                return Some(empty);
+            }
+            return self.inspect_cases(v.0, t, &all, empty);
+        }
         let args = [v, (empty, TEXT)];
         Some(self.invoke_values(Derived::Inspect.definition()?, &args)?.0)
     }

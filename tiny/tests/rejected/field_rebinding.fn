@@ -1,4 +1,4 @@
-# error: duplicate binding n at main.fn:4:3
+# error: duplicate binding n at main.fn:4:5
 f : (Nat, Nat) -> Nat
 f(x, y) -> (
   n = x

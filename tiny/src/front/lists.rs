@@ -25,6 +25,8 @@ impl Front<'_, '_> {
     }
 
     pub(super) fn join_length(&mut self, v: Val, a: Val, b: Val) {
+        let errors = |v| self.lists.get(&v)?.inner.get();
+        self.set_inner(v, errors(a).zip(errors(b)).map(|(a, b)| a | b));
         if let Some(n) = self.length(a)
             && self.length(b) == Some(n)
         {
