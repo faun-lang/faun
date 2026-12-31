@@ -1589,13 +1589,28 @@ gives it. If the program has a function without one, or a signature with a hole
 such as `Result(Str, _)`, then [inference](src/infer.rs) writes the missing
 signatures as text, and the index adds them. It reads the functions that lack a
 signature, what they call, and the callers that can decide a part of their types.
-It parses no other body. Of the 81 benchmark programs, 14 need inference. The
-build of one takes at most 1.4 times as many instructions as without it.
+An `expect` is a caller too. Inference checks each one as a pure body that must
+return `Bool`, even when there is no call from `main!`. The index checks the
+names and arities of types in declarations before any specialization.
 
 Inference gives each expression a type with variables and unifies them. A
 function can have more than one type, so each call gets a copy of its variables.
 What a method, a field or a copy of a record needs is kept as a constraint until
 the type is known. The levels of the variables say which a body can generalize.
+A parameter can turn out to be a callback. Storing it in a data structure or
+returning it restricts it to a value, even if a later call decides its type.
+
+Each `*` in a signature stands for a separate set of fields or tags chosen by
+the caller. Inside the body, the sets are distinct and cannot acquire fields
+from a use. A call gets fresh variables for them. A result with a declared
+set of tags can join a branch that returns more tags. A test against that
+result has to use a tag it can already have.
+
+A `where` clause gives the body assumptions about methods. Two assumptions
+about the same method must agree, including those from different aliases.
+A comparison of tuples asks for the method on their elements. A named type
+has to supply its own method. When the compiler supplies the body, inference
+checks the fields with the assumptions from the method signature.
 
 The types of the callers then go back to the function. In `add(x) -> x + 1`, `x`
 can be any number. If every call passes a `U8`, the signature is `U8 -> U8`. If
@@ -1603,9 +1618,14 @@ nothing decides the number, it is a `Nat`. A variable for which callers have
 different types stays a variable in the signature. The rest of a record that a
 caller decides is written as a hole.
 
-A function whose type has no way to be written gets no signature, and the checker
-reads its body to find its result. The checker reports the errors in a function
-as it generates code. It can't do this for a function whose signature has type
+A function whose type has no way to be written gets no signature. A call can
+still find its result by reading its body. Inference keeps the result of
+checking the body separately from the signature. If no call reaches the body,
+the checker can report an error found while settling its constraints without
+running inference again.
+
+The checker reports errors in a function as it generates code. It can't do this
+for a function whose signature has type
 variables or callbacks, because those depend on the caller. Inference reads these
 functions and reports their errors, even in a program with every signature.
 
