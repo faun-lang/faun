@@ -322,14 +322,21 @@ impl Functions {
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
         }
-        self.emit(id, wide(f.body), emitter);
+        self.emit(id, wide(f.body), f.state != State::Fixed, emitter);
     }
 
     /// Form counted loops and drop the fallback arms of redundant checks.
-    fn emit(&mut self, id: usize, body: usize, emitter: &mut dyn Emitter) {
+    fn emit(&mut self, id: usize, body: usize, open: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         if f.recursive && !f.framed {
-            self.out.windows(id, &mut self.spare);
+            // Keep the original as the fallback. Only the guard and counted
+            // loop go into the caller, with the same unpacked arguments.
+            let inline = open && f.sites == [0, 1] && self.shapes.whole_result(f.signature);
+            if self.out.windows(id, &mut self.spare, inline) && inline {
+                self.table[id].state = State::Inline(None);
+                self.table[id].body = narrow(self.all.push(&self.out.ssa));
+                std::mem::swap(&mut self.out.ssa, &mut self.spare);
+            }
         }
         if self.loops.run(&mut self.out.ssa) {
             self.out.prune();
@@ -767,7 +774,14 @@ impl Writer {
             if let State::Inline(search) = callee.state {
                 let body = calls.all.get(wide(callee.body));
                 let more = results_after(code.as_slice());
-                self.inline(f, body, args, (v, more), search);
+                self.inline(
+                    f,
+                    body,
+                    args,
+                    (v, more),
+                    search,
+                    (callee.signature, calls.shapes),
+                );
                 code = code.as_slice()[more..].iter();
             } else if callee.signature.is_empty() {
                 self.instruction(f, base, literals, (v, inst));
@@ -793,13 +807,18 @@ impl Writer {
         args: Args,
         (v, more): (Val, usize),
         search: Option<(Val, Repr)>,
+        (signature, shapes): (Args, &Shapes),
     ) {
         let base = self.names.len();
         self.names.reserve(body.repr.len());
-        for x in f.args(args) {
-            self.names.push(self.names[x.index()]);
+        if signature.is_empty() {
+            for x in f.args(args) {
+                self.names.push(self.names[x.index()]);
+            }
+        } else {
+            self.split_pass(f.args(args), signature, shapes);
         }
-        self.convert(base, body.repr, args.len());
+        self.convert(base, body.repr, body.arity());
         self.names.resize(base + body.repr.len(), Val::NONE);
         let results = self.copy(body, base, None, search);
         self.names.truncate(base);

@@ -2,7 +2,7 @@
 //! `end + gap <= xs.size()`, turn that path into one counted loop.
 //! Other calls follow the original body, including its fallback values.
 use super::{Body, Writer};
-use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
+use crate::ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val};
 
 struct Window {
     index: Val,
@@ -187,9 +187,9 @@ fn bounds(
 }
 
 impl Writer {
-    pub(super) fn windows(&mut self, id: usize, spare: &mut Ssa) {
+    pub(super) fn windows(&mut self, id: usize, spare: &mut Ssa, inline: bool) -> bool {
         let Some(run) = Window::find(&self.ssa, id) else {
-            return;
+            return false;
         };
         std::mem::swap(&mut self.ssa, spare);
         self.clear();
@@ -211,12 +211,26 @@ impl Writer {
         let fast = self.ssa.arguments([self.names[run.result.index()]]);
         self.start(std::iter::empty());
         self.ssa.blocks[guard.index()].end = End::Branch(valid, start, self.block());
-        for p in f.blocks[0].params() {
-            self.names[p.index()] = p;
-        }
-        let slow = self.copy(f, 0, None, None);
+        let slow = if inline {
+            self.fallback(f, id, f.repr[run.result.index()])
+        } else {
+            for p in f.blocks[0].params() {
+                self.names[p.index()] = p;
+            }
+            self.copy(f, 0, None, None)
+        };
         self.ssa.blocks[done.index()].end = End::Jump(self.block(), fast);
         self.finish(slow);
+        true
+    }
+
+    fn fallback(&mut self, f: Body<'_>, id: usize, ty: Repr) -> Args {
+        let args = self.ssa.arguments(f.blocks[0].params());
+        let value = self.push(Inst::Call(FunId::new(id), args), ty);
+        let out = self.ssa.arguments([value]);
+        self.end(End::Jump(BlockId::new(self.ssa.blocks.len()), out), false);
+        let join = self.start(std::iter::once(ty));
+        self.ssa.arguments([join])
     }
 
     /// The loop will run at least once. If its first update takes the

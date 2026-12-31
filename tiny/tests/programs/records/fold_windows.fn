@@ -1,0 +1,16 @@
+# count: 0, 3
+Pair = {x: U32, y: U32}
+read : (List(U32), Nat, Nat, Pair, U32) -> U32
+read(_, i, end, _, total) if i == end then total
+read(xs, i, end, p, total) -> (
+  x = xs.get(i).ok_or(p.x)
+  read(xs, i + 1, end, {x: p.y, y: p.x}, total + x + p.y)
+)
+main!(h) -> h.run!(|{args}| (
+  n = args.size()
+  xs = List.repeat(U32.wrap(1), n)
+  total = List.range(n + 1).fold(U32.wrap(0), |sum, i|
+    read(xs, 0, i + 1, {x: 5, y: 7}, sum)
+  )
+  "${total}"
+))

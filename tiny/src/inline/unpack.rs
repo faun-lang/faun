@@ -64,6 +64,13 @@ pub(super) struct Shapes {
 }
 
 impl Shapes {
+    pub(super) fn whole_result(&self, signature: Args) -> bool {
+        !matches!(
+            self.signatures[signature.range()].last(),
+            Some(Shape::Fields(_))
+        )
+    }
+
     /// Split parameters arrive without a record.
     fn split(&self, v: Val) -> bool {
         self.params[v.index()] && matches!(self.values[v.index()], Shape::Fields(_))
@@ -772,6 +779,11 @@ impl Writer {
                 self.passed.push(value);
             }
         }
+    }
+
+    pub(super) fn split_pass(&mut self, args: &[Val], signature: Args, shapes: &Shapes) {
+        self.pass(args, 0, &shapes.signatures[signature.range()], shapes);
+        self.names.extend_from_slice(&self.passed);
     }
 
     /// Call a function with a new signature. Return how many other results it had.
