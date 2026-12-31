@@ -283,7 +283,7 @@ impl Code {
         if let Some((&(v, Inst::Binary(op, a, b)), before)) = code.split_last()
             && v == test
             && self.homes.loc(v) == Loc::None
-            && let Some(cc) = self.condition(op, a, b)
+            && let Some((cc, a, b)) = self.condition(op, a, b)
         {
             if away {
                 let test = self.back(Some(cc));

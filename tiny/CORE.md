@@ -1045,6 +1045,10 @@ free the value gets a stack slot. The emitter writes most functions without a
 frame, and starts again with one if a value gets a slot. A function with stack
 arguments or more than 64 values has a frame from the start.
 
+A comparison puts a small integer constant on the right. For example,
+`2 < xs.size()` becomes `xs.size() > 2`, so x86-64 can compare the length
+in memory with 2 in a single instruction.
+
 In `xs.get(i).ok_or(0)`, the constant for a missing item goes after the function,
 with the slow paths of arithmetic. A read inside the list then takes no jump.
 Jumps cost more than their number suggests, because the processor fetches less code
@@ -1063,11 +1067,11 @@ every step.
 Faun calls pass the first six words in registers. The SSA type picks
 a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
-When all parameters get registers, the emitter records those registers
-with the function. Callers put each argument directly where the function
-reads it, saving a shuffle at entry. If the emitter has already written
-a call to this function, even a recursive one, both sides keep the usual
-argument registers.
+When the callee keeps these arguments in registers, the emitter records
+which ones. Callers put the arguments there directly, saving a shuffle
+at entry. Further arguments keep their stack slots. If the emitter has
+already written a call to this function, even a recursive one, both sides
+keep the usual argument registers.
 
 Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the
 registers that the callee can change if the path after the call reads them. The emitter notes which registers

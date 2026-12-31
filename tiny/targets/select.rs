@@ -521,13 +521,26 @@ impl Code {
         self.copy(self.homes.loc(v), Loc::Reg(r));
     }
 
-    /// The condition to test after `compare`.
-    pub(super) fn condition(&self, op: Bin, a: Val, b: Val) -> Option<u8> {
+    /// A comparison takes a small constant on the right, even if the source
+    /// has it on the left, as in `2 < xs.size()`.
+    pub(super) fn condition(&self, op: Bin, a: Val, b: Val) -> Option<(u8, Val, Val)> {
         let (x, y) = (self.homes.ty(a), self.homes.ty(b));
         // Naturals are never negative as words, and an index can use the top bit.
         let unsigned =
             x == Repr::DOUBLE || (x.wraps() || y.wraps()) && x != Repr::INT && y != Repr::INT;
-        Self::word_condition(op, unsigned)
+        let (op, a, b) = if x != Repr::DOUBLE && matches!(self.homes.loc(a), Loc::Num(_)) {
+            let swapped = match op {
+                Bin::Lt => Bin::Gt,
+                Bin::Gt => Bin::Lt,
+                Bin::Le => Bin::Ge,
+                Bin::Ge => Bin::Le,
+                _ => op,
+            };
+            (swapped, b, a)
+        } else {
+            (op, a, b)
+        };
+        Some((Self::word_condition(op, unsigned)?, a, b))
     }
 
     pub(super) const fn word_condition(op: Bin, unsigned: bool) -> Option<u8> {
@@ -558,7 +571,7 @@ impl Code {
 
     pub(super) fn comparison(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let out = self.output(v);
-        let cc = self.condition(op, a, b).unwrap();
+        let (cc, a, b) = self.condition(op, a, b).unwrap();
         self.give(v, out);
         self.set(cc, out);
         self.compare(a, b);
