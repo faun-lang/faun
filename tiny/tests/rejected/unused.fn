@@ -35,7 +35,7 @@ size(text) -> text + missing
 ready(True) -> 1
 main!(h) -> h.exit!(0)
 
-# error: duplicate binding x at main.fn:1:10
+# error: duplicate binding x at main.fn:1:9
 same(x, x) -> 1
 main!(h) -> h.exit!(0)
 

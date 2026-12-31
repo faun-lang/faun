@@ -263,13 +263,25 @@ impl<'a> Infer<'a> {
         }
         let owner = &self.types[wide(id)];
         let packed = owner.file.is_none() && standard::lookup(owner.name, name).is_some();
-        if !(packed || name == "equals" && self.type_member(id, "compare").is_some()) {
+        if !packed {
             self.fail(format!("the type has no member {name}"));
         }
         Some(self.argument())
     }
 
+    /// A qualified call such as `Key.equals(x, y)` needs the same two
+    /// operands as the comparison that supplies equality.
     fn type_member(&mut self, id: u32, name: &'a str) -> Option<T> {
+        if let Some(member) = self.explicit_member(id, name) {
+            return Some(member);
+        }
+        (name == "equals").then_some(())?;
+        let compare = self.explicit_member(id, "compare")?;
+        let owner = *self.terms.args(compare).first()?;
+        self.derived(owner, name)
+    }
+
+    fn explicit_member(&mut self, id: u32, name: &'a str) -> Option<T> {
         let ty = &self.types[wide(id)];
         if ty.file.is_none() {
             return self.library_function(ty.name, name);
@@ -596,9 +608,6 @@ impl<'a> Infer<'a> {
     fn implicit(&mut self, owner: T, name: &'a str) -> Option<T> {
         match self.terms.get(owner) {
             Term::Apply(Head::Named(id), _) => {
-                if name == "equals" && self.type_member(id, "compare").is_some() {
-                    return self.derived(owner, name);
-                }
                 let t = &self.types[wide(id)];
                 if t.file.is_none() {
                     if let Some(t) = self.derived(owner, name) {

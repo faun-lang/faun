@@ -81,7 +81,9 @@ impl Front<'_, '_> {
     fn own_function(&mut self, ty: Ty, next: u16) -> Option<Value> {
         self.eat(Dot)?;
         let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
-        let def = self.method_named(ty, name)?;
+        let Some(def) = self.method_named(ty, name) else {
+            return self.derived_function(ty, name, next);
+        };
         match self.named(def)? {
             (Arg::Callback(_), _) => self.call(def, None, next),
             (Arg::Data(t), v) => Some((v, t)),

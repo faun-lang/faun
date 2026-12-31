@@ -285,7 +285,7 @@ impl Front<'_, '_> {
                 self.pattern(value)?;
             }
             self.eat(Eq)?;
-            self.frame.at = start;
+            self.frame.at = start + 1;
             self.check_updates(old, read)?;
             self.frame.at = end;
         }

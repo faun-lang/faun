@@ -1,0 +1,6 @@
+# error: expected a record at main.fn:4:26
+Shape : [A, B].(
+  compare : (Shape, Shape) -> Order
+)
+f(x) -> Shape.equals(A, 7)
+main!(h) -> h.exit!(0)

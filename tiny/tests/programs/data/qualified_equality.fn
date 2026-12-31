@@ -1,0 +1,7 @@
+Shape : [A, B].(
+  compare : (Shape, Shape) -> Order
+)
+
+same(x, y) -> Shape.equals(x, y)
+
+main!(h) -> h.run!(|_| "${same(A, B)} ${Shape.equals(A, A)}")

@@ -10,7 +10,7 @@ use crate::{
     ssa::{Bin, Host, Inst, Val},
     standard::ty,
 };
-use faun_syntax::lex::Kind::{CallParen, Dot, Ident};
+use faun_syntax::lex::Kind::{CallParen, Comma, Dot, Ident};
 
 /// The definitions in the built-in file, by their position.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +47,24 @@ impl Derived {
 const EQUAL: i64 = 1;
 
 impl<'a> Front<'a, '_> {
+    /// `Shape.equals(a, b)` when the declaration supplies the method.
+    pub(super) fn derived_function(&mut self, ty: Ty, name: &str, next: u16) -> Option<Value> {
+        let methods = self.declared_type(ty)?;
+        let derived = match name {
+            "equals" if methods.equality => Derived::Equals,
+            "compare" if methods.ordered => Derived::Compare,
+            "inspect" if methods.printable => Derived::Inspect,
+            _ => return None,
+        };
+        self.eat(CallParen)?;
+        let v = self.expr(next)?;
+        (self.types.template(v.1) == ty).then_some(())?;
+        if derived != Derived::Inspect {
+            self.eat(Comma)?;
+        }
+        self.derived_args(derived, v, next)
+    }
+
     /// `v.equals(…)` and the other methods that every value has. `None` in the
     /// result if this is another method.
     #[expect(clippy::option_option, reason = "reading the argument can fail")]
@@ -68,20 +86,24 @@ impl<'a> Front<'a, '_> {
         }
         self.eat(Dot)?;
         self.expect([Ident, CallParen])?;
+        self.derived_args(derived, v, next).map(Some)
+    }
+
+    fn derived_args(&mut self, derived: Derived, v: Value, next: u16) -> Option<Value> {
         if derived == Derived::Inspect {
             self.end_args()?;
-            return Some(Some((self.inspect(v)?, TEXT)));
+            return Some((self.inspect(v)?, TEXT));
         }
         let other = self.expr(next)?;
         self.end_args()?;
-        Some(Some(match derived {
+        Some(match derived {
             Derived::Equals => (self.equal(v, other)?, BOOL),
             Derived::Compare => {
                 let code = self.compare(v, other)?;
                 self.order(code)?
             }
             Derived::HashInto | Derived::Inspect => self.hash_into(v, other)?,
-        }))
+        })
     }
 
     /// Whether the compiler writes `hash_into` for a type.
