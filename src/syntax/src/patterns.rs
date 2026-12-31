@@ -429,7 +429,7 @@ impl Patterns<'_> {
 
     /// Returns `a` for the field `{a: x}`. Rejects `{a.b: x}`, which updates a
     /// field of a field, and `{_: x}`, which only works in a call `f.{_: x}`.
-    fn field_name(&self, Field { path, value }: Field) -> Converted<Name> {
+    fn field_name(&self, Field { path, value, .. }: Field) -> Converted<Name> {
         let path = &self.tree[path];
         let &[name] = path else {
             let names: Vec<&str> = path.iter().map(|name| name.text(self.source)).collect();

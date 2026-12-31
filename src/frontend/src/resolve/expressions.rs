@@ -193,20 +193,14 @@ impl ClauseResolver<'_> {
                 self.reject_wild_fields(&tree[fields])?;
                 let fields = tree[fields]
                     .iter()
-                    .map(|field| match tree[field.path] {
-                        [name] => Ok((name, field.value)),
-                        _ => Err(error(
-                            self.module,
-                            expression.span,
-                            NameError::NestedFieldOutsideUpdate,
-                        )),
-                    })
+                    .map(|field| Ok((self.lone_field(field, expression.span)?, field.value)))
                     .collect::<Result<Vec<_>, _>>()?;
                 h::ExprKind::Record(self.record_fields(&fields)?)
             }
             s::ExprKind::Update(fields, base) => {
                 self.reject_wild_fields(&tree[fields])?;
-                if tree[fields].iter().all(|field| field.path.len() == 1) {
+                let is_plain = |field: &s::Field| field.path.len() == 1 && !field.reads_old;
+                if tree[fields].iter().all(is_plain) {
                     let fields: Vec<_> = tree[fields]
                         .iter()
                         .map(|field| (tree.get(field.path, 0), field.value))
@@ -214,39 +208,7 @@ impl ClauseResolver<'_> {
                     let fields = self.record_fields(&fields)?;
                     h::ExprKind::Update(Box::new(self.expr(base)?), fields)
                 } else {
-                    // Desugar `{a.b: v, *base}` to
-                    // `{a: {b: v, *base.a}, *base}`. Each value is evaluated
-                    // once in the order written, and then the base.
-                    let mut bindings = Vec::new();
-                    let mut paths = Vec::new();
-                    for field in &tree[fields] {
-                        let value = self.expr(field.value)?;
-                        let local = self.fresh_local();
-                        let span = value.span;
-                        bindings.push(h::Binding {
-                            pattern: h::Pattern::Bind(local),
-                            pattern_span: span,
-                            value,
-                        });
-                        paths.push(PathUpdate {
-                            path: &tree[field.path],
-                            value: local,
-                            span,
-                        });
-                    }
-                    let base = self.expr(base)?;
-                    let local = self.fresh_local();
-                    let read = self.sites.expr(base.span, h::ExprKind::Local(local));
-                    bindings.push(h::Binding {
-                        pattern: h::Pattern::Bind(local),
-                        pattern_span: base.span,
-                        value: base,
-                    });
-                    let result = self.path_update(read, &paths, expression.span)?;
-                    h::ExprKind::Block(Box::new(h::Body {
-                        bindings,
-                        result: self.sites.expr(expression.span, result),
-                    }))
+                    self.long_update(&tree[fields], base, expression.span)?
                 }
             }
             s::ExprKind::Lambda(patterns, body) => self.lambda(
@@ -746,6 +708,132 @@ impl ClauseResolver<'_> {
             .chain(methods)
     }
 
+    /// The name of a field in a record without a base, where a path or a section
+    /// has nothing to read.
+    pub(super) fn lone_field(
+        &self,
+        field: &s::Field,
+        record: s::Span,
+    ) -> Result<s::Name, PassError> {
+        let [name] = self.tree[field.path] else {
+            let problem = NameError::NestedFieldOutsideUpdate;
+            return Err(error(self.module, record, problem));
+        };
+        if field.reads_old {
+            let problem = NameError::SectionOutsideUpdate {
+                field: name.text(self.source).to_owned(),
+            };
+            return Err(error(self.module, self.tree[field.value].span, problem));
+        }
+        Ok(name)
+    }
+
+    /// Desugars `{a.b: v, c: .f(), *base}` to
+    /// `{a: {b: v, *base.a}, c: base.c.f(), *base}`. Each value is evaluated once
+    /// in the order written, and the base after them or before the first section.
+    fn long_update(
+        &mut self,
+        fields: &[s::Field],
+        base: s::ExprId,
+        span: s::Span,
+    ) -> Result<h::ExprKind, PassError> {
+        let tree = self.tree;
+        let mut bindings = Vec::new();
+        let mut paths = Vec::new();
+        let mut read = None;
+        let mut names = Vec::new();
+        for field in fields {
+            let path = &tree[field.path];
+            let value = if field.reads_old {
+                let base = match &read {
+                    Some(base) => base,
+                    None => &*read.insert(self.bound_base(base, &mut bindings)?),
+                };
+                let old = self.old_value(base, path, &mut names);
+                let dot = s::Span {
+                    end: tree[field.value].span.start + 1,
+                    ..tree[field.value].span
+                };
+                let local = self.bind(old, &mut bindings);
+                self.scope.record(|recorder| recorder.bind(local, dot));
+                let name = self.symbols.intern(".");
+                let outer = self.locals.insert(name, local);
+                let value = self.expr(field.value);
+                match outer {
+                    Some(outer) => self.locals.insert(name, outer),
+                    None => self.locals.remove(&name),
+                };
+                value?
+            } else {
+                self.expr(field.value)?
+            };
+            let span = value.span;
+            paths.push(PathUpdate {
+                path,
+                value: self.bind(value, &mut bindings),
+                span,
+            });
+        }
+        let read = match read {
+            Some(read) => read,
+            None => self.bound_base(base, &mut bindings)?,
+        };
+        let result = self.path_update(read, &paths, span)?;
+        for (site, name) in names {
+            self.scope.label_site(site, self.scope.label_of(name));
+        }
+        Ok(h::ExprKind::Block(Box::new(h::Body {
+            bindings,
+            result: self.sites.expr(span, result),
+        })))
+    }
+
+    fn bind(&mut self, value: h::Expr, bindings: &mut Vec<h::Binding>) -> h::LocalId {
+        let local = self.fresh_local();
+        bindings.push(h::Binding {
+            pattern: h::Pattern::Bind(local),
+            pattern_span: value.span,
+            value,
+        });
+        local
+    }
+
+    /// Binds the base of an update and returns a read of it. A name or a field of
+    /// one is read in place, because a binding would move all of a record whose
+    /// replaced fields may contain a resource that is already closed.
+    fn bound_base(
+        &mut self,
+        base: s::ExprId,
+        bindings: &mut Vec<h::Binding>,
+    ) -> Result<h::Expr, PassError> {
+        let base = self.expr(base)?;
+        if reads_local(&base) {
+            return Ok(base);
+        }
+        let span = base.span;
+        let local = self.bind(base, bindings);
+        Ok(self.sites.expr(span, h::ExprKind::Local(local)))
+    }
+
+    /// `base.a.b` for the path `a.b`. Adds the site of each field to `names`,
+    /// because [`Self::path_update`] creates their labels later.
+    fn old_value(
+        &mut self,
+        base: &h::Expr,
+        path: &[s::Name],
+        names: &mut Vec<(h::SiteId, s::Name)>,
+    ) -> h::Expr {
+        let mut old = self.read_again(base);
+        for &name in path {
+            let field = self.symbols.intern(name.text(self.source));
+            old = self
+                .sites
+                .expr(name.0, h::ExprKind::Member(Box::new(old), field));
+            names.push((old.site, name));
+        }
+        old
+    }
+
     /// Builds the update from `paths`, with one nested update for all the paths
     /// that start with the same field. It is an error to replace a field and
     /// also update one of its nested fields.
@@ -985,5 +1073,14 @@ impl ClauseResolver<'_> {
             self.private_constructor(owner, member, binding)
                 .unwrap_or_else(|| self.missing_constructor(owner, member, binding))
         })
+    }
+}
+
+/// Whether `expr` is a local or a field of one.
+fn reads_local(expr: &h::Expr) -> bool {
+    match &expr.kind {
+        h::ExprKind::Local(_) => true,
+        h::ExprKind::Member(inner, _) => reads_local(inner),
+        _ => false,
     }
 }

@@ -1,0 +1,10 @@
+Counter = {count: Nat, name: Str}
+
+f : Counter -> Counter
+f(c) -> {count: .inspect(), *c}
+
+g : Counter -> Counter
+g(c) -> {name: .concat(1), *c}
+
+h : Counter -> Counter
+h(c) -> {count: .trim(), *c}

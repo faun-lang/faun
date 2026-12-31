@@ -108,6 +108,32 @@ fn branches_records_and_interpolations_keep_their_place() {
     assert_eq!(written, "abcdefghi11jkl");
 }
 
+/// `{x: .add(1), *base}` reads `base` before the first section, and the other
+/// fields stay in order.
+#[test]
+fn an_update_reads_its_base_before_its_first_section() {
+    let (written, status) = printed(
+        "effects-in-sections",
+        r#"
+    Inner = {b: Nat, c: Nat}
+
+    base! : Host => {a: Inner, d: Nat, e: Nat}
+    base!(host) -> {a: {b: say!(host, "b"), c: 10}, d: 20, e: 0}
+
+    updated! : Host => {a: Inner, d: Nat, e: Nat}
+    updated!(host) ->
+      {e: say!(host, "a"), a.c: .add(say!(host, "c")), d: .add(say!(host, "d")), a.b: say!(host, "e"), *base!(host)}
+        "#,
+        r"
+      r = updated!(host)
+      host.exit!(U8.wrap(r.a.b + r.a.c + r.d + r.e))
+        ",
+        b"",
+    );
+    assert_eq!(written, "abcde");
+    assert_eq!(status, 34);
+}
+
 #[test]
 fn lambdas_and_callbacks_call_effects_inside_expressions() {
     let (written, status) = printed(

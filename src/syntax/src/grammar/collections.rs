@@ -62,8 +62,9 @@ impl Parser<'_> {
     }
 
     /// Parses `a: 1` or `a`, which is short for `a: a`. Also accepts `a.b: 1`,
-    /// which updates a field of a field, and `_: 1`, which passes a value without
-    /// a name in a call `f.{_: 1}`. Later checks reject them in other records.
+    /// which updates a field of a field, `a: .add(1)`, which computes a field from
+    /// its old value, and `_: 1`, which passes a value without a name in a call
+    /// `f.{_: 1}`. Later checks reject them in other records.
     fn field(&mut self) -> Parsed<()> {
         let field = self.bump();
         let names = self.stacks.names.len();
@@ -77,7 +78,11 @@ impl Parser<'_> {
                 return Err(error);
             }
             let value = self.expr()?;
-            self.stacks.fields.push(Field { path, value });
+            self.stacks.fields.push(Field {
+                path,
+                value,
+                reads_old: false,
+            });
             return Ok(());
         }
         self.stacks.names.push(name(field));
@@ -86,7 +91,12 @@ impl Parser<'_> {
             self.stacks.names.push(next);
         }
         let path = finish(&mut self.tree, &mut self.stacks.names, names);
+        let mut reads_old = false;
         let value = match self.eat(Kind::Colon) {
+            Some(_) if self.begins_section() => {
+                reads_old = true;
+                self.nested(Self::section_of_field)?
+            }
             Some(_) => self.expr()?,
             None if path.len() == 1 => self.atom(field, ExprKind::Name(name(field))),
             None => {
@@ -98,7 +108,11 @@ impl Parser<'_> {
                 ));
             }
         };
-        self.stacks.fields.push(Field { path, value });
+        self.stacks.fields.push(Field {
+            path,
+            value,
+            reads_old,
+        });
         Ok(())
     }
 

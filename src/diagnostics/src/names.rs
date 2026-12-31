@@ -164,6 +164,10 @@ pub enum NameError {
         first: Span,
     },
     NestedFieldOutsideUpdate,
+    /// The section `.add(1)` of `{count: .add(1)}`, which has no base.
+    SectionOutsideUpdate {
+        field: String,
+    },
     OverlappingUpdate {
         field: String,
     },
@@ -587,6 +591,11 @@ impl From<NameError> for Message {
             E::NestedFieldOutsideUpdate => {
                 Self::new("this record cannot set a field of a field")
                     .help("update a record that has the field: `{a.b: value, *base}`")
+            }
+            E::SectionOutsideUpdate { field } => {
+                Self::new(format!("this record has no old value of `{field}`"))
+                    .note("a section as a field's value reads the field of the record after `*`")
+                    .help(format!("update a record: `{{{field}: .…, *base}}`"))
             }
             E::OverlappingUpdate { field } => Self::new(format!(
                 "this update replaces both `{field}` and a part of `{field}`"
