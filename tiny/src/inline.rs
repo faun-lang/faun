@@ -139,9 +139,7 @@ enum State {
     Unseen,
     /// Its callees come first. One of them can call it again.
     Open,
-    /// A root or a function that calls itself still needs a body.
-    Called,
-    /// Another function in this cycle has already used its original signature.
+    /// A root or a function whose signature a caller in this cycle already used.
     Fixed,
     Done,
     Inline,
@@ -196,12 +194,14 @@ impl Functions {
                 if let Inst::Call(to, args) = inst {
                     self.known(to.index());
                     // Earlier calls can run again on the next recursive step.
-                    self.table[id].recursive |= to.index() == id;
+                    if to.index() == id {
+                        self.table[id].recursive = true;
+                        continue;
+                    }
                     let repeated = looping || self.table[id].recursive;
                     let callee = &mut self.table[to.index()];
                     callee.sites[usize::from(repeated)] += 1;
-                    if to.index() != id
-                        && let &[tree] = f.args(args)
+                    if let &[tree] = f.args(args)
                         && f.repr[tree.index()].is_record()
                         && f.repr.get(v.index()).is_some_and(|r| r.exact())
                     {
@@ -235,7 +235,7 @@ impl Functions {
         for i in 0..=self.constants.len() {
             let root = self.constants.get(i).copied().unwrap_or_default();
             open.push((root, 0, false));
-            self.table[root].state = State::Called;
+            self.table[root].state = State::Fixed;
             'next: while let Some((id, start, mut inlines)) = open.pop() {
                 let code = self.all.get(wide(self.table[id].body)).code;
                 for (i, &(_, inst)) in code.iter().enumerate().skip(start) {
@@ -248,9 +248,8 @@ impl Functions {
                             open.push((to.index(), 0, false));
                             continue 'next;
                         }
-                        State::Open | State::Called if to.index() == id => f.state = State::Called,
-                        State::Open | State::Called => f.state = State::Fixed,
-                        State::Fixed => {}
+                        State::Open if to.index() != id => f.state = State::Fixed,
+                        State::Open | State::Fixed => {}
                         State::Inline => inlines = true,
                         // Fusion moves the result to the earlier call.
                         // Copy the caller to renumber its values in order.
@@ -283,7 +282,7 @@ impl Functions {
             body
         };
         let entry = &mut self.table[id];
-        let keep = entry.keep(body, id, f.state != State::Open);
+        let keep = entry.keep(body, id, f.state == State::Fixed);
         let signature = if keep {
             let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
             self.shapes.find(body, id, unpack)
@@ -353,21 +352,12 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
 }
 
 impl Function {
-    /// Choose where to copy this body and whether any call still needs it.
-    /// A root or a function already called in a cycle must stay.
-    fn keep(&mut self, f: Body<'_>, id: usize, called: bool) -> bool {
-        if self.constant
-            || self.framed
-            // Even a record that costs nothing to run takes space to copy.
-            || f.code.len() > COPY_LIMIT
-            || blocks(f.blocks).any(|(_, looping)| looping)
-        {
-            return true;
-        }
+    fn cost(&mut self, f: Body<'_>, id: usize) -> usize {
+        // After substitution the arm that made a recursive call can be gone.
+        self.recursive = false;
         // A call can spill registers, and a write can need a private copy.
         // Charge each as much as a branch with two arms and a join.
-        let size = f
-            .code
+        f.code
             .iter()
             .map(|&(_, inst)| match inst {
                 Inst::Num(_)
@@ -377,7 +367,10 @@ impl Function {
                 | Inst::Read(_, _, 1..)
                 | Inst::Store(_, _, _, 1..)
                 | Inst::Replace(_, _, _, 1..) => 0,
-                Inst::Call(to, _) if to.index() == id => 1,
+                Inst::Call(to, _) if to.index() == id => {
+                    self.recursive = true;
+                    1
+                }
                 Inst::Call(..)
                 | Inst::Host(..)
                 | Inst::Store(..)
@@ -386,7 +379,22 @@ impl Function {
                 _ => 1,
             })
             .sum::<usize>()
-            + f.blocks.len();
+            + f.blocks.len()
+    }
+
+    /// Choose where to copy this body and whether any call still needs it.
+    /// A root or a function already called in a cycle must stay.
+    fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool) -> bool {
+        if self.constant
+            || self.framed
+            // Even a record that costs nothing to run takes space to copy.
+            || f.code.len() > COPY_LIMIT
+            || blocks(f.blocks).any(|(_, looping)| looping)
+        {
+            return true;
+        }
+        let size = self.cost(f, id);
+        let called = fixed || self.recursive;
         let [once, repeated] = self.sites;
         if size <= SMALL
             || size <= LARGE && !called && (once == 0 || once + repeated == 1 || f.updates())

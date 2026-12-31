@@ -1035,15 +1035,22 @@ main!(h) -> (
   (_, n) = parts(h.args!().size())
   h.exit!(U8.wrap(walk({left: 1, right: 2}, n)))
 )";
-    let checks = |text: &str| {
-        let program = build("main.fn", text).unwrap();
-        let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+    let small = build("main.fn", text).unwrap();
+    assert_eq!(small.functions.len(), 1);
+    assert!(
+        !code(&small.functions[&0])
+            .iter()
+            .any(|op| matches!(op, Inst::Call(..) | Inst::Binary(Bin::Lt, ..)))
+    );
+
+    let large = text.replace("n % 5", "18446744073709551616");
+    let program = build("main.fn", &large).unwrap();
+    let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+    assert!(
         code(walk)
             .iter()
             .any(|op| matches!(op, Inst::Binary(Bin::Lt, ..)))
-    };
-    assert!(!checks(text));
-    assert!(checks(&text.replace("n % 5", "18446744073709551616")));
+    );
 }
 
 #[test]

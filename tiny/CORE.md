@@ -766,8 +766,11 @@ and reads the result right away. After the copy, a read of a field from a record
 that the caller made becomes the value itself. If nothing else reads the record,
 the compiler leaves it out.
 
-A small function still gets emitted if it calls itself, or if a function in the
-same cycle called it first. Because callees come first, the caller knows
+When adding up the cost of a function, the compiler checks whether it
+still calls itself. A bound on a natural can rule out the arm that would
+hash its higher digits. The function can then disappear into its caller.
+A function that still calls itself or that another function in the same
+cycle called first needs its own body. Because callees come first, the caller knows
 which arguments they borrow and which registers they change.
 
 While counting calls the compiler notes which arguments can be large numbers.
