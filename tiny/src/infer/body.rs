@@ -236,14 +236,23 @@ impl<'a> Infer<'a> {
     /// `A(n) | B(n)`, whose alternatives bind the same names.
     fn alternatives(&mut self, all: Run<PatternId>, t: T) {
         let start = self.body.locals.len();
-        let mut first: Vec<(&str, T)> = Vec::new();
-        for &id in &self.body.tree[all] {
+        let mut first = vec![];
+        for (i, &id) in self.body.tree[all].iter().enumerate() {
             self.pattern(id, t);
-            for (name, t) in self.body.locals.split_off(start) {
-                match first.iter().find(|f| f.0 == name) {
-                    Some(&(_, other)) => self.equate(other, t),
-                    None => first.push((name, t)),
-                }
+            let mut bound = self.body.locals.split_off(start);
+            bound.sort_unstable_by_key(|b| b.0);
+            if let Some(duplicate) = bound.windows(2).find(|w| w[0].0 == w[1].0) {
+                self.fail(format!("duplicate binding {}", duplicate[0].0));
+            }
+            if i == 0 {
+                first = bound;
+                continue;
+            }
+            if first.iter().map(|n| n.0).ne(bound.iter().map(|n| n.0)) {
+                self.fail("alternatives must bind the same names");
+            }
+            for (&(_, a), (_, b)) in first.iter().zip(bound) {
+                self.equate(a, b);
             }
         }
         self.body.locals.extend(first);

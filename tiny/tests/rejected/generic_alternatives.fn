@@ -1,0 +1,7 @@
+# error: alternatives must bind the same names at main.fn:3:3
+read : (Result(a, a), a) -> a where a.add : (a, a) -> a
+read(result, extra) -> (
+  Ok(n) | Error(_) = result
+  n + extra
+)
+main!(host) -> host.exit!(0)
