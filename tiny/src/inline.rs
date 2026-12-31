@@ -18,7 +18,7 @@ use unpack::{Shapes, Source};
 
 /// The most work to copy to every caller.
 const SMALL: usize = 14;
-/// The limit for a single call or a call inside a loop.
+/// The limit for a single call or calls that all repeat.
 const LARGE: usize = 100;
 
 /// Visit blocks backwards so a back edge marks the loop before its first call.
@@ -129,8 +129,7 @@ enum State {
     /// Another function in this cycle has already used its original signature.
     Fixed,
     Done,
-    Small,
-    Large,
+    Inline,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -138,7 +137,7 @@ struct Function {
     /// Its place in `Functions::all`.
     body: u32,
     state: State,
-    /// Calls outside and inside loops.
+    /// Calls made once and calls inside loops or before a recursive step.
     sites: [u32; 2],
     recursive: bool,
     /// Parameters for which a caller can pass a large number.
@@ -201,7 +200,7 @@ impl Functions {
         }
         self.known(id);
         for (block, looping) in blocks(&f.blocks) {
-            for i in block.range() {
+            for i in block.range().rev() {
                 let (v, inst) = f.code[i];
                 self.arrays |= matches!(
                     inst,
@@ -209,15 +208,17 @@ impl Functions {
                 );
                 if let Inst::Call(to, args) = inst {
                     self.known(to.index());
+                    // Earlier calls can run again on the next recursive step.
+                    self.table[id].recursive |= to.index() == id;
+                    let repeated = looping || self.table[id].recursive;
                     let callee = &mut self.table[to.index()];
-                    callee.sites[usize::from(looping)] += 1;
+                    callee.sites[usize::from(repeated)] += 1;
                     for (i, &x) in f.args(args).iter().enumerate().take(64) {
                         let param = (to.index() == id).then_some(i);
                         if !small_argument(f, block, x, param) {
                             callee.large |= Val::new(i).bit();
                         }
                     }
-                    self.table[id].recursive |= to.index() == id;
                     if to.index() != id
                         && let &[tree] = f.args(args)
                         && f.repr[tree.index()].is_record()
@@ -268,7 +269,7 @@ impl Functions {
                         State::Open | State::Called if to.index() == id => f.state = State::Called,
                         State::Open | State::Called => f.state = State::Fixed,
                         State::Fixed => {}
-                        State::Small | State::Large => inlines = true,
+                        State::Inline => inlines = true,
                         // Fusion moves the result to the earlier call.
                         // Copy the caller to renumber its values in order.
                         State::Done => {
@@ -389,14 +390,10 @@ impl Function {
             })
             .sum::<usize>()
             + f.blocks.len();
-        let [outside, looping] = self.sites;
-        if size <= SMALL || size <= LARGE && !called && outside + looping == 1 {
-            self.state = State::Small;
+        let [once, repeated] = self.sites;
+        if size <= SMALL || size <= LARGE && !called && (once == 0 || once + repeated == 1) {
+            self.state = State::Inline;
             return called;
-        }
-        if size <= LARGE && looping != 0 && !self.recursive {
-            self.state = State::Large;
-            return called || outside != 0;
         }
         true
     }
@@ -426,7 +423,6 @@ struct Writer {
     read: Vec<bool>,
     /// What a jump or a call passes.
     passed: Vec<Val>,
-    looping: Vec<bool>,
     seen: Expressions,
 }
 
@@ -450,9 +446,6 @@ impl Writer {
         for p in entry.params() {
             self.names[p.index()] = p;
         }
-        self.looping.clear();
-        self.looping
-            .extend(blocks(f.blocks).map(|(_, looping)| looping));
         let results = self.copy(f, 0, Some(calls));
         self.finish(results);
     }
@@ -652,7 +645,6 @@ impl Writer {
         code: &[(Val, Inst)],
         calls: Option<&Calls<'_>>,
     ) {
-        let looping = calls.is_some() && self.looping.pop().unwrap();
         let mut code = code.iter();
         while let Some(&(v, inst)) = code.next() {
             let (Some(calls), Inst::Call(to, args)) = (calls, inst) else {
@@ -660,7 +652,7 @@ impl Writer {
                 continue;
             };
             let callee = calls.functions[to.index()];
-            if callee.state == State::Small || looping && callee.state == State::Large {
+            if callee.state == State::Inline {
                 let body = calls.all.get(wide(callee.body));
                 let more = results_after(code.as_slice());
                 self.inline(f, body, args, v, more);

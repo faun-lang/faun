@@ -717,10 +717,14 @@ item costs one and writing it costs four, however many words it takes.
 A call to the function itself can become a jump and costs one.
 
 A function costing up to 14 is small. One costing up to 100 also gets copied
-to its only call, and to calls inside a loop unless it calls itself. To limit
-the space needed for the copy, the compiler keeps bodies over 200 instructions
-out of line. It also keeps loops separate so they have the registers that
-the caller's values would take.
+if its body can go away and either it has only one call or all its calls can
+repeat. In `walk(n - 1, mix(x, n))`, `mix` can repeat each time `walk` calls
+itself. The compiler finds these calls as it walks the blocks backwards
+to find calls inside loops.
+
+To limit the space needed for the copy, the compiler keeps bodies over 200
+instructions out of line. It also keeps loops separate so they have the
+registers that the caller's values would take.
 
 Even a small recursive function needs its own body. If the compiler changes
 that body to [pass fields](#passing-the-fields-of-a-record), all callers use
@@ -751,8 +755,8 @@ that the caller made becomes the value itself. If nothing else reads the record,
 the compiler leaves it out.
 
 A small function still gets emitted if it calls itself, or if a function in the
-same cycle called it first. A large one does if some call outside of a loop remains. Because callees come first, the caller knows which
-arguments they borrow and which registers they change.
+same cycle called it first. Because callees come first, the caller knows
+which arguments they borrow and which registers they change.
 
 While counting calls the compiler notes which arguments can be large numbers.
 If every call passes a small number, the parameter needs no reference count.
