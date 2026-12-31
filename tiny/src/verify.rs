@@ -1077,8 +1077,12 @@ main!(h) -> (
 fn read_a_constant_field_only_when_all_calls_agree() {
     let text = "Scale = {factor: U64}
 Settings = {scale: Scale}
+factor : U64 -> U64
+factor(seed) -> ((seed + 0xfffffffffffffffe) * 0x8000000000000001) >> 62
+scale : U64 -> Scale
+scale(seed) -> {factor: factor(seed) & 255}
 settings : Settings
-settings = {scale: {factor: 1}}
+settings = {scale: scale(1)}
 other : Settings
 other = {scale: {factor: 2}}
 multiply : (Scale, U64) -> U64

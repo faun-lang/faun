@@ -758,6 +758,17 @@ impl Writer {
             inst = joined;
         }
         let inst = self.evaluate(inst, repr);
+        // Keep newly known words for callers that read them out of a record.
+        // An unrolled loop could give one instruction several different values.
+        if let Inst::Num(n) = inst
+            && repr == Repr::WORD
+            && base == 0
+            && !self.params.is_empty()
+            && f.blocks.len() == 1
+            && let Ok(n) = u32::try_from(n)
+        {
+            self.bounds[self.params.start + v.index()] = sizes::Size::Known(n);
+        }
         let known = self.known(inst, repr);
         let value = known.unwrap_or_else(|| self.push(inst, repr));
         if let Inst::Record(args) = inst {
@@ -814,8 +825,49 @@ impl Writer {
         }
     }
 
-    /// After substitution, fold where signed and unsigned arithmetic
-    /// agree and neither operand nor the result needs truncation.
+    fn word(&self, v: Val) -> Option<i64> {
+        let ty = self.ssa.repr[v.index()];
+        match self.ssa.definition(v) {
+            Some(Inst::Num(n)) if matches!(ty, Repr::WORD | Repr::NUMERAL) => Some(n),
+            Some(Inst::Numeral(first, _)) if ty == Repr::WORD => {
+                Some(self.ssa.literals[wide(first)])
+            }
+            _ => match *self.bounds[self.params.clone()].get(v.index())? {
+                sizes::Size::Known(n) if ty == Repr::WORD => Some(i64::from(n)),
+                _ => None,
+            },
+        }
+    }
+
+    fn fold_word(&self, op: Bin, a: Val, b: Val) -> Option<i64> {
+        if op == Bin::Shr && self.number(b).is_some_and(|n| i64::from(self.bits(a)) <= n) {
+            return Some(0);
+        }
+        let x = self.word(a)?;
+        if op == Bin::Mul && x == 0 {
+            return Some(0);
+        }
+        let y = if matches!(op, Bin::Shr | Bin::Shl) {
+            self.number(b)?
+        } else {
+            self.word(b)?
+        };
+        Some(match op {
+            Bin::Add => x.wrapping_add(y),
+            Bin::Sub => x.wrapping_sub(y),
+            Bin::Mul => x.wrapping_mul(y),
+            Bin::Shl if (0..64).contains(&y) => x << y,
+            Bin::Shr if (0..64).contains(&y) => (x.cast_unsigned() >> y).cast_signed(),
+            Bin::Xor => x ^ y,
+            Bin::And => x & y,
+            Bin::Or => x | y,
+            _ if x >= 0 && y >= 0 => op.fold(x, y)?,
+            _ => return None,
+        })
+    }
+
+    /// Words wrap. For the other types fold only when signed and unsigned
+    /// arithmetic agree and neither operand nor the result needs truncation.
     fn evaluate(&self, inst: Inst, ty: Repr) -> Inst {
         let Inst::Binary(op, a, b) = inst else {
             return self.constant_field(inst, ty).map_or(inst, Inst::Num);
@@ -827,19 +879,12 @@ impl Writer {
         {
             return Inst::Num(i64::from(op == Bin::Lt));
         }
-        if ty == Repr::WORD
-            && op == Bin::Shr
-            && let Some(n) = self.number(b)
-            && i64::from(self.bits(a)) <= n
-        {
-            return Inst::Num(0);
+        if ty == Repr::WORD {
+            return self.fold_word(op, a, b).map_or(inst, Inst::Num);
         }
         let Some(a) = self.number(a) else {
             return inst;
         };
-        if ty == Repr::WORD && op == Bin::Mul && a == 0 {
-            return Inst::Num(0);
-        }
         let Some(b) = self.number(b) else {
             return inst;
         };
@@ -850,7 +895,7 @@ impl Writer {
             Bin::Ge => a >= b,
             Bin::Gt => a > b,
             Bin::Le => a <= b,
-            _ if ty.exact() || matches!(ty, Repr::WORD | Repr::NUMERAL) => {
+            _ if ty.exact() || ty == Repr::NUMERAL => {
                 return op.fold(a, b).filter(|&n| n >= 0).map_or(inst, Inst::Num);
             }
             _ => return inst,
