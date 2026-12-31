@@ -9,7 +9,7 @@ apply(step) -> step is (Skip then 0 Run(f) then f(1))
 expect apply(Skip) == 0
 main!(h) -> h.exit!(0)
 
-# error: a function cannot be used as a value at main.fn:1:23
+# error: a function cannot be used as a value at main.fn:2:8
 all(xs) -> xs.map(|f| f(1))
 expect all([]) == []
 main!(h) -> h.exit!(0)
