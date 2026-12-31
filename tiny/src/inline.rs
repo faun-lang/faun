@@ -928,9 +928,28 @@ impl Writer {
         }
     }
 
+    /// Separate a constant operand of a commutative operation.
+    fn parts(&self, a: Val, b: Val) -> Option<(Val, i64)> {
+        self.word(b)
+            .map(|n| (a, n))
+            .or_else(|| self.word(a).map(|n| (b, n)))
+    }
+
     fn fold_word(&self, op: Bin, a: Val, b: Val) -> Option<i64> {
         if op == Bin::Shr && self.number(b).is_some_and(|n| i64::from(self.bits(a)) <= n) {
             return Some(0);
+        }
+        // A bounded offset may leave all high bits of a base unchanged.
+        if op == Bin::Shr
+            && let Some(shift @ 1..64) = self.number(b)
+            && self.ssa.repr[a.index()] == Repr::WORD
+            && let Some(Inst::Binary(Bin::Add, x, y)) = self.ssa.definition(a)
+            && let Some((offset, base)) = self.parts(x, y)
+            && let bits @ 0..64 = self.bits(offset)
+            && let Some(max) = base.cast_unsigned().checked_add((1_u64 << bits) - 1)
+            && base.cast_unsigned() >> shift == max >> shift
+        {
+            return Some((max >> shift).cast_signed());
         }
         let x = self.word(a)?;
         if op == Bin::Mul && x == 0 {
@@ -964,19 +983,14 @@ impl Writer {
         if !matches!(op, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor) {
             return None;
         }
-        let parts = |a, b| {
-            self.word(b)
-                .map(|n| (a, n))
-                .or_else(|| self.word(a).map(|n| (b, n)))
-        };
-        let (value, outer) = parts(a, b)?;
+        let (value, outer) = self.parts(a, b)?;
         let Inst::Binary(inner, x, y) = self.ssa.definition(value)? else {
             return None;
         };
         if inner != op || self.ssa.repr[value.index()] != Repr::WORD {
             return None;
         }
-        let (x, constant) = parts(x, y)?;
+        let (x, constant) = self.parts(x, y)?;
         let combined = self.push(Inst::Num(Self::wrap(op, constant, outer)?), Repr::WORD);
         Some(Inst::Binary(op, x, combined))
     }

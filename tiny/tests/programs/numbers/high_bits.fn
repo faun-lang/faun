@@ -1,0 +1,13 @@
+# The offset can carry into the high bits or wrap the entire word.
+high : (U64, U64) -> U64
+high(x, base) -> (x + base) >> 60
+
+show : U64 -> Str
+show(x) -> (
+  same = high(x, 0xf000000000000000)
+  carry = high(x, 0x0fffffffffffffff)
+  wrap = high(x, 0xffffffffffffffff)
+  "${same} ${carry} ${wrap}"
+)
+
+main!(h) -> h.run!(|{args}| show(U64.wrap(args.size() - 1) % 256))
