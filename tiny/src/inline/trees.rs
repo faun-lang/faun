@@ -2,59 +2,85 @@
 //! constructor. Recursive calls then return the answers for the children.
 use super::{Body, Functions, LARGE, Writer};
 use crate::check::{BOOL, END_RECORD, INT, NUM, RECORD};
-use crate::ssa::{Bin, End, FunId, Inst, Repr, Ssa, Val, narrow, wide};
+use crate::ssa::{Bin, BlockId, End, FunId, Inst, Repr, Val, narrow, wide};
 
-/// Positions in the shared arrays of a tree and the call that makes it.
-pub(super) struct Site {
-    value: usize,
-    call: usize,
+impl Body<'_> {
+    /// Index definitions and uses once for a caller with a recursive reader.
+    fn index(self) -> Vec<(usize, usize)> {
+        let mut uses = vec![(0, 0); self.repr.len()];
+        for (i, &(v, inst)) in self.code.iter().enumerate() {
+            if v != Val::NONE {
+                uses[v.index()].0 = i;
+            }
+            inst.inputs(self.operands, |x| uses[x.index()].1 += 1);
+        }
+        for block in self.blocks {
+            if let End::Return(args) | End::Jump(_, args) = block.end {
+                for x in self.args(args) {
+                    uses[x.index()].1 += 1;
+                }
+            }
+        }
+        uses
+    }
+
+    /// A loop between the two calls may jump back within the interval,
+    /// but no branch may skip the reader.
+    fn reaches(self, build: usize, fold: usize) -> bool {
+        let first = self.blocks.partition_point(|b| b.range().end <= build);
+        let within =
+            |to: BlockId| (build + 1..=fold).contains(&self.blocks[to.index()].range().start);
+        self.blocks[first..]
+            .iter()
+            .take_while(|b| b.range().end <= fold)
+            .all(|b| match b.end {
+                End::Return(_) => false,
+                End::Jump(to, _) => within(to),
+                End::Branch(_, yes, no) => within(yes) && within(no),
+            })
+    }
 }
 
 impl Functions {
-    /// The reader must follow the builder immediately and be its only use.
-    pub(super) fn site(&mut self, f: &Ssa, i: usize, uses: &mut Vec<u8>) {
-        let tree = f.code[i].0;
-        let (v, Inst::Call(_, args)) = f.code[i + 1] else {
-            return;
-        };
-        if f.args(args) != [tree] || !f.repr.get(v.index()).is_some_and(|r| r.exact()) {
-            return;
-        }
-        if uses.is_empty() {
-            uses.resize(f.repr.len(), 0);
-            f.inputs(0, f.blocks.len() - 1, |x| {
-                let n = &mut uses[x.index()];
-                *n = n.saturating_add(1);
-            });
-        }
-        if uses[tree.index()] == 1 {
-            self.trees.push(Site {
-                value: self.all.all.repr.len() + tree.index(),
-                call: self.all.all.code.len() + i,
-            });
-        }
-    }
-
-    /// Visit only the candidate pairs saved while counting calls.
     pub(super) fn fuse(&mut self) {
         let mut workers = rustc_hash::FxHashMap::default();
-        for Site { value, call } in std::mem::take(&mut self.trees) {
-            let code = &self.all.all.code;
-            let (Inst::Call(build, args), Inst::Call(fold, _)) = (code[call].1, code[call + 1].1)
-            else {
+        let mut indexed = None;
+        let mut uses = Vec::new();
+        for (caller, read) in std::mem::take(&mut self.trees) {
+            let body = wide(self.table[caller].body);
+            let f = self.all.get(body);
+            let (result, Inst::Call(fold, operands)) = f.code[read] else {
                 unreachable!()
             };
-            if !self.table[build.index()].recursive || !self.table[fold.index()].recursive {
+            if !self.table[fold.index()].recursive {
+                continue;
+            }
+            if indexed != Some(body) {
+                uses = f.index();
+                indexed = Some(body);
+            }
+            let tree = f.args(operands)[0];
+            let (build, reads) = uses[tree.index()];
+            let (v, Inst::Call(make, args)) = f.code[build] else {
+                continue;
+            };
+            if reads != 1
+                || v != tree
+                || !self.table[make.index()].recursive
+                || !f.reaches(build, read)
+            {
                 continue;
             }
             let worker = workers
-                .entry((build, fold))
-                .or_insert_with(|| self.worker(build, fold));
+                .entry((make, fold))
+                .or_insert_with(|| self.worker(make, fold));
             if let Some(id) = *worker {
+                let [values, _, code, ..] = self.all.start(body);
                 let all = &mut self.all.all;
-                all.repr[value] = Repr::NUMERAL;
-                all.code[call].1 = Inst::Num(0);
-                all.code[call + 1].1 = Inst::Call(id, args);
+                all.repr[values + tree.index()] = Repr::NUMERAL;
+                all.code[code + build] = (result, Inst::Call(id, args));
+                all.code[code + read] = (tree, Inst::Num(0));
+                self.table[caller].fused = true;
             }
         }
     }

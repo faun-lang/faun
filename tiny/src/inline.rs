@@ -141,6 +141,7 @@ struct Function {
     /// Calls outside and inside loops.
     sites: [u32; 2],
     recursive: bool,
+    fused: bool,
     /// Parameters for which a caller can pass a large number.
     large: u64,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
@@ -156,7 +157,7 @@ pub(crate) struct Functions {
     /// Every function by its number.
     table: Vec<Function>,
     constants: Vec<usize>,
-    trees: Vec<trees::Site>,
+    trees: Vec<(usize, usize)>,
     arrays: bool,
     out: Writer,
     spare: Ssa,
@@ -199,7 +200,6 @@ impl Functions {
             self.shapes.reserve();
         }
         self.known(id);
-        let mut uses = Vec::new();
         for (block, looping) in blocks(&f.blocks) {
             for i in block.range() {
                 let (v, inst) = f.code[i];
@@ -218,11 +218,12 @@ impl Functions {
                         }
                     }
                     self.table[id].recursive |= to.index() == id;
-                    if f.repr.get(v.index()).is_some_and(|r| r.is_record())
-                        && to.index() != id
-                        && i + 1 < block.range().end
+                    if to.index() != id
+                        && let &[tree] = f.args(args)
+                        && f.repr[tree.index()].is_record()
+                        && f.repr.get(v.index()).is_some_and(|r| r.exact())
                     {
-                        self.site(f, i, &mut uses);
+                        self.trees.push((id, i));
                     }
                 }
             }
@@ -277,6 +278,8 @@ impl Functions {
 
     fn function(&mut self, id: usize, inlines: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
+        // A fused consumer's result now appears earlier. Renumber in order.
+        let inlines = inlines || f.fused;
         self.table[id].state = State::Done;
         let body = self.all.get(wide(f.body));
         let out = &mut self.out;
