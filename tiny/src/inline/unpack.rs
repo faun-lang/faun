@@ -574,7 +574,7 @@ impl Writer {
                 let reads = shapes
                     .incoming
                     .get(self.block().index())
-                    .map_or(Args::default(), |e| e.reads);
+                    .map_or_else(Args::default, |e| e.reads);
                 let args = if !reads.is_empty() && params.clone().any(|p| shapes.split(p)) {
                     self.ssa.arguments(
                         f.code[reads.range()]

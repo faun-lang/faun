@@ -782,13 +782,23 @@ A search needs one outside call and a test that still has both arms after
 substitution. For example, the item or fallback in `xs.get(i).ok_or(0)`
 reaches the comparison as a block parameter. A function that ends with
 such a loop can pass it on to its own callers for the same total cost
-as a chain of packed edits. The search tests inside
-the body, so its back edge jumps without a test.
+as a chain of packed edits. The search tests inside the body, so its
+back edge jumps without a test.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too
 large. A join passes the fields from the first one the caller reads to the last.
 A loop keeps all its parameters.
+
+One branch can pass a record unchanged while the other constructs an
+updated record. If the test block already read every field in order,
+the unchanged branch can pass those values. Both paths then supply the
+same fields to the join, so the updated record needs no allocation.
+
+When copying word arithmetic the compiler can see constants that were
+arguments before. In `(x + a) + b` with two known offsets it adds them
+once at compile time, wrapping at the word size. Equal word expressions
+close together in a block can use the same result.
 
 In pure code, two nearby calls to `at(xs, i)` can share one bounds check and
 one load. When building a block, the compiler reuses a scalar result if the
