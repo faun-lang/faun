@@ -151,7 +151,6 @@ impl<'a> Front<'a, '_> {
                     fields.len() == values.len()
                         && fields.iter().all(|f| values.iter().any(|v| v.0 == f.0))
                 };
-                let library = file.in_library();
                 let mut own = file.layouts().filter(|l| fits(l.1));
                 let mut shared = file.prelude.records.iter().filter(|l| fits(&l.1));
                 let ty = if let Some((ty, _)) = own.next() {
@@ -171,7 +170,7 @@ impl<'a> Front<'a, '_> {
                 };
                 // This can say what the guesses in its fields are.
                 self.types.unsure |= values.iter().any(|v| self.types.has_guess(v.1.1));
-                if !library && self.holds_integer(ty) {
+                if !file.in_library() && self.holds_integer(ty) {
                     self.types.guess(ty)
                 } else {
                     ty
