@@ -781,7 +781,8 @@ through the original join, where the caller can take them apart.
 A search needs one outside call and a test that still has both arms after
 substitution. For example, the item or fallback in `xs.get(i).ok_or(0)`
 reaches the comparison as a block parameter. A function that ends with
-such a loop can pass it on to its own callers. The search tests inside
+such a loop can pass it on to its own callers for the same total cost
+as a chain of packed edits. The search tests inside
 the body, so its back edge jumps without a test.
 
 A caller that reads just the third field of a packed item can leave out the

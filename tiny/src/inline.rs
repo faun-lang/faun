@@ -443,10 +443,9 @@ impl Function {
                 && (once == 0
                     || once + repeated == 1
                     || f.straight_line(repeated)
-                    || chain
-                        && size * wide(once + repeated) <= LARGE
-                        && !f.code.iter().any(|i| matches!(i.1, Inst::Call(..)))
-                    || f.ends_in_search())
+                    || size * wide(once + repeated) <= LARGE
+                        && (f.ends_in_search()
+                            || chain && !f.code.iter().any(|i| matches!(i.1, Inst::Call(..)))))
         {
             self.state = State::Inline(None);
             return called;
