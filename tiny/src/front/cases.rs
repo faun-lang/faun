@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, BYTES, ERRORS, F64, FAILED, HOST, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64,
+        BOOL, BYTES, ERRORS, F64, FAILED, HOST, INT, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64,
         integer, variable,
     },
     index::{Constructor, NAMED_FIELD, SCHEMA},
@@ -1258,6 +1258,23 @@ impl<'a> Front<'a, '_> {
                 return Some(self.flag(v, name == ty::TRUE, failed));
             }
             ty::OK | ty::ERROR => return self.outcomes((v, t), name == ty::OK, failed),
+            ty::POS | ty::NEGSUCC if self.frame.file.in_library() => {
+                self.types.unify(t, INT)?;
+                let negative = name == ty::NEGSUCC;
+                let zero = self.ssa.int(0);
+                let op = if negative { Bin::Lt } else { Bin::Ge };
+                let test = self.ssa.binary(op, v, zero, BOOL);
+                self.check(test, failed);
+                self.eat(CallParen)?;
+                let field = if negative {
+                    self.negative_successor(v)
+                } else {
+                    v
+                };
+                let pat = self.alternatives((field, NAT), failed)?;
+                self.end_args()?;
+                return Some(Pat::Case(u64::from(negative), 2, vec![pat]));
+            }
             ty::SUCC => return self.natural_pattern((v, t), true, failed),
             _ => {}
         }

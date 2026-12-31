@@ -1,0 +1,10 @@
+# count: 0, 1, 2, 3
+power = (2).pow(3).pow(2).neg()
+three(_) -> 3
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  base = n.to_int() - 3
+  big = Int.of_nat(2.pow(100) + n)
+  "${power} ${three([]).neg()} ${base.neg()} ${base.pow(n)} ${big.neg().pow(n)}"
+))

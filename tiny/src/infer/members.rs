@@ -225,7 +225,7 @@ impl<'a> Infer<'a> {
                 return self.applied(function, &args);
             }
         }
-        let receiver = self.expr(of);
+        let receiver = self.value(tree.bare(of));
         let mut all = vec![receiver];
         all.extend(self.arguments(args));
         self.method_of(receiver, name, &all)
@@ -490,6 +490,10 @@ impl<'a> Infer<'a> {
             // Every number's operators keep its type.
             Term::Variable(..) if ["add", "sub", "mul", "div", "mod"].contains(&name) => {
                 Some(self.terms.apply(Head::Function, &[owner; 3]))
+            }
+            Term::Variable(..) if name == "pow" => {
+                let power = self.library(ty::NAT, &[]);
+                Some(self.terms.apply(Head::Function, &[owner, power, owner]))
             }
             Term::Variable(..) => match self.numeral_member(owner, name, of) {
                 None => return false,

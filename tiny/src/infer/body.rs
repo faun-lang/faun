@@ -548,7 +548,7 @@ impl<'a> Infer<'a> {
 
     /// The type of an argument or an item. The code generator can need it for a
     /// literal, because it can't tell the types of two calls apart.
-    fn value(&mut self, id: ExprId) -> T {
+    pub(super) fn value(&mut self, id: ExprId) -> T {
         let t = self.expr(id);
         let ast::Expr { kind, span } = self.body.tree[id];
         if matches!(kind, ExprKind::Number(n) if n.kind != NumeralKind::Decimal) {

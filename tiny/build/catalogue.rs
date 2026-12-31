@@ -646,8 +646,9 @@ pub(crate) fn generate() {
     packed::write(&mut source, &platforms, &float_modules(files));
     source.push_str("pub(crate) mod ty {\n");
     for role in [
-        "Nat", "Zero", "Succ", "List", "Cons", "Nil", "Int", "U8", "U16", "U32", "U64", "F64",
-        "Bool", "True", "False", "Result", "Ok", "Error", "Host", "Stdout", "Stdin", "Str",
+        "Nat", "Zero", "Succ", "List", "Cons", "Nil", "Int", "Pos", "NegSucc", "U8", "U16", "U32",
+        "U64", "F64", "Bool", "True", "False", "Result", "Ok", "Error", "Host", "Stdout", "Stdin",
+        "Str",
     ] {
         let constant = role.to_uppercase();
         let name = rules.types[role];

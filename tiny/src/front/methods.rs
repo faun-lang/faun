@@ -38,7 +38,9 @@ impl Front<'_, '_> {
         }
         // `Str.join` names the type even if the program declares `Str(Str)`.
         let own = self.kind() != Dot && !self.frame.file.in_library();
-        if BUILTINS.contains(&tag) && !own {
+        if BUILTINS.contains(&tag) && !own
+            || self.frame.file.in_library() && matches!(tag, ty::POS | ty::NEGSUCC)
+        {
             return self.builtin(tag, next);
         }
         if matches!(tag, ty::OK | ty::ERROR) {
@@ -119,9 +121,20 @@ impl Front<'_, '_> {
         Some(value)
     }
 
+    /// `NegSucc(n)` is -1 - n. The same operation recovers the field.
+    pub(super) fn negative_successor(&mut self, n: Val) -> Val {
+        let minus_one = self.ssa.int(-1);
+        self.ssa.binary(Bin::Sub, minus_one, n, INT)
+    }
+
     /// The argument of `Str(bytes)`, `F64(word)` or `U8(n)` as that type.
     fn represented(&mut self, tag: &str, next: u16) -> Option<Value> {
         Some(match tag {
+            ty::POS => (self.typed(NAT, next)?, INT),
+            ty::NEGSUCC => {
+                let n = self.typed(NAT, next)?;
+                (self.negative_successor(n), INT)
+            }
             ty::STR => (self.typed(BYTES, next)?, TEXT),
             ty::F64 => {
                 let word = self.typed(U64, next)?;
