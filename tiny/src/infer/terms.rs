@@ -76,6 +76,8 @@ pub(super) struct Terms<'a> {
     pub(super) others: Vec<u32>,
     /// The parts of two types that the last unification couldn't make the same.
     pub(super) mismatch: Option<(T, T)>,
+    /// The tag whose fields failed to unify.
+    pub(super) conflict: Option<&'a str>,
 }
 
 impl Index<List> for Terms<'_> {
@@ -97,6 +99,7 @@ impl<'a> Terms<'a> {
             fixed: vec![true],
             others: Vec::new(),
             mismatch: None,
+            conflict: None,
         }
     }
 
@@ -313,8 +316,13 @@ impl<'a> Terms<'a> {
             new.copied().collect()
         };
         for (name, types) in &ours {
-            if let Some((_, others)) = theirs.iter().find(|f| f.0 == *name) {
-                self.unify_all(*types, *others)?;
+            if let Some((_, others)) = theirs.iter().find(|f| f.0 == *name)
+                && self.unify_all(*types, *others).is_none()
+            {
+                if matches!(self.get(a), Term::Tags(..)) {
+                    self.conflict = Some(name);
+                }
+                return None;
             }
         }
         let (left, right) = (missing(&ours, &theirs), missing(&theirs, &ours));

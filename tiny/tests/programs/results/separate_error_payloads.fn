@@ -1,0 +1,8 @@
+f(n) -> if n == 0 then Error(Bad("zero")) else Ok(n)
+g(n) -> if n == 1 then Error(Bad(3)) else Ok(n)
+main!(host) -> (
+  a = f(0) is (Ok(n) then "ok"  Error(Bad(s)) then s)
+  b = g(1) is (Ok(n) then n  Error(Bad(i)) then i)
+  host.println!("${a} ${b}")
+  host.exit!(0)
+)

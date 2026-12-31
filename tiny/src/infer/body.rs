@@ -86,9 +86,16 @@ impl<'a> Infer<'a> {
     /// Two types of one value.
     pub(super) fn equate(&mut self, a: T, b: T) {
         self.terms.mismatch = None;
+        self.terms.conflict = None;
         if self.terms.unify(a, b).is_none() {
             let (a, b) = self.terms.mismatch.unwrap_or((a, b));
-            self.fail(self.mismatch(a, b));
+            let reason = self.mismatch(a, b);
+            if let Some(name) = self.terms.conflict {
+                let message = format!("incompatible fields of `{name}` ({reason})");
+                self.conflict
+                    .get_or_insert((self.body.file, self.body.at, message));
+            }
+            self.fail(reason);
         }
     }
 

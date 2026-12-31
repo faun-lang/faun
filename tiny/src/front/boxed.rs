@@ -699,6 +699,12 @@ impl<'a> Front<'a, '_> {
         let passed = self.ssa.exit([]);
         self.otherwise(&failed)?;
         let expected = self.return_type();
+        // Check a fieldless error before widening it into a union.
+        if error.is_none() && self.frame.inline.is_none() {
+            let (file, d) = self.definition(self.instances[self.frame.id].def);
+            let declared = self.declared_errors(file, d, d.arity());
+            self.only_declared(declared, self.outcomes_of(code))?;
+        }
         if let Some(error) = error {
             self.leave(error, attempts.exits.get_or_insert_default())?;
         } else if let Some(union) = self.left_union(expected, &attempts) {
@@ -706,11 +712,6 @@ impl<'a> Front<'a, '_> {
             let error = self.succeed(error, FAILED)?;
             self.leave(error, attempts.exits.get_or_insert_default())?;
         } else {
-            if self.frame.inline.is_none() {
-                let (file, d) = self.definition(self.instances[self.frame.id].def);
-                let declared = self.declared_errors(file, d, d.arity());
-                self.only_declared(declared, self.outcomes_of(code))?;
-            }
             let code = self.failure(code).0;
             let errors = self.errors_of(code);
             let known = if attempts.codes.is_empty() {

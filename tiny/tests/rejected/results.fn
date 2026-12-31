@@ -106,3 +106,18 @@ main!(h) -> (
   h.println!("${f(0)}")
   h.exit!(0)
 )
+
+# error: incompatible fields of `Bad` (a number doesn't have the type `Str`) at main.fn:3:20
+f(n) -> if n == 0 then Error(Bad("zero")) else Ok(n)
+g(n) -> if n == 1 then Error(Bad(3)) else Ok(n)
+h(n) -> Ok(f(n)? + g(n)?)
+main!(host) -> host.exit!(if h(host.args!().size()) is Error(_) then 1 else 0)
+
+# error: incompatible fields of `Bad` (the types `[Bad(Str)]` and `[Bad]` don't match) at main.fn:6:20
+f : Nat -> Result(Nat, [Bad(Str)])
+f(n) -> if n == 0 then Error(Bad("zero")) else Ok(n)
+g : Nat -> Result(Nat, [Bad])
+g(n) -> if n == 1 then Error(Bad) else Ok(n)
+h : Nat -> Result(Nat, [Bad(Str)])
+h(n) -> Ok(f(n)? + g(n)?)
+main!(host) -> host.exit!(if h(host.args!().size()) is Error(_) then 1 else 0)

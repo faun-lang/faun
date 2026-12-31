@@ -254,6 +254,9 @@ struct Infer<'a> {
     origins: Vec<Origin>,
     origin: u32,
     body: Body<'a>,
+    /// Once the front end omits unused error fields it can no longer
+    /// detect two incompatible payloads for a tag.
+    conflict: Option<Error>,
 }
 
 /// A file, a place in it and what is wrong there.
@@ -300,6 +303,9 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], mode: Mode) -> Result<Signat
         }
     }
     infer.finish_all();
+    if let Some(error) = infer.conflict {
+        return Err(error);
+    }
     Ok(infer.write(all))
 }
 
@@ -363,6 +369,7 @@ impl<'a> Infer<'a> {
             origins: Vec::new(),
             origin: u32::MAX,
             body: Body::new(0, 0, first.index.source, &first.outline.tree),
+            conflict: None,
         };
         for file in files {
             infer.scope(file);
