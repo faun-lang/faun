@@ -169,9 +169,17 @@ def check_outputs(args, bench, compilers, source, settings):
     sizes = [*range(9 if steep else 16)] if len(images) > 1 else []
     for size in [*sizes, settings["check"]]:
         command, data = invocation(source.parent, settings, size, bench.work)
-        outputs = {bench.measure([image, *command], data=data, cwd=bench.work)[0] for image in images}
+        # A small input can be outside the program's domain. Compare its
+        # exit status too. The published check size must always succeed.
+        outputs = set()
+        for image in images:
+            result = run([image, *command], input=data, cwd=bench.work,
+                         capture_output=True, timeout=360)
+            if result.returncode not in (0, 1):
+                raise SystemExit(f"{folder.name} {size}: exited with {result.returncode}")
+            outputs.add((result.returncode, result.stdout, result.stderr))
         if size == settings["check"]:
-            outputs.add((folder / "expected.out").read_bytes())
+            outputs.add((0, (folder / "expected.out").read_bytes(), b""))
         if len(outputs) != 1:
             raise SystemExit(f"{folder.name} {size}: the outputs differ")
 
