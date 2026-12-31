@@ -162,31 +162,109 @@ pub(super) enum Position {
     Output,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Scope<'a> {
+    Signature(bool),
+    Declaration(&'a [ast::Name], Option<ast::Name>),
+}
+
 impl<'a> Index<'a> {
+    pub(super) fn parameters_of<'s>(
+        &self,
+        params: &'s [ast::Name],
+        alias: Option<ast::Name>,
+    ) -> Result<Scope<'s>, Diagnostic> {
+        for (i, &p) in params.iter().enumerate() {
+            let name = p.text(self.source);
+            if params[..i].iter().any(|q| q.text(self.source) == name) {
+                return Err(self.at(p.0, format!("duplicate type parameter {name}")));
+            }
+        }
+        Ok(Scope::Declaration(params, alias))
+    }
+
+    fn arity_of(&self, name: &str) -> Option<usize> {
+        match name {
+            ty::LIST => Some(1),
+            ty::RESULT => Some(2),
+            _ if let Some(t) = self.scalar(name) => Some(self.parameters(t)),
+            _ if self.prelude.host == Some(name) => Some(0),
+            _ if let Some(h) = self.heads.iter().find(|h| h.name == name) => Some(h.arity),
+            _ if self.synonyms.iter().any(|h| h.0 == name)
+                || self.errors.iter().any(|h| h.0 == name) =>
+            {
+                Some(0)
+            }
+            _ => self.templates.iter().find(|h| h.0 == name).map(|h| h.1),
+        }
+    }
+
+    fn check_type_name(
+        &self,
+        name: ast::Name,
+        count: usize,
+        gives: bool,
+        scope: Scope<'_>,
+    ) -> Result<(), Diagnostic> {
+        let word = name.text(self.source);
+        if self.in_library() {
+            return Ok(());
+        }
+        let arity = if word.starts_with(char::is_lowercase) {
+            if let Scope::Declaration(params, _) = scope
+                && !params.iter().any(|p| p.text(self.source) == word)
+            {
+                return Err(self.at(name.0, format!("undeclared type variable {word}")));
+            }
+            0
+        } else {
+            if let Scope::Declaration(_, Some(alias)) = scope
+                && alias.text(self.source) == word
+            {
+                return Err(self.at(name.0, format!("recursive alias {word}")));
+            }
+            if self.constraints.iter().any(|a| a.0 == word) {
+                return Err(self.at(name.0, "a set of bounds belongs in a where clause"));
+            }
+            if gives && self.heads.iter().any(|a| a.open && a.name == word) {
+                return Err(self.at(name.0, "the caller cannot choose the rest of this type"));
+            }
+            self.arity_of(word)
+                .ok_or_else(|| self.at(name.0, format!("unknown type {word}")))?
+        };
+        if count != arity {
+            let noun = if arity == 1 { "argument" } else { "arguments" };
+            return Err(self.at(name.0, format!("type {word} takes {arity} {noun}")));
+        }
+        Ok(())
+    }
+
     pub(super) fn position(
         &self,
         tree: &Tree,
         id: TypeId,
         at: Position,
-        holes: bool,
+        scope: Scope<'_>,
     ) -> Result<(), Diagnostic> {
         use Position::{Argument, Input, Output, Parameter};
         use ast::Type as T;
         let gives = matches!(at, Output | Argument);
         let nested = if gives { Output } else { Input };
-        let data = |&t| self.position(tree, t, nested, holes);
+        let data = |&t| self.position(tree, t, nested, scope);
         match tree[id] {
             T::Function {
                 parameters, result, ..
             } if matches!(at, Parameter | Argument) => {
                 let arg = if gives { Parameter } else { Argument };
                 for &p in &tree[parameters] {
-                    self.position(tree, p, arg, holes)?;
+                    self.position(tree, p, arg, scope)?;
                 }
                 data(&result)
             }
             T::Function { span, .. } => Err(self.at(span, "a function type must be a parameter")),
-            T::Hole { span } if !holes => Err(self.at(span, "no type hole is allowed here")),
+            T::Hole { span } if !matches!(scope, Scope::Signature(true)) => {
+                Err(self.at(span, "no type hole is allowed here"))
+            }
             T::Hole { .. } => Ok(()),
             T::Record { open: true, .. } | T::Variants { open: true, .. } if gives => Err(self.at(
                 tree[id].span(),
@@ -195,10 +273,7 @@ impl<'a> Index<'a> {
             T::Named {
                 name, arguments, ..
             } => {
-                let word = name.text(self.source);
-                if self.constraints.iter().any(|a| a.0 == word) {
-                    return Err(self.at(name.0, "a set of bounds belongs in a where clause"));
-                }
+                self.check_type_name(name, arguments.len(), gives, scope)?;
                 tree[arguments].iter().try_for_each(data)
             }
             T::Tuple { members, .. } => tree[members].iter().try_for_each(data),
@@ -240,9 +315,9 @@ impl<'a> Index<'a> {
             Argument
         };
         for &p in &tree[ty.parameters] {
-            self.position(tree, p, arg, holes)?;
+            self.position(tree, p, arg, Scope::Signature(holes))?;
         }
-        self.position(tree, ty.result, result, holes)
+        self.position(tree, ty.result, result, Scope::Signature(holes))
     }
 
     pub(super) fn check_bound(
@@ -370,6 +445,7 @@ impl<'a> Index<'a> {
         for token in args.iter().step_by(2).chain([result]) {
             (token.kind == TypeIdent).then_some(())?;
             let ty = self.scalar(token.text(self.source))?;
+            (self.parameters(ty) == 0).then_some(())?;
             self.signatures.push(Type::Data(ty.try_into().ok()?));
         }
         Some(index)

@@ -298,6 +298,35 @@ fn type_head(tokens: &[Token]) -> Option<(usize, usize)> {
     (tokens[i].kind == TypeIdent && whole).then_some((i, parameters))
 }
 
+struct Alias<'a> {
+    name: &'a str,
+    arity: usize,
+    body: Option<(u32, usize)>,
+    open: bool,
+}
+
+impl<'a> Alias<'a> {
+    fn new(name: &'a str, arity: usize, start: u32, tokens: &[Token]) -> Self {
+        let mut depth = 0;
+        let mut open = false;
+        let len = tokens.windows(2).position(|t| {
+            match t[0].kind {
+                LBrace | LBracket | LParen | CallParen => depth += 1,
+                RBrace | RBracket | RParen => depth -= 1,
+                Star => open = true,
+                _ => (),
+            }
+            depth == 0 && t[1].kind != CallParen
+        });
+        Self {
+            name,
+            arity,
+            body: len.map(|last| (start, last)),
+            open,
+        }
+    }
+}
+
 /// The name of each error and how many fields it has.
 type ErrorSet<'a> = Vec<(&'a str, usize)>;
 
@@ -360,8 +389,8 @@ pub(crate) struct Index<'a> {
     signatures: Vec<Type>,
     /// Required fields in open record parameters.
     required: Vec<(&'a str, Type)>,
-    /// The names of records whose types were read before their declarations.
-    early: Vec<&'a str>,
+    /// Aliases in source order. An offset stays available until first expansion.
+    heads: Vec<Alias<'a>>,
     pub(super) lambda_start: usize,
     /// The types of numbers by their place in the source, if inference found them.
     pub(crate) numbers: FxHashMap<u32, &'a str>,
@@ -942,45 +971,60 @@ impl<'a> Index<'a> {
 
     // Name every type before reading fields, because types can refer to each other.
     fn declare_types(&mut self, tokens: &[Token], skip: &[Range<usize>]) -> Result<(), Diagnostic> {
-        // `Tree(a) : [` or `Age : Nat`. A set such as `Speed = [Slow, Fast]`
-        // has a type of its own unless a `Result` uses it for errors, and so
-        // does a set or a record with parameters, such as `Edge(w) = {to: Nat, weight: w}`.
-        let sum = |colon: usize| type_head(&tokens[..colon]);
         let mut start = 0;
         for body in skip.iter().chain(once(&(tokens.len()..0))) {
+            let mut depth = 0;
             for i in start..body.start {
-                let (at, parameters) = match tokens[i].kind {
-                    Colon if let Some((at, count)) = sum(i) => (at, Some(count)),
-                    Eq if i > start => match tokens[i - 1].kind {
-                        RParen
-                            if matches!(tokens[i + 1].kind, LBracket | LBrace)
-                                && let Some((at, count)) = sum(i) =>
-                        {
-                            (at, Some(count))
-                        }
-                        TypeIdent if self.is_plain_set(&tokens[i - 1..]) => (i - 1, None),
-                        _ => continue,
-                    },
-                    _ => continue,
-                };
-                let name = tokens[at].text(self.source);
-                if self.aliases.iter().any(|a| a.0 == name) {
-                    return Err(self.error(at, format!("duplicate type {name}")));
+                match tokens[i].kind {
+                    LBrace | LBracket | LParen | CallParen => depth += 1,
+                    RBrace | RBracket | RParen => depth -= 1,
+                    _ => (),
                 }
-                // The empty names keep a record literal from having this type.
-                let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
-                match parameters {
-                    Some(0) => (),
-                    Some(n) => {
-                        self.generics.push((ty, n));
-                        if tokens[i].kind == Eq && tokens[i + 1].kind == LBracket {
-                            self.sets.push(ty);
-                        }
-                    }
-                    None => self.sets.push(ty),
+                if depth == 0
+                    && matches!(tokens[i].kind, Colon | Eq)
+                    && i > start
+                    && let Some((at, count)) = type_head(&tokens[..i])
+                {
+                    self.declare_type(&tokens[at..], i - at, count)?;
                 }
             }
             start = body.end;
+        }
+        Ok(())
+    }
+
+    fn declare_type(&mut self, tokens: &[Token], i: usize, arity: usize) -> Result<(), Diagnostic> {
+        let name = tokens[0].text(self.source);
+        if self.declares_type(name)
+            || !self.in_library() && standard::BOUNDS.iter().any(|b| b.0 == name)
+        {
+            return Err(self.at(tokens[0].span(), format!("duplicate type {name}")));
+        }
+        // `Tree(a) : [` or `Age : Nat`. A set has a type of its own unless a
+        // `Result` uses it for errors, and so does a set or record with parameters.
+        let rhs = &tokens[i + 1..];
+        let alias = tokens[i].kind == Eq;
+        let nominal = if !alias {
+            true
+        } else if arity == 0 {
+            self.is_plain_set(tokens)
+        } else {
+            matches!(rhs[0].kind, LBracket | LBrace)
+        };
+        if !nominal {
+            if rhs[0].kind != KwWhere {
+                self.heads
+                    .push(Alias::new(name, arity, tokens[0].start, rhs));
+            }
+            return Ok(());
+        }
+        // The empty names keep a record literal from having this type.
+        let ty = self.add_record(name, vec![("", crate::check::U64)], true)?;
+        if arity > 0 {
+            self.generics.push((ty, arity));
+        }
+        if alias && rhs[0].kind == LBracket {
+            self.sets.push(ty);
         }
         Ok(())
     }
@@ -1614,7 +1658,15 @@ impl<'a> Index<'a> {
     }
 
     fn add_alias(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
+        if !self.in_library() {
+            let scope = self.parameters_of(&tree[a.params], Some(a.name))?;
+            self.position(tree, a.ty, signature::Position::Parameter, scope)?;
+        }
         self.uses_parameters(tree, a)?;
+        self.alias_body(tree, a)
+    }
+
+    fn alias_body(&mut self, tree: &ast::Tree, a: ast::AliasDecl) -> Result<(), Diagnostic> {
         let name = a.name.text(self.source);
         if let ast::Type::Variants {
             constructors,
@@ -1668,22 +1720,12 @@ impl<'a> Index<'a> {
 
     /// Read an alias such as `Size = {width: Nat}` that the file declares further on.
     fn read_ahead(&mut self, name: &'a str) -> Option<()> {
-        (!self.early.contains(&name)).then_some(())?;
-        self.early.push(name);
-        let start = self.tokens.windows(3).position(|t| {
-            t[1].kind == Eq
-                && matches!(t[2].kind, LBrace | LBracket | TypeIdent | LParen)
-                && t[0].kind == TypeIdent
-                && t[0].text(self.source) == name
-        })?;
-        let mut depth = 0_usize;
-        let rest = &self.tokens[start + 2..];
-        let last = rest.windows(2).position(|t| {
-            let (t, next) = (t[0], t[1]);
-            depth += usize::from(matches!(t.kind, LBrace | LParen | CallParen | LBracket));
-            depth -= usize::from(matches!(t.kind, RBrace | RParen | RBracket));
-            depth == 0 && next.kind != CallParen
-        })?;
+        let head = self
+            .heads
+            .iter_mut()
+            .find(|h| h.name == name && h.arity == 0)?;
+        let (byte, last) = head.body.take()?;
+        let start = self.tokens.partition_point(|t| t.start < byte);
         let end = start + 2 + last;
         let mut item = self.tokens[start..=end].to_vec();
         item.push(*self.tokens.last()?);
@@ -1902,7 +1944,8 @@ impl<'a> Index<'a> {
             }
         }
         let first = self.constructors.len();
-        let check = |t| self.position(tree, t, signature::Position::Output, false);
+        let scope = self.parameters_of(&tree[d.params], None)?;
+        let check = |t| self.position(tree, t, signature::Position::Output, scope);
         match d.representation {
             DataRepresentation::Wrapper(t) => check(t)?,
             DataRepresentation::Sum(cs) => {
@@ -2145,7 +2188,7 @@ impl<'a> Index<'a> {
     }
 
     pub(crate) fn declares_type(&self, name: &str) -> bool {
-        self.aliases.iter().any(|a| a.0 == name)
+        self.aliases.iter().any(|a| a.0 == name) || self.heads.iter().any(|a| a.name == name)
     }
 
     /// Whether the file declares a type or a constructor with this name.

@@ -540,17 +540,28 @@ fn definitions_and_rules(files: &[File]) -> (Vec<Row<'_>>, Rules<'_>) {
 
 /// Keep the prelude's member requirements even though packed code omits them.
 fn bounds(out: &mut String, files: &[File]) {
-    let f = files
+    let prelude = files
         .iter()
-        .find(|f| f.module == "bounds")
-        .expect("library bounds");
-    let tree = &f.ast.tree;
+        .find(|f| f.module == "prelude")
+        .expect("prelude");
     out.push_str("pub(crate) const BOUNDS: &[(&str, &[crate::index::Bound<'static>])] = &[");
+    for f in files {
+        file_bounds(out, f, prelude);
+    }
+    out.push_str("];\n");
+}
+
+fn file_bounds(out: &mut String, f: &File, prelude: &File) {
+    let tree = &f.ast.tree;
     for item in &f.ast.items {
         let Item::Constraints(alias) = item else {
             continue;
         };
-        write!(out, "({:?}, &[", alias.name.text(&f.text)).unwrap();
+        let name = alias.name.text(&f.text);
+        if !imported(prelude, &f.module, name) {
+            continue;
+        }
+        write!(out, "({name:?}, &[").unwrap();
         for c in &tree[alias.constraints] {
             let faun_syntax::ast::Constraint::Member {
                 variable,
@@ -575,7 +586,6 @@ fn bounds(out: &mut String, files: &[File]) {
         }
         out.push_str("]),");
     }
-    out.push_str("];\n");
 }
 
 fn float_modules(files: &[File]) -> [File; 7] {

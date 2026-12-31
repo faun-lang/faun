@@ -1,0 +1,38 @@
+# error: unknown type Misspelt at main.fn:1:22
+f : List(Result(Nat, Misspelt)) -> Nat
+f(_) -> 1
+main!(h) -> h.exit!(0)
+
+# error: undeclared type variable b at main.fn:1:25
+Pair(a) : [Pair(a, List(b))]
+main!(h) -> h.exit!(0)
+
+# error: duplicate type parameter a at main.fn:1:9
+Pair(a, a) : [Pair(a, a)]
+main!(h) -> h.exit!(0)
+
+# error: type Pair takes 2 arguments at main.fn:1:5
+f : Pair -> Nat
+f(_) -> 1
+Pair(a, b) : [Pair(a, b)]
+main!(h) -> h.exit!(0)
+
+# error: recursive alias Chain at main.fn:1:14
+Chain = List(Chain)
+main!(h) -> h.exit!(0)
+
+# error: type Items takes 1 argument at main.fn:1:5
+f : Items(Nat, Str) -> Nat
+f(_) -> 1
+Items(a) = List(a)
+main!(h) -> h.exit!(0)
+
+# error: the caller cannot choose the rest of this type at main.fn:1:10
+apply : (Open -> Nat) -> Nat
+apply(g) -> g({x: 1})
+Open = {x: Nat, *}
+main!(h) -> h.exit!(0)
+
+# error: duplicate type Hasher at main.fn:1:1
+Hasher : [H]
+main!(h) -> h.exit!(0)

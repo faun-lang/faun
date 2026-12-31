@@ -236,7 +236,7 @@ export {inc}
 bad : Nat -> Nat
 inc(n) -> n + 1
 
-# error: unsupported or mismatched signature at main.fn:2:50
+# error: unknown type Missing at lib.fn:2:7
 import lib {inc}
 main!(h) -> h.exit!(U8.wrap(inc(h.args!().size())))
 # file: lib.fn
