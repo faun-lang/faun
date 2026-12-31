@@ -1,5 +1,6 @@
 //! Check refusals with and without an entry point. For files without one,
 //! a trivial entry leaves every definition in the file unreachable.
+use faun_tiny_x86_64::{Helper, X86_64Linux};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -7,6 +8,7 @@ use std::{
     thread,
 };
 
+const TARGET: X86_64Linux = X86_64Linux(include!(concat!(env!("OUT_DIR"), "/x86_64-linux.rs")));
 const THREADS: usize = 4;
 
 fn cases(has_main: bool) -> Vec<(String, PathBuf)> {
@@ -70,8 +72,6 @@ fn refuses_what_the_full_compiler_refuses() {
 /// exact outstanding set so a fix and a regression cannot cancel out.
 #[test]
 fn checks_unused_definitions() {
-    use faun_tiny_x86_64::{Helper, X86_64Linux};
-    const TARGET: X86_64Linux = X86_64Linux(include!(concat!(env!("OUT_DIR"), "/x86_64-linux.rs")));
     let mut accepted = std::collections::BTreeSet::new();
     for (name, path) in cases(false) {
         let mut source = fs::read_to_string(&path).unwrap();
@@ -94,6 +94,30 @@ fn checks_unused_definitions() {
         new.is_empty() && fixed.is_empty(),
         "new {new:?}, fixed {fixed:?}"
     );
+}
+
+/// The full compiler accepts these with a signature. The caller decides the
+/// same types without it. Taking the size of an empty list leaves its item
+/// type free, and the bound on `fit` gives `2` the result type of `F64.to_bits`.
+#[test]
+fn signatures_are_optional_when_the_caller_decides() {
+    const ROWS: &str = "lengths : List(Nat) -> Nat";
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/cli/tests/refused");
+    for (name, signature) in [
+        ("a_numeral_s_default_leaves_another_type_unknown", ROWS),
+        ("a_type_nothing_infers_needs_a_signature", ROWS),
+        ("numeral_defaults_contradict_a_bound", "fits : Pair -> Bool"),
+    ] {
+        let path = root.join(format!("{name}.fn"));
+        let mut body = fs::read_to_string(&path).unwrap();
+        body.push_str("\nmain!(host) -> host.exit!(0)\n");
+        let function = signature.split_once(' ').unwrap().0;
+        let at = body.find(&format!("{function}(")).unwrap();
+        let signed = format!("{}{signature}\n{}", &body[..at], &body[at..]);
+        for program in [signed, body] {
+            faun_tiny::compile(&TARGET, path.to_str().unwrap(), &program).unwrap();
+        }
+    }
 }
 
 #[test]
