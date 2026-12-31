@@ -984,12 +984,12 @@ impl Front<'_, '_> {
     }
 
     fn loop_item(&mut self, input: Input, op: Op, i: Val) -> Option<Value> {
-        let at = if input.reversed != matches!(op, FoldRight | Reverse) {
+        let at = if input.reversed == matches!(op, FoldRight | Reverse) {
+            i
+        } else {
             let one = self.ssa.int(1);
             let end = self.ssa.binary(Bin::Sub, input.bound, one, U64);
             self.ssa.binary(Bin::Sub, end, i, U64)
-        } else {
-            i
         };
         let mut x = if input.list.1 == NAT {
             (at, NAT)
