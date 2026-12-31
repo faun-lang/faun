@@ -1,0 +1,7 @@
+Key(a) : [Key(Nat)].(
+  equals : (Key(a), Key(a)) -> Bool
+)
+
+same(a, b) -> a == b
+
+main!(host) -> host.run!(|{args}| "${same(Key(args.size()), Key(1))}")

@@ -323,7 +323,7 @@ impl<'a> Front<'a, '_> {
     /// The body of a method that the compiler writes.
     pub(super) fn derive(&mut self, id: usize, derived: Derived) -> Option<Value> {
         let args = &self.args[self.instances[id].args()];
-        let &[Arg::Data(t), Arg::Data(u)] = args else {
+        let &[Arg::Data(owner), Arg::Data(u)] = args else {
             return None;
         };
         let result = self.instances[id].result;
@@ -334,7 +334,7 @@ impl<'a> Front<'a, '_> {
         };
         self.types.unify(result, out)?;
         let (a, b) = (Val::new(0), Val::new(1));
-        let t = self.types.layout(t);
+        let t = self.types.layout(owner);
         let u = self.types.layout(u);
         if derived == Derived::Inspect {
             return Some((self.derive_inspect(a, t, b)?, TEXT));
@@ -354,7 +354,7 @@ impl<'a> Front<'a, '_> {
                 let fields: Vec<_> = fields.map(|(i, f)| (i, f.1)).collect();
                 return self.derive_fields(derived, pairs, &fields);
             }
-            return self.derive_cases(derived, pairs, t, &all);
+            return self.derive_cases(derived, pairs, owner, &all);
         }
         self.derive_list(derived, (a, t), (b, u))
     }
