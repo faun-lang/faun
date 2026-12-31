@@ -276,6 +276,7 @@ dependencies = [
  "mimalloc",
  "num-bigint",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "tar",
