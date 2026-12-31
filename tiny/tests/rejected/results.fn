@@ -51,7 +51,7 @@ main!(h) -> (
   h.exit!(0)
 )
 
-# error: the types `[Late]` and `[Malformed]` don't match at main.fn:2:45
+# error: the types `[Late]` and `[Malformed]` don't match at main.fn:2:23
 f : Nat -> Result(Nat, [Late])
 f(n) -> if n > 5 then Error(Malformed) else Ok(n)
 main!(h) -> h.exit!(if f(h.args!().size()) is Ok(_) then 1 else 0)
@@ -93,7 +93,7 @@ main!(host) -> (
   host.exit!(0)
 )
 
-# error: the types `[One]` and `[Two]` don't match at main.fn:7:3
+# error: the types `[One]` and `[Two]` don't match at main.fn:4:22
 f : Nat -> Result(Nat, [One])
 f(n) -> (
   b = (
