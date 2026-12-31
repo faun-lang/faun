@@ -261,6 +261,18 @@ impl Homes {
         }
     }
 
+    /// An unchanged argument of a tail call to this function can stay
+    /// in its incoming register. Reserve it before placing other arguments.
+    pub(super) fn preserve(&mut self, args: &[Val]) {
+        for (i, &v) in args.iter().take(ARGS).enumerate() {
+            let Home { hint, loc, .. } = self.values[i];
+            if v.index() == i && loc == Loc::None && self.free & (1 << hint) != 0 {
+                self.set(v, Loc::from_register(hint));
+                self.free &= !(1 << hint);
+            }
+        }
+    }
+
     fn spill(&mut self, v: Val) -> Loc {
         self.frame += 8;
         let loc = Loc::Slot(-self.frame);

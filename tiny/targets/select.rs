@@ -345,6 +345,7 @@ impl Code {
         if target.0 == self.caller {
             let back = self.back(None);
             self.labels.push(back);
+            self.homes.preserve(args);
         } else {
             self.go(target, false);
             self.drop_frame();
