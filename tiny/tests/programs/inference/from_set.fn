@@ -1,0 +1,9 @@
+Fault = [Gone, Code(Nat)]
+fault : Nat -> Fault
+fault(n) -> if n == 1 then Gone else Code(n)
+fail(n) -> (
+  if n == 0 return Error(Empty)
+  if n < 3 return Error(fault(n))
+  Ok(n)
+)
+main!(host) -> host.run!(|_| "${List.range(4).map(fail)}")

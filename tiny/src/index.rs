@@ -722,10 +722,16 @@ enum Place {
 impl<'a> Prelude<'a> {
     /// `Result(Str, Problem)` makes `Problem` an error set. A constructor that
     /// only makes errors has one mention outside those calls, its declaration, and
-    /// needs no fields unless they are `whole`.
+    /// needs no fields until a retry keeps them all.
     #[cold]
-    pub(crate) fn note_sets(&mut self, source: &'a str, tokens: &[Token], whole: bool) {
+    pub(crate) fn note_sets(
+        &mut self,
+        source: &'a str,
+        tokens: &[Token],
+        inferred: Option<&FxHashSet<String>>,
+    ) {
         let uses = Rc::make_mut(self.sets.get_or_insert_default());
+        let whole = inferred.is_some();
         let mut depths = Vec::new();
         for (i, t) in tokens.iter().enumerate() {
             match t.kind {
@@ -750,7 +756,11 @@ impl<'a> Prelude<'a> {
                     }
                     let made = makes_error(&tokens[..i], source);
                     let listed = place == Place::Set;
-                    usage.error |= place == Place::Errors || made || listed && usage.listed;
+                    usage.error |= place == Place::Errors
+                        || made
+                        || listed
+                            && (usage.listed
+                                || inferred.is_some_and(|tags| tags.contains(t.text(source))));
                     usage.listed |= listed;
                     usage.mentions += if whole { 2 } else { usize::from(!made) };
                 }

@@ -39,8 +39,6 @@ pub(super) struct Package<'a> {
     /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
     resources: bool,
-    /// Whether errors keep their fields even if no pattern reads them.
-    whole_errors: bool,
 }
 
 struct File<'a> {
@@ -94,7 +92,6 @@ pub(super) fn load<'a>(
         library: 0,
         sets: false,
         resources: false,
-        whole_errors: false,
     };
     package.paths.push(root.into());
     package.packages.push(0);
@@ -132,15 +129,16 @@ impl<'a> Package<'a> {
 
     /// Check the program and emit its functions.
     pub(super) fn check<E: Emitter>(&mut self, begin: impl Fn() -> E) -> Result<E> {
-        let result = self.build(&begin);
+        let mut errors = None;
+        let result = self.build(&begin, &mut errors);
         if result.is_err() {
             // Few programs show the fields of an error that they never read. Look for
             // these after an error instead of in every program.
             let library = self.fields();
             if self.sets || self.library != library {
-                self.whole_errors = true;
+                errors.get_or_insert_default();
                 self.library = library;
-                return self.build(&begin);
+                return self.build(&begin, &mut errors);
             }
         }
         result
@@ -165,11 +163,15 @@ impl<'a> Package<'a> {
         library
     }
 
-    fn build<E: Emitter>(&self, begin: &impl Fn() -> E) -> Result<E> {
+    fn build<E: Emitter>(
+        &self,
+        begin: &impl Fn() -> E,
+        errors: &mut Option<FxHashSet<String>>,
+    ) -> Result<E> {
         let mut signatures = Signatures::default();
         self.supported()?;
         // As in the front end, leave the memory to the end of the process.
-        let mut files = std::mem::ManuallyDrop::new(self.index()?);
+        let mut files = std::mem::ManuallyDrop::new(self.index(errors.as_ref())?);
         let first = files.len() - self.files.len();
         let own = &mut files[first..];
         if self.resources || own.iter().any(|f| f.lacks_signature() || f.needs_caller()) {
@@ -187,6 +189,19 @@ impl<'a> Package<'a> {
         }
         let mut emitter = begin();
         let (result, retry) = check(&files, &mut emitter);
+        if result.is_err() && self.sets && errors.is_none() {
+            // An inferred Result can include the tags of a set that no written
+            // Result names. Give the two the same layout when indexing again.
+            let errors = errors.get_or_insert_default();
+            for file in &files[first..] {
+                errors.extend(
+                    file.error_sets
+                        .iter()
+                        .flatten()
+                        .map(|t| crate::index::written_name(t.0).to_owned()),
+                );
+            }
+        }
         let missing = result.is_err() && self.fields() != self.library;
         if missing || !self.mixed(&files[first..], &retry)? && !retry.errors {
             self.check_unused(&files[first..], &result?, &signatures)?;
@@ -720,13 +735,13 @@ impl<'a> Package<'a> {
     }
 
     /// Index the library and the files.
-    pub(super) fn index(&self) -> Result<Vec<Index<'_>>> {
+    pub(super) fn index(&self, inferred: Option<&FxHashSet<String>>) -> Result<Vec<Index<'_>>> {
         let shares = self.files.len() > 1;
         let (mut scopes, mut prelude, mut next) = self.library()?;
         let first = scopes.len();
         if self.sets {
             for file in &self.files {
-                prelude.note_sets(&file.source, &file.tokens, self.whole_errors);
+                prelude.note_sets(&file.source, &file.tokens, inferred);
             }
         }
         for (id, (file, path)) in self.files.iter().zip(&self.paths).enumerate() {
@@ -946,7 +961,7 @@ fn add_record_shapes_and_library_types_in_one_run() {
     let trig = include_str!("../tests/programs/numbers/trigonometry.fn");
     for text in [source, trig] {
         let package = load("x86_64-linux", "test.fn", text).unwrap();
-        let files = package.index().unwrap();
+        let files = package.index(None).unwrap();
         check(&files, &mut crate::verify::Program::default())
             .0
             .unwrap();
@@ -965,7 +980,7 @@ fn keep_error_fields_when_a_pattern_reads_them() {
     );
     for (text, fields) in [(source, false), (reading.as_str(), true)] {
         let package = load("x86_64-linux", "test.fn", text).unwrap();
-        let files = package.index().unwrap();
+        let files = package.index(None).unwrap();
         assert_eq!(entry(&files).union, fields);
         check(&files, &mut crate::verify::Program::default())
             .0
@@ -987,7 +1002,7 @@ fn list_pattern_fallback_keeps_the_lexers_tokens() {
     let package = load("x86_64-linux", "test.fn", source).unwrap();
     assert!(package.files[0].parsed.is_none());
     let original = package.files[0].tokens.as_ptr();
-    let files = package.index().unwrap();
+    let files = package.index(None).unwrap();
     assert_eq!(entry(&files).tokens.as_ptr(), original);
     assert_eq!(entry(&files).defs.len(), 2);
 }
@@ -1044,7 +1059,7 @@ fn mixed_files_defer_bodies_independently_of_their_signatures() {
                   unused(x) -> 7 - x
                   main!(h) -> h.exit!(U8.wrap(c(b(1), 2)))";
     let package = load("x86_64-linux", "test.fn", source).unwrap();
-    let files = package.index().unwrap();
+    let files = package.index(None).unwrap();
     let file = &entry(&files);
     let deferred = file.unchecked;
     assert_eq!(deferred, 7);
@@ -1102,7 +1117,7 @@ fn defer_lambda_arguments_and_check_ignored_bodies() {
                   run(n) -> apply(|x| List.range(x).fold(0, |a, y| a + y), n)
                   main!(h) -> h.exit!(U8.wrap(ignore(|z| run(z), run(3))))";
     let package = load("x86_64-linux", "test.fn", source).unwrap();
-    let files = package.index().unwrap();
+    let files = package.index(None).unwrap();
     assert_eq!(entry(&files).unchecked, 4);
     assert_eq!(entry(&files).defs.len(), 7);
     build(source).unwrap();
@@ -1136,7 +1151,7 @@ fn a_generic_receiver_has_one_result_slot_per_method() {
     let source = include_str!("../tests/programs/inference/method_receivers.fn");
     let package = load("x86_64-linux", "test.fn", source).unwrap();
 
-    let mut files = package.index().unwrap();
+    let mut files = package.index(None).unwrap();
     let first = files.len() - 1;
     let schemes = package
         .infer(&files[first..], |files| {
