@@ -354,6 +354,13 @@ The [matcher](src/front/cases.rs) tests a list's length before reading its
 items. For example, [first_literal.fn](tests/programs/patterns/first_literal.fn)
 matches `[0, *]` even when no earlier clause rules out the empty list.
 
+To check patterns at [both ends](tests/programs/lists/both_ends.fn),
+the matcher lines up item tests that can refer to the same position.
+In `[True, *]` and `[*, False]`, the two tests refer to the same item on
+a list of length one. They refer to different items on every longer list.
+In general, once the longest prefix and longest suffix fit side by side,
+the items between them have no effect on which clause matches.
+
 The matcher records a row for each clause as it builds SSA. Suppose a tree
 has two constructors, `Empty` and `Node`. The patterns `Empty` and
 `Node(x, left, right)` each cover a whole constructor. When every clause
@@ -1631,6 +1638,21 @@ and the other a list of booleans. The receiver can become known even
 after the first call. Writing [`Source.empty(x)`](tests/programs/inference/qualified_calls.fn)
 anywhere in the body tells the checker that `x` is a `Source`.
 Likewise, `List.map(xs, f)` says that `xs` is a list.
+
+A method requirement can outlive the definition only if a caller can
+decide the receiver. For example, `ready(_) -> [].sort()` lets callers
+decide which elements to compare through the type of its result.
+In `size(_) -> [].sort().size()` the item type appears nowhere in the
+arguments or result. Nothing can supply `compare`, so even an unused
+definition is an error. A variable can also reach the caller through
+the arguments or result of another required method.
+
+In [a chain of powers](tests/programs/inference/signed_powers.fn), each
+exponent is a `Nat` and each result has the type of the base. A final
+`.neg()` can make the first numeral an `Int`. All the bases and results
+share one type variable. The stock checker stops looking back after eight
+calls. [The refusal tests](cli/tests/refused.rs) check longer chains in
+tiny and verify that a base fixed at `Nat` still rules out `.neg()`.
 
 Each `*` in a signature stands for a separate set of fields or tags chosen by
 the caller. Inside the body, the sets are distinct and cannot acquire fields
