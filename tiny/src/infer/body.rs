@@ -819,7 +819,7 @@ impl<'a> Infer<'a> {
         let name = match op {
             Equal | NotEqual | Less | LessEqual | Greater | GreaterEqual => {
                 self.equate(a, b);
-                if let Term::Apply(Head::Rigid(_), _) = self.terms.get(a) {
+                if self.terms.variable(a).is_none_or(|(_, k)| k == Kind::Any) {
                     let equal = matches!(op, Equal | NotEqual);
                     self.method_of(a, if equal { "equals" } else { "compare" }, &[a, b]);
                 }

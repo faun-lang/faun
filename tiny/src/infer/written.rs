@@ -24,6 +24,7 @@ pub(super) struct Declared<'a> {
     pub(super) constructors: Vec<(&'a str, Vec<T>)>,
     /// The fields that `value.name` can read.
     pub(super) record: Option<T>,
+    pub(super) signatures: Vec<SignatureDecl>,
     pub(super) methods: FxHashMap<&'a str, usize>,
 }
 
@@ -239,6 +240,7 @@ impl<'a> Infer<'a> {
             parameters: Vec::new(),
             constructors: Vec::new(),
             record: None,
+            signatures: Vec::new(),
             methods: FxHashMap::default(),
         });
         narrow(self.types.len() - 1)
@@ -290,7 +292,12 @@ impl<'a> Infer<'a> {
         let tree = scope.tree;
         let ty = self.signature_type(scope, sig.ty)?;
         let mut constraints = Vec::new();
+        let parameters = scope.names.len();
         self.constraints(scope, &tree[sig.constraints], &mut constraints)?;
+        if scope.rigid && !constraints.is_empty() {
+            self.body.at = sig.span;
+            self.assumptions(&constraints, &scope.names[..parameters]);
+        }
         Some(Scheme {
             ty,
             constraints: constraints.into(),

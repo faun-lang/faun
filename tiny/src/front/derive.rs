@@ -269,7 +269,7 @@ impl<'a> Front<'a, '_> {
             return Some((self.ssa.binary(Bin::Eq, code, equal, BOOL), BOOL));
         }
         // Packed library modules can omit the methods of a type.
-        if derived == Derived::Equals && !self.frame.file.in_library() {
+        if derived == Derived::Equals {
             let template = self.types.template(a.1);
             if self.declared_type(template).is_some_and(|m| !m.equality)
                 && !self.home(template)?.in_library()

@@ -242,8 +242,17 @@ impl<'a> Infer<'a> {
         if ty.file.is_none() {
             return self.library_function(ty.name, name);
         }
-        let def = *ty.methods.get(name)?;
-        Some(self.definition(def))
+        if let Some(&def) = ty.methods.get(name) {
+            return Some(self.definition(def));
+        }
+        let file = ty.file?;
+        let mut scope = self.scope_of(file, GENERIC);
+        let sig = *ty
+            .signatures
+            .iter()
+            .find(|sig| sig.name.text(scope.source) == name)?;
+        let scheme = self.signature(&mut scope, &sig)?;
+        Some(self.instantiate(&scheme, None))
     }
 
     fn library_function(&mut self, owner: &'a str, name: &'a str) -> Option<T> {
@@ -328,6 +337,10 @@ impl<'a> Infer<'a> {
             Constraint::Member { owner, name, ty } => self.settle_member(owner, name, ty),
             Constraint::Field { of, name, ty } => {
                 let Some(record) = self.record_of(of) else {
+                    if matches!(self.terms.get(of), Term::Apply(Head::Rigid(_), _)) {
+                        self.fail("a type variable has no fields");
+                        return true;
+                    }
                     return false;
                 };
                 let (fields, rest) = self.terms.row(record);
@@ -456,11 +469,84 @@ impl<'a> Infer<'a> {
             self.fail("the operation needs a constraint on the type variable");
             return true;
         }
-        let found = found.or_else(|| self.derived(owner, name));
+        let found = found.or_else(|| self.implicit(owner, name));
         if let Some(found) = found {
             self.equate(of, found);
+        } else {
+            self.fail(format!("the type has no member {name}"));
         }
         true
+    }
+
+    /// Derived operations exist structurally for tuples and rows. A named
+    /// type must supply them, with compare also supplying equals.
+    fn implicit(&mut self, owner: T, name: &'a str) -> Option<T> {
+        match self.terms.get(owner) {
+            Term::Apply(Head::Named(id), _) => {
+                if name == "equals" && self.type_member(id, "compare").is_some() {
+                    return self.derived(owner, name);
+                }
+                let t = &self.types[wide(id)];
+                if t.file.is_none() {
+                    if let Some(t) = self.derived(owner, name) {
+                        return Some(t);
+                    }
+                    let ty = self.types[wide(id)].name;
+                    if standard::lookup(ty, name).is_some() {
+                        return Some(self.fresh());
+                    }
+                }
+                None
+            }
+            Term::Record(..) | Term::Tags(..) | Term::Apply(Head::Tuple, _) => {
+                let method = self.derived(owner, name)?;
+                let parts = match self.terms.get(owner) {
+                    Term::Apply(_, items) => self.terms[items].to_vec(),
+                    _ => self
+                        .terms
+                        .row(owner)
+                        .0
+                        .iter()
+                        .flat_map(|&(_, items)| self.terms[items].iter().copied())
+                        .collect(),
+                };
+                for field in parts {
+                    let ty = self.derived(field, name)?;
+                    self.require(Constraint::Member {
+                        owner: field,
+                        name,
+                        ty,
+                    });
+                }
+                Some(method)
+            }
+            _ => None,
+        }
+    }
+
+    /// A signature supplies its own assumptions. Two declarations of a
+    /// member, including ones from aliases, must agree.
+    pub(super) fn assumptions(&mut self, bounds: &[Constraint<'a>], parameters: &[(&str, T)]) {
+        for (i, b) in bounds.iter().enumerate() {
+            let Constraint::Member { owner, name, ty } = *b else {
+                continue;
+            };
+            if !parameters.iter().any(|&(_, t)| self.terms.same(t, owner)) {
+                self.fail("a bound needs a variable from the signature");
+            }
+            for &other in &bounds[..i] {
+                if let Constraint::Member {
+                    owner: t,
+                    name: n,
+                    ty: u,
+                } = other
+                    && name == n
+                    && self.terms.same(owner, t)
+                {
+                    self.equate(ty, u);
+                }
+            }
+        }
     }
 
     /// A method of a numeral, if only one integer type has a method that fits.

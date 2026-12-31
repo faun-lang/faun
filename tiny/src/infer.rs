@@ -525,6 +525,9 @@ impl<'a> Infer<'a> {
         let mut signed = None;
         for item in items {
             if let MethodItem::Signature(s) = item {
+                if let Some(ty) = owner {
+                    self.types[wide(ty)].signatures.push(s);
+                }
                 signed = Some(s);
             }
             let MethodItem::Clause(clause) = item else {
