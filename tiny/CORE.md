@@ -803,12 +803,18 @@ When each block jumps to the next, the copy can use the arguments of a
 jump directly in the next block. A parameter remains only when its type
 requires it. A later read can then see the record that supplied a field.
 
-When copying calls in a traversal over a short constant list, the
-[inliner](src/inline/unroll.rs) can substitute each item into a copy of
-the step. For example, in `offsets.count(|(x, y)| test(x, y))`, both
-arguments of each call become constants. The step must be a single
-block before copying its calls, and all the copies together must fit
-the same limit of 200 instructions.
+The [inliner](src/inline/unroll.rs) writes out every step of a short loop
+that counts from zero to a constant, as in `List.range(7).fold(...)` or
+`8.times(...)`. The index is then a constant in each copy, so a test like
+`k < 3` has only one arm left. The steps can branch, but can't hold
+another loop. All the copies together must fit in 100 instructions. The
+loop must also be inside another loop or in a function whose calls repeat,
+because one that runs once saves too little to pay for the copies.
+
+If the loop reads a short constant list, each copy also has its item as a
+constant. For example, in `offsets.count(|(x, y)| test(x, y))`, both
+arguments of each call become constants. These copies can take up to 200
+instructions and the loop can run just once.
 
 With one call from outside and at most 14 instructions, a recursive
 function also qualifies. Copying the first step of a search lets it find

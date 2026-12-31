@@ -1,0 +1,57 @@
+# Loops of a known short length inside loops that repeat, with branches,
+# nesting, early exits and lists that change on each step.
+
+# A branch in the step, which the index decides.
+tent : (List(Int), Nat) -> Int
+tent(xs, at) -> List.range(5).fold(0, |sum, k|
+  if k < 3 then sum + Int.of_nat(k + 1) * xs.get(at + k).ok_or(0)
+  else sum - xs.get(at + k).ok_or(100)
+)
+
+# A short loop inside another.
+square : (List(Int), Nat) -> Int
+square(xs, at) -> List.range(3).fold(0, |sum, row|
+  List.range(3).fold(sum, |inner, column|
+    inner * 2 + xs.get(at + row * 3 + column).ok_or(Int.of_nat(row))
+  )
+)
+
+# The step replaces a list, which another name still holds.
+marked : (List(Int), Nat) -> (List(Int), List(Int))
+marked(xs, at) -> (
+  ys = List.range(4).fold(xs, |list, k| list.set(at + k, Int.of_nat(k)))
+  (xs, ys)
+)
+
+# The number of steps is known but the start is not.
+power : (Nat, Nat) -> Nat
+power(base, extra) -> 6.times(extra, |n| if n > 1000 then n / 3 else n * base + 1)
+
+grouped : List(Int) -> List(List(Int))
+grouped(xs) -> List.range(4).map(|k|
+  List.range(3).map(|j| xs.get(k * 3 + j).ok_or(-1))
+)
+
+found : (List(Int), Nat) -> Bool
+found(xs, at) -> List.range(4).any(|k| xs.get(at + k) == Ok(9))
+
+expect tent([1, 2, 3, 4, 5], 0) == 5
+expect tent([1, 2, 3, 4, 5], 3) == -186
+
+main!(host) -> host.run!(|_| (
+  xs = List.range(12).map(|i| Int.of_nat(i * i % 11))
+  tents = List.range(12).map(|at| tent(xs, at))
+  squares = List.range(12).map(|at| square(xs, at))
+  marks = List.range(10).map(|at| marked(xs, at))
+  powers = List.range(8).map(|n| power(n, n * 7))
+  hits = List.range(12).map(|at| found(xs, at))
+  lines = [
+    tents.inspect(),
+    squares.inspect(),
+    marks.map(|(old, new)| old.sum() * 100 + new.sum()).inspect(),
+    powers.inspect(),
+    grouped(xs).inspect(),
+    hits.inspect(),
+  ]
+  lines.join("\n")
+))

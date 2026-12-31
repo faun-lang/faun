@@ -294,13 +294,15 @@ impl Functions {
         let body = self.all.get(wide(f.body));
         let out = &mut self.out;
         let base = self.all.start(wide(f.body))[0];
+        let calls = Calls {
+            all: &self.all,
+            constants: &self.constants,
+            functions: &self.table,
+            shapes: &self.shapes,
+            often: f.recursive || f.sites[1] != 0,
+        };
+        let inlines = inlines || body.unrolls(&calls);
         let body = if inlines {
-            let calls = Calls {
-                all: &self.all,
-                constants: &self.constants,
-                functions: &self.table,
-                shapes: &self.shapes,
-            };
             out.function(body, &calls, base);
             Body::of(&out.ssa)
         } else {
@@ -309,12 +311,8 @@ impl Functions {
         let entry = &mut self.table[id];
         let sizes = out.bounds.get(base..).unwrap_or_default();
         let keep = entry.keep(body, id, f.state == State::Fixed, sizes);
-        let signature = if keep {
-            let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
-            self.shapes.find(body, id, unpack)
-        } else {
-            None
-        };
+        let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
+        let signature = keep.then(|| self.shapes.find(body, id, unpack)).flatten();
         if inlines && entry.state != State::Done {
             entry.body = narrow(self.all.push(&out.ssa));
         }
@@ -718,7 +716,8 @@ impl Writer {
             return self.chain(f, base, literals);
         }
         let mut results = Args::default();
-        for (i, block) in f.blocks.iter().enumerate() {
+        let mut blocks = f.blocks.iter().enumerate();
+        while let Some((i, block)) = blocks.next() {
             self.enter(f, base, i, search);
             if let Some((p, _)) = search
                 && i + 2 == f.blocks.len()
@@ -727,10 +726,11 @@ impl Writer {
                 continue;
             }
             if let Some(calls) = calls
-                && let End::Jump(to, args) = block.end
-                && to.index() + 1 == i
-                && self.unroll(f, i, calls, args).is_some()
+                && let Some(last) = self.unroll(f, i, calls)
             {
+                if last > i {
+                    blocks.nth(last - i - 1);
+                }
                 continue;
             }
             self.code(f, base, literals, &f.code[block.range()], calls);
@@ -739,18 +739,25 @@ impl Writer {
                     results = self.renamed(f, base, args);
                     continue;
                 }
-                End::Jump(to, args) => End::Jump(to, self.renamed(f, base, args)),
-                End::Branch(test, yes, no) => {
-                    let v = self.names[base + test.index()];
-                    self.number(v).map_or(End::Branch(v, yes, no), |n| {
-                        End::Jump(if n == 0 { no } else { yes }, Args::default())
-                    })
-                }
+                end => self.renamed_end(f, base, end),
             };
             self.end(end, !block.code.is_empty());
         }
         self.targets(first);
         results
+    }
+
+    fn renamed_end(&mut self, f: Body<'_>, base: usize, end: End) -> End {
+        match end {
+            End::Return(args) => End::Return(self.renamed(f, base, args)),
+            End::Jump(to, args) => End::Jump(to, self.renamed(f, base, args)),
+            End::Branch(test, yes, no) => {
+                let v = self.names[base + test.index()];
+                self.number(v).map_or(End::Branch(v, yes, no), |n| {
+                    End::Jump(if n == 0 { no } else { yes }, Args::default())
+                })
+            }
+        }
     }
 
     /// An inlined body has no back edges. Without a branch each
@@ -778,7 +785,12 @@ impl Writer {
     /// A block can have become several. The last has its end.
     fn targets(&mut self, first: usize) {
         let starts = &self.starts[first..];
-        for next in &starts[1..] {
+        for pair in starts.windows(2) {
+            let [last, next] = pair else { unreachable!() };
+            // An unrolled loop maps its own jumps.
+            if last == next {
+                continue;
+            }
             self.ssa.blocks[next.index() - 1]
                 .end
                 .each_target(|t| *t = starts[t.index()]);
@@ -1174,6 +1186,8 @@ struct Calls<'a> {
     all: &'a Bodies,
     functions: &'a [Function],
     shapes: &'a Shapes,
+    /// Whether the function being written can run many times.
+    often: bool,
 }
 
 impl Body<'_> {
