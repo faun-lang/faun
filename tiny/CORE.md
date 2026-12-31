@@ -375,6 +375,11 @@ gives the number of constructors. A pattern for a whole constructor
 stores no fields, even when it binds names. A guard without an `else`
 can fail, so that row doesn't count towards coverage.
 
+A pattern can bind a field that only the body reads. For example, in
+`find(Node(a, m), n) if n < m then find(a, n)`, only `m` is needed to
+decide the guard. The builder reads `a` on the successful branch, so
+the failed branch can keep the original node intact.
+
 For nested patterns like `Node(0, left, right)`, the matcher replaces a
 column with its fields through the last one that any row tests. In this
 example the matcher only needs the first field. A row of wildcards covers
@@ -815,6 +820,8 @@ When a search calls itself with only the index changed, the caller can
 The other arguments stay live, so a branch in the loop must keep any
 field it captures across retries. The successful arms pass their results
 through the original join, where the caller can take them apart.
+When the initial index and every retry fit in 61 bits, the loop carries a
+small natural. A conversion of that position to `Nat` can use it directly.
 
 A search needs one outside call and a test that still has both arms after
 substitution. For example, the item or fallback in `xs.get(i).ok_or(0)`
@@ -971,6 +978,12 @@ both `xs[i]` and `xs[i + gap]`. When `i < end` and `end + gap <= xs.size()`,
 [one loop](src/inline/windows.rs) can take the successful arm of every
 lookup. The end, the gap and the bound must stay fixed. Calls that fail
 the test run the original function, including its out-of-bounds cases.
+
+With one outside call in a loop and a result that travels in one piece,
+the caller can [run the counted loop itself](tests/programs/records/fold_windows.fn).
+It checks the order of the indices first, then the upper bound. Either
+test can send it to the original function. Both paths take the same
+arguments, including the fields of any record already split for the call.
 
 The first update can take a private copy before entering the loop.
 The reference counter still checks whether the next iteration needs
