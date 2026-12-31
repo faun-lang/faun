@@ -1,0 +1,15 @@
+Source : [Source(Nat)].(
+  fetch : Source -> Result(Nat, [Bad(Nat)])
+  fetch(Source(0)) -> Error(Bad(0))
+  fetch(Source(n)) -> Ok(n)
+)
+
+both(0) -> (1, Ok(2))
+both(n) -> (n, Ok(n + 2))
+
+read : (r, Nat) -> (Nat, Result(Nat, e))
+  where r.fetch : r -> Result(Nat, e)
+read(source, 2) -> (0, source.fetch())
+read(_, n) -> both(n)
+
+main!(host) -> host.run!(|_| "${read(Source(1), 0)} ${read(Source(0), 2)}")

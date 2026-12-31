@@ -524,7 +524,11 @@ impl<'a> Front<'a, '_> {
         exits.blocks.push(self.ssa.exit(leaves.iter().map(|l| l.0)));
         let start = exits.words.is_empty();
         for (i, &(v, ty)) in leaves.iter().enumerate() {
-            let errors = self.own_errors((v, ty));
+            let errors = if self.valued && self.width(ty).is_some() {
+                self.result_errors((v, ty))
+            } else {
+                self.own_errors((v, ty))
+            };
             if start {
                 exits.words.push((self.types.root(ty), errors));
                 continue;
@@ -589,7 +593,11 @@ impl<'a> Front<'a, '_> {
         let mut words = Vec::new();
         for (i, &(t, errors)) in exits.words.iter().enumerate() {
             let word = (first + i, t);
-            self.set_own_errors(word, errors);
+            if self.valued && self.width(t).is_some() && !self.carries(word) {
+                self.set_inner(word.0, errors);
+            } else {
+                self.set_own_errors(word, errors);
+            }
             if !untyped(shape.1) {
                 return Some(word);
             }

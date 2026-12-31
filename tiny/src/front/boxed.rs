@@ -1269,7 +1269,10 @@ impl<'a> Front<'a, '_> {
         if self.is_result(value.1) || self.carries(value) {
             return self.own_errors(value);
         }
-        let members = self.made_from(value)?;
+        let Some(members) = self.made_from(value) else {
+            self.width(value.1)?;
+            return self.lists.get(&value.0)?.inner.get();
+        };
         let mut all = None;
         for &member in &*members {
             if self.is_result(member.1) || self.carries(member) {
