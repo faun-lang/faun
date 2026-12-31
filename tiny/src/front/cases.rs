@@ -1867,7 +1867,11 @@ impl<'a> Front<'a, '_> {
             {
                 self.types.unify(value.1, crate::check::TUPLES)?;
             } else if !self.effects() {
-                return Some(value);
+                let line = &self.frame.tokens[start..self.frame.at];
+                let branch = line[0].kind == KwIf || line.iter().any(|t| t.kind == Kind::KwIs);
+                if !branch || self.types.root(value.1) != crate::check::TUPLES {
+                    return Some(value);
+                }
             }
         }
     }

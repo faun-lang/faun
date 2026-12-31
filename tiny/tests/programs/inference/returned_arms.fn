@@ -1,0 +1,14 @@
+Outcome = [Done, Skipped, Failed]
+
+completed : List(Outcome) -> Result(Nat, [Failed])
+completed([]) -> Ok(0)
+completed([outcome, *outcomes]) -> (
+  outcome is (
+    Skipped return completed(outcomes)
+    Failed return Error(Failed)
+    Done then {}
+  )
+  count = completed(outcomes)?
+  Ok(count + 1)
+)
+main!(h) -> h.run!(|_| "${completed([Done, Skipped, Done])}")
