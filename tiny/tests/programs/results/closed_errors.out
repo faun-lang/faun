@@ -1,0 +1,8 @@
+> 0 arguments
+Ok(1) Error(Late) True Ok(2) True False
+> 2 arguments
+Error(Late) Error(Late) False Ok(2) True False
+> 3 arguments
+Ok(4) Error(Late) False Ok(2) True False
+> 4 arguments
+Error(Other(5)) Error(Late) True Ok(2) True False

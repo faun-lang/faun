@@ -1,10 +1,10 @@
 //! The methods that the compiler writes for a type: `equals`, `compare`,
 //! `hash_into` and `inspect`. Numbers need no call. Each other type has its own instance.
-use super::{Arg, DefId, Front, Value};
+use super::{Arg, DefId, Errors, Front, Value};
 use crate::{
     check::{
-        BOOL, BYTES, EMPTY, END_RECORD, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT, TRY, Ty,
-        U64, integer, payload, scalar, word_equality,
+        BOOL, BYTES, EMPTY, END_RECORD, ERRORS, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT,
+        TRY, Ty, U64, integer, payload, scalar, word_equality,
     },
     index::Constructor,
     ssa::{Bin, Host, Inst, Val},
@@ -195,6 +195,19 @@ impl<'a> Front<'a, '_> {
             self.unnamed((a.1 == b.1, false))?;
             return Some(self.same_error(a.0, b.0));
         }
+        if self.carries(a)
+            && self.carries(b)
+            && let Some(errors) = self.either_errors(a, b)
+            && errors != 0
+        {
+            let (a, b) = (self.boxed(a)?, self.boxed(b)?);
+            self.types.unify(a.1, b.1)?;
+            if let Some((_, t)) = self.carried(a.1)
+                && self.payload(t) == Some(ERRORS)
+            {
+                return self.equal_pair(a, b, errors);
+            }
+        }
         self.equal_data(a, b)
     }
 
@@ -230,6 +243,35 @@ impl<'a> Front<'a, '_> {
         let (v, t) = self.call_derived(Derived::Equals, a, b)?;
         self.types.unify(t, BOOL)?;
         Some(v)
+    }
+
+    /// All error sets share a layout. Only the tags of the two operands
+    /// need equality on their fields.
+    fn equal_pair(&mut self, a: Value, b: Value, errors: Errors) -> Option<Val> {
+        let (x, e) = self.halves(a)?;
+        let (y, f) = self.halves(b)?;
+        let same = self.equal(x, y)?;
+        let (e, f) = (e?.0, f?.0);
+        let left = self.succeeds(e, true);
+        let right = self.succeeds(f, true);
+        let both = self.ssa.binary(Bin::And, left, right, BOOL);
+        let yes = self.ssa.start();
+        let known = self.known.len();
+        let pairs = Pairs {
+            a: e,
+            b: f,
+            u: ERRORS,
+        };
+        let all = self
+            .constructors(ERRORS)
+            .filter(|c| self.one_of(c.name).is_none_or(|bit| errors & bit != 0))
+            .collect::<Vec<_>>();
+        let test = self.derive_cases(Derived::Equals, pairs, ERRORS, &all)?;
+        self.known.truncate(known);
+        let no = self.ssa.start();
+        let other = self.ssa.binary(Bin::Eq, left, right, BOOL);
+        let same_error = self.ssa.join(both, (yes, [test.0]), (no, [other]), [BOOL]);
+        Some(self.ssa.binary(Bin::And, same, same_error, BOOL))
     }
 
     /// 0, 1 or 2 if the first value is less, equal or greater.

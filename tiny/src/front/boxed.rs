@@ -112,7 +112,7 @@ impl<'a> Front<'a, '_> {
 
     /// The value of an item that `stored` made.
     pub(super) fn loaded(&mut self, value: Value) -> Option<Value> {
-        if self.is_union(value.1) {
+        if self.is_union(value.1) || self.carries(value) {
             self.set_errors(
                 value.0,
                 self.lists.get(&value.0).and_then(|f| f.inner.get()),
@@ -1717,6 +1717,16 @@ impl Front<'_, '_> {
                 let none = self.failure(v);
                 let none = self.boxed(none)?;
                 self.pair(none, error)?
+            }
+            None if !map && self.carries(mapped) => {
+                let failed = self.failure(v);
+                if self.outcomes_of(v) == Some(0) {
+                    let none = self.boxed(failed)?;
+                    self.half(none, true)?
+                } else {
+                    let union = self.wanted_union(mapped.1)?;
+                    self.beside(failed, union)?
+                }
             }
             _ => self.failure(v),
         };

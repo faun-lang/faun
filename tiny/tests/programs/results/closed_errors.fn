@@ -1,0 +1,25 @@
+# count: 0, 2, 3, 4
+Payload : [Reason([Bad, Late])]
+reason : Nat -> Result(Nat, [Bad, Late])
+reason(n) -> Ok(n).try_map(|k| Reason(Late) is (
+  Reason(problem) then (if k == 3 then Error(problem) else Ok(k))
+))
+
+Fault = [Missing, Worse(Nat)]
+Level : Nat
+pick : Nat -> Result(Nat, Fault)
+pick(n) -> (
+  b = if n == 3 then Error(Worse(n)) else Ok(n)
+  if b == Ok(1) then Ok(2) else b
+)
+
+has : Nat -> Bool
+has(n) -> [Ok(n), Error(Worse(n))].contains(Error(Worse(3)))
+
+main!(host) -> (
+  n = host.args!().size()
+  r = if n == 5 then Error(Other(n)) else reason(n)
+  s = if n == 4 then Error(Low(Level(n))) else pick(n)
+  host.println!("${r} ${reason(3)} ${s.is_ok()} ${pick(1)} ${has(3)} ${has(4)}")
+  host.exit!(0)
+)

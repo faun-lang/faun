@@ -879,9 +879,21 @@ impl<'a> Index<'a> {
             return None;
         };
         let set = self.error_set(tree, errors);
-        let names = set.is_some() && self.set_type(tree, errors).is_none();
+        let names =
+            set.is_some_and(|set| self.set_type(tree, errors).is_none() && !self.stored_set(set));
         self.error_values |= !names;
         Some((value, (!names).then_some(errors)))
+    }
+
+    /// A field like `C([Early, Late])` holds a tag as a value. A result
+    /// can carry that field directly, even when neither tag takes arguments.
+    fn stored_set(&self, set: u32) -> bool {
+        self.union
+            && self.fields.iter().any(|f| {
+                let tags = &self.error_sets[wide(f.set)];
+                let errors = &self.error_sets[wide(set)];
+                f.value && !tags.is_empty() && tags.iter().all(|tag| errors.contains(tag))
+            })
     }
 
     /// The type of a set of errors, or of an alias of one, if some have fields.
@@ -998,15 +1010,17 @@ impl<'a> Index<'a> {
 
     /// Note the errors of a field that is a `Result` or a set of them.
     pub(super) fn field_errors(&mut self, tree: &Tree, id: TypeId, (name, i): (&'a str, u32)) {
-        let set = match named(self.source, tree[id]).map(|(n, a)| (n, &tree[a])) {
-            Some((ty::RESULT, &[_, errors])) => self.error_set(tree, errors),
-            Some((name, [])) if self.errors.iter().any(|e| e.0 == name) => self.error_set(tree, id),
-            None => self.error_set(tree, id),
-            _ => None,
+        let (tags, value) = match named(self.source, tree[id]).map(|(n, a)| (n, &tree[a])) {
+            Some((ty::RESULT, &[_, errors])) => (errors, false),
+            Some((name, [])) if self.errors.iter().any(|e| e.0 == name) => (id, true),
+            None => (id, true),
+            _ => return,
         };
+        let set = self.error_set(tree, tags);
         self.fields.extend(set.map(|set| FieldErrors {
             owner: 0,
             place: (name, i),
+            value,
             set,
         }));
     }

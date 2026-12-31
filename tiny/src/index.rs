@@ -294,6 +294,8 @@ pub(crate) struct FieldErrors<'a> {
     /// The name of the field and `NAMED_FIELD`, or that of its constructor and a position.
     pub(crate) place: (&'a str, u32),
     pub(crate) set: u32,
+    /// Whether this field holds the tag itself, as in `C([Early, Late])`.
+    value: bool,
 }
 
 const fn is_function(ty: &ast::Type) -> bool {

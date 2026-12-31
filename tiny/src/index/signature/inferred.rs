@@ -174,7 +174,10 @@ impl<'a> Index<'a> {
             }
             (ty::RESULT, [value, error]) => {
                 let value = self.shape(value)?;
-                if self.shape_set(error).is_some() && self.shape_union(error).is_none() {
+                if let Some(set) = self.shape_set(error)
+                    && self.shape_union(error).is_none()
+                    && !self.stored_set(set)
+                {
                     return self.result_type(value);
                 }
                 self.error_values = true;
@@ -196,6 +199,7 @@ impl<'a> Index<'a> {
             self.fields.push(FieldErrors {
                 owner: 0,
                 place,
+                value: matches!(t, Type::Data(n) if Ty::from(n) == ERRORS),
                 set,
             });
         }
