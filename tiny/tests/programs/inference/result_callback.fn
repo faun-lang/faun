@@ -1,0 +1,12 @@
+run(f) -> f({})
+
+read : Nat -> Result(Nat, [Empty])
+read(n) -> if n == 0 then Error(Empty) else Ok(n)
+
+check : Nat -> Result(Nat, [Empty, Large(Nat)])
+check(n) -> (
+  m = run(|_| Ok(read(n)? + 1))?
+  if m > 3 then Error(Large(m)) else Ok(m)
+)
+
+main!(host) -> host.run!(|_| "${check(0)} ${check(1)} ${check(4)}")

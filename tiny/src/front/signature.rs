@@ -609,6 +609,7 @@ impl<'a> Front<'a, '_> {
             return false;
         };
         match sig.applied(at, 2) {
+            (crate::check::PAIR, _) => true,
             (RESULT, &[_, Type::Variable(name, _)]) => bindings
                 .get(usize::from(name))
                 .copied()
