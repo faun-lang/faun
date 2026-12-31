@@ -168,7 +168,13 @@ def check_outputs(args, bench, compilers, source, settings):
     steep = folder.name in ("deriv", "fannkuch-redux", "nqueens")
     sizes = [*range(9 if steep else 16)] if len(images) > 1 else []
     for size in [*sizes, settings["check"]]:
-        command, data = invocation(source.parent, settings, size, bench.work)
+        try:
+            command, data = invocation(folder, settings, size, bench.work)
+        except ValueError as error:
+            if size == settings["check"]:
+                raise
+            print(f"{folder.name} {size}: input generator refused this size ({error})", flush=True)
+            continue
         # A small input can be outside the program's domain. Compare its
         # exit status too. The published check size must always succeed.
         outputs = set()
