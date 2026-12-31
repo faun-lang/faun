@@ -721,9 +721,11 @@ item costs one and writing it costs four, however many words it takes.
 A call to the function itself can become a jump and costs one.
 
 A function costing up to 14 is small. One costing up to 100 also gets copied
-if its body can go away and it has only one call, all its calls can
-repeat, or it updates a list without branching. Copying consecutive
-updates together lets them share the first check for a private list. In `walk(n - 1, mix(x, n))`, `mix` can repeat each time `walk` calls
+if its body can go away and it has only one call or all its calls can
+repeat. A function without branches also qualifies if any call can repeat
+or it updates a list. Copying consecutive updates together lets them share
+the first check for a private list. In `walk(n - 1, mix(x, n))`, `mix` can
+repeat each time `walk` calls
 itself. The compiler finds these calls as it walks the blocks backwards
 to find calls inside loops.
 

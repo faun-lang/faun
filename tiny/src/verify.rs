@@ -1216,7 +1216,7 @@ main!(h) -> (
 }
 
 #[test]
-fn copy_a_large_function_to_its_only_call_or_when_all_calls_repeat() {
+fn copy_straight_line_arithmetic_when_a_call_can_repeat() {
     let mix = "mix : (Nat, Nat) -> Nat
 mix(a, b) -> (a * 3 + b * 5) % 7 + (a * 11 + b * 13) % 17 + (a * 19 + b * 23) % 29";
     let one = "mix(n, 1)";
@@ -1225,7 +1225,7 @@ mix(a, b) -> (a * 3 + b * 5) % 7 + (a * 11 + b * 13) % 17 + (a * 19 + b * 23) % 
         (one.into(), 1),
         (sum.into(), 1),
         (format!("{sum} + {sum}"), 1),
-        (format!("{sum} + {one}"), 2),
+        (format!("{sum} + {one}"), 1),
         (format!("{one} + mix(n, 2)"), 2),
     ] {
         let text = format!(
