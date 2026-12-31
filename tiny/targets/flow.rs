@@ -79,7 +79,11 @@ impl Code {
         self.labels.resize(f.blocks.len(), 0);
         self.needs.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
-            if index > 0 && (self.passes(f, index) || self.misses(f, index)) {
+            // Even an empty loop entrance needs the jump back to it patched.
+            if index > 0
+                && self.loops.last().is_none_or(|l| l.body != index)
+                && (self.passes(f, index) || self.misses(f, index))
+            {
                 continue;
             }
             self.block(f, index);
