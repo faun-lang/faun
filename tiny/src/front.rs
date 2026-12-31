@@ -491,7 +491,16 @@ impl<'a, 's> Front<'a, 's> {
             }
             next += 1;
         }
-        self.types.finish()
+        self.finish_types()
+    }
+
+    fn finish_types(&mut self) -> Option<()> {
+        self.types.finish()?;
+        if self.ending.drain(..).all(|t| self.types.is_never(t)) {
+            Some(())
+        } else {
+            self.types.fail(ENDS)
+        }
     }
 
     fn run(&mut self, entry: DefId) -> Option<()> {
@@ -520,13 +529,7 @@ impl<'a, 's> Front<'a, 's> {
             }
             id = next;
         }
-        self.types.finish()?;
-        if !std::mem::take(&mut self.ending)
-            .into_iter()
-            .all(|t| self.types.is_never(t))
-        {
-            return self.types.fail(ENDS);
-        }
+        self.finish_types()?;
         for (id, mut body) in self.deferred.drain(..) {
             if let Some(ssa) = body.resolve(&mut self.types, Resolution::Final) {
                 self.functions.add(id, ssa);
