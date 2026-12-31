@@ -687,11 +687,12 @@ impl<'a> Front<'a, '_> {
         }
         // It has no instance, but it's checked here.
         self.heads[def.index()] = u32::MAX;
-        let (v, mut ty) = self.literal(token, file.source, false)?;
+        let (mut v, mut ty) = self.literal(token, file.source, false)?;
         if d.signature != 0 {
             let super::Type::Data(t) = file.signature(d)?.result else {
                 return None;
             };
+            (v, ty) = self.decimal((v, ty), t.into())?;
             self.types.unify(ty, t.into())?;
             ty = t.into();
         }
@@ -748,7 +749,15 @@ impl<'a> Front<'a, '_> {
             }
             Kind::Decimal => {
                 let n = word.parse::<f64>().ok()?;
-                ((if negative { -n } else { n }).to_bits().cast_signed(), F64)
+                let bits = (if negative { -n } else { n }).to_bits().cast_signed();
+                let v = self.ssa.bind(Inst::Num(bits), F64);
+                if self.frame.file.scalar("F32").is_some() {
+                    let n = word.parse::<f32>().ok()?;
+                    self.ssa
+                        .singles
+                        .push((v, (if negative { -n } else { n }).to_bits()));
+                }
+                return Some((v, F64));
             }
             TypeIdent if matches!(word, ty::TRUE | ty::FALSE) => {
                 (i64::from(word == ty::TRUE), BOOL)
@@ -756,6 +765,23 @@ impl<'a> Front<'a, '_> {
             _ => return None,
         };
         Some((self.ssa.bind(Inst::Num(bits), ty), ty))
+    }
+
+    /// A decimal can supply the word of an F32. A computed F64 never can.
+    pub(super) fn decimal(&mut self, value: Value, expected: Ty) -> Option<Value> {
+        if value.1 != F64 || self.ssa.singles.is_empty() {
+            return Some(value);
+        }
+        let t = self.types.root(expected);
+        if self.frame.file.scalar("F32") != Some(t)
+            || !self.home(t).is_some_and(crate::index::Index::in_library)
+        {
+            return Some(value);
+        }
+        let &(_, bits) = self.ssa.singles.iter().rev().find(|p| p.0 == value.0)?;
+        let c = self.constructors(t).next()?;
+        let word = self.ssa.bind(Inst::Num(i64::from(bits)), U32);
+        self.construct_from(c, &[(word, U32)])
     }
 
     fn numeral(&mut self, n: i64) -> Value {
@@ -1715,19 +1741,15 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         }
         // Only `&` can follow a test whose names stay in scope.
         let left = f.checked(left, self.failed.take(), self.base).ok_or(())?;
-        let logical = matches!(op, Bin::And | Bin::Or) && {
-            let t = f.types.root(left.1);
-            !integer(t) && !f.types.undecided(t)
-        };
-        if logical {
+        let t = f.types.root(left.1);
+        if matches!(op, Bin::And | Bin::Or) && !integer(t) && !f.types.undecided(t) {
             return either_side(f, (op, left), self.next, infix);
         }
         let equality = matches!(op, Bin::Eq | Bin::Ne);
-        let left = if equality {
-            f.resolve_argument(left).ok_or(())?
-        } else {
-            left
-        };
+        let mut left = left;
+        if equality {
+            left = f.resolve_argument(left).ok_or(())?;
+        }
         let b = if equality && f.kind() == TypeIdent {
             compared(f, left.1, self.next, infix)?
         } else {
@@ -1841,6 +1863,8 @@ impl From<BinaryOp> for Bin {
 impl Front<'_, '_> {
     #[inline]
     fn infix(&mut self, op: Bin, left: Value, b: Value) -> Option<Value> {
+        let left = self.decimal(left, b.1)?;
+        let b = self.decimal(b, left.1)?;
         let t = self.types.root(left.1);
         let number = crate::check::scalar(t) || self.types.undecided(t);
         if number {

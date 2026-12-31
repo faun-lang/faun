@@ -1,0 +1,17 @@
+one : F32
+one = 1.0
+
+next : F32 -> F32
+next(x) -> x + 1.0
+
+main!(host) -> host.run!(|_| (
+  sum = F32.add(1.00000005960464477539062500001, 0.0)
+  difference = F32.sub(1.0, 2.0)
+  product = F32.mul(0.1, 10.0)
+  third = F32.div(one, 3.0)
+  root = F32.sqrt(2.0)
+  combined = F32.fma(1.0, 2.0, 3.0)
+  double = F32.pi * 2.0
+  "${sum.to_bits()} ${difference.to_bits()} ${product.to_bits()} ${third.to_bits()}
+  ${root.to_bits()} ${combined.to_bits()} ${double.to_bits()} ${next(2.0).to_bits()}"
+))

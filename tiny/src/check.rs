@@ -829,6 +829,9 @@ impl Types {
             self.require(ty, Need::Field(false))?;
             return Some(if op == Bin::Order { U64 } else { BOOL });
         }
+        if op == Bin::Xor && ty == BOOL {
+            return Some(BOOL);
+        }
         let bits = matches!(op, Bin::And | Bin::Or | Bin::Xor);
         if bits && ty == INT {
             return self.fail("an Int has no bitwise operators");

@@ -1489,6 +1489,9 @@ impl Front<'_, '_> {
     /// Store a result in the way that the callers of a function read it.
     #[inline]
     pub(super) fn returned(&mut self, id: usize, value: Value) -> Option<Value> {
+        if value.1 == crate::check::F64 {
+            return self.decimal(value, self.instances[id].result);
+        }
         if scalar(value.1) {
             return Some(value);
         }

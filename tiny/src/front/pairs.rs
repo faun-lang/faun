@@ -188,12 +188,14 @@ impl Front<'_, '_> {
     fn sent(&mut self, v: Value, def: DefId, i: usize) -> Option<Value> {
         let t = self.types.root(v.1);
         // `Ok(3)` doesn't say how the callee stores an error.
-        if t != FAILED && !untyped(t) && !self.attempts.sure.contains(&v) {
+        if t != FAILED && t != crate::check::F64 && !untyped(t) && !self.attempts.sure.contains(&v)
+        {
             return Some(v);
         }
         let (file, d) = self.definition(def);
         match file.signature(d).map(|s| s.args[i]) {
             Some(Type::Data(t)) => {
+                let v = self.decimal(v, t.into())?;
                 let v = self.like(v, t.into())?;
                 self.typed_as(v, t.into())
             }

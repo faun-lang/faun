@@ -14,6 +14,8 @@ use std::iter::once;
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
     ssa: Ssa,
+    /// Decimal literals rounded directly to binary32, when the program uses it.
+    pub(crate) singles: Vec<(Val, u32)>,
     /// Values whose types the checker still has to decide.
     open: Vec<(Val, Ty)>,
     /// Local constructors in value order. Fields live in the SSA operand array.
@@ -111,6 +113,7 @@ impl Builder {
         ssa.framed = false;
         self.open.clear();
         self.records.clear();
+        self.singles.clear();
         self.moved = false;
         self.early.clear();
         self.mapped = None;
