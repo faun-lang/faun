@@ -744,7 +744,8 @@ fn grammar_matches_parser_on_sections() {
     let grammar = Grammar::read(GRAMMAR);
     let read = "f(xs) -> xs.map(.cost).keep_if(.damaged.not()) == ok & xs.any(.ok)\n\
                 g(xs) -> xs.fold(0, .size()).map(\n  .items.all(.ok()?).equals(True),\n)\n\
-                h(xs) -> xs.map(.Ok, .walk!())\n";
+                h(xs) -> xs.map(.Ok, .walk!())\n\
+                i(r) -> {a: .add(1), b.c: .d.get(0)?, d: 1 + r.d, *r}\n";
     assert!(parse_with_both(&grammar, read, read), "{read} is read");
     for rejected in [
         "f(xs) -> xs.map(.0)\n",
@@ -756,6 +757,10 @@ fn grammar_matches_parser_on_sections() {
         "f(xs) -> .a\n",
         "f(xs) -> [.a]\n",
         "f(xs) -> xs.map(.)\n",
+        "f(r) -> {a: .b + 1, *r}\n",
+        "f(r) -> {a: .b is Ok(_), *r}\n",
+        "f(r) -> {a: .5, *r}\n",
+        "f(r) -> {a: b, *.r}\n",
     ] {
         assert!(
             !parse_with_both(&grammar, rejected, rejected),
@@ -1027,9 +1032,9 @@ fn grammar_is_no_larger_than_pinned() {
     let count = |word: &str| words.iter().filter(|&&found| found == word).count();
     let productions = count(";");
     let alternatives = productions + count("|");
-    assert!(productions <= 58, "{productions} productions: {INVARIANT}");
+    assert!(productions <= 59, "{productions} productions: {INVARIANT}");
     assert!(
-        alternatives <= 146,
+        alternatives <= 147,
         "{alternatives} alternatives: {INVARIANT}"
     );
 }

@@ -29,7 +29,8 @@ expect size(["a", "b"]) == 2
   values that the lambda would read.
 - A section, `.name` or `.trim().size()`, is a lambda that reads its
   argument: `xs.map(.size())`. It stops before an operator, so a
-  comparison needs the full form, `|x| x.cost >= 5`.
+  comparison needs the full form, `|x| x.cost >= 5`. In an update such as
+  `{ticks: .add(1), *m}`, a section reads the [field's old value](data.md#records).
 - You can pass a function to a call, but you cannot store it or return it.
 - `?` in a lambda returns from the lambda.
 - An effectful callback has a `=>` type ([effects](effects.md#effects)).

@@ -113,7 +113,7 @@ number in its test together.
   interpolations. If an interpolation could contain a string, strings would
   nest. (`one_regular_expression_reads_every_string`)
 - **Size:** the grammar has 10 keywords, 30 spellings of punctuation, 17 infix
-  operators on 7 levels, 2 prefix operators, and 58 productions with 146
+  operators on 7 levels, 2 prefix operators, and 59 productions with 147
   alternatives.
   (`keywords_are_the_listed_ten`, `operators_and_their_levels_are_counted`,
   `grammar_is_no_larger_than_pinned`)

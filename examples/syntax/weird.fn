@@ -316,6 +316,18 @@ x(x) -> {x.x.x: x.x.x.x + 1, *x}
 
 expect x(x({x: {x: {x: 1}}})).x.x.x == 3
 
+# Sections in the arguments of a section. The one in `map` is a lambda, and the
+# one in the inner update reads the inner record's field. A `?` returns early.
+rearranged : {a: List(Nat), b: Nat} -> Result({a: List(Nat), b: Nat}, [OutOfBounds])
+rearranged(r) -> Ok({
+  a: .map(.add(1)).concat({a: .drop(1), *r}.a),
+  b: .add(r.a.get(1)?).max({b: .mul(3), *r}.b),
+  *r,
+})
+
+expect rearranged({a: [1, 5], b: 4}) == Ok({a: [2, 6, 5], b: 12})
+expect rearranged({a: [1], b: 4}) == Error(OutOfBounds)
+
 # A builder in a builder, out of order, combining fields it leaves out.
 built : (Str, Str) -> Result({in: {a: Nat, b: Nat}, out: Nat}, [Malformed, TooBig])
 built(s, t) -> Result.map2.{
