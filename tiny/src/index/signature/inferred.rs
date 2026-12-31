@@ -2,7 +2,7 @@
 use super::{Def, FieldErrors, Index, Ty, Type, mark, narrow, tuple, ty, wide};
 use crate::{
     check::{ERRORS, TUPLES},
-    index::{FAILS, MAX_FIELDS, NAMED_FIELD, OPEN},
+    index::{FAILS, MAX_FIELDS, NAMED_FIELD, OPEN, written_name},
     infer::Shape,
 };
 
@@ -179,7 +179,7 @@ impl<'a> Index<'a> {
             Shape::Tags(tags) => {
                 let tags = tags
                     .iter()
-                    .map(|(name, fields)| (name.as_str(), fields.as_slice()));
+                    .map(|(name, fields)| (written_name(name), fields.as_slice()));
                 if let Some(t) = self.match_set(tags, |file, arg| file.shape(arg, vars)) {
                     return Some(t);
                 }
@@ -221,16 +221,30 @@ impl<'a> Index<'a> {
         tags.iter().any(|t| !t.1.is_empty()).then_some(())?;
         let first = self.fields.len();
         let mut all = Vec::with_capacity(tags.len());
-        for (name, fields) in tags {
+        for (label, fields) in tags {
+            let name = self.shape_error_name(label, fields);
             let fields = fields
                 .iter()
                 .enumerate()
                 .map(|(i, t)| self.shape_field(t, (name, narrow(i))));
-            all.push((name.as_str(), fields.collect::<Option<_>>()?));
+            all.push((label.as_str(), fields.collect::<Option<_>>()?));
         }
         self.union_of(all);
         self.own_fields(first, ERRORS);
         Some(Type::Data(ERRORS.try_into().ok()?))
+    }
+
+    fn shape_error_name(&mut self, label: &'a str, fields: &'a [Shape]) -> &'a str {
+        self.choose_error(label, fields.is_empty(), |file| {
+            fields
+                .iter()
+                .map(|t| {
+                    let mut vars = Vec::new();
+                    let ty = file.shape(t, &mut vars)?;
+                    vars.is_empty().then(|| file.field_type(ty))
+                })
+                .collect()
+        })
     }
 
     fn shape_set(&mut self, shape: &'a Shape) -> Option<u32> {
@@ -241,7 +255,7 @@ impl<'a> Index<'a> {
             Shape::Tags(tags) => {
                 let set = tags
                     .iter()
-                    .map(|(name, fields)| (name.as_str(), fields.len()))
+                    .map(|(name, fields)| (self.shape_error_name(name, fields), fields.len()))
                     .collect();
                 Some(self.store_set(set))
             }

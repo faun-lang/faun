@@ -627,7 +627,14 @@ impl<'a> Writer<'_, 'a> {
             return Some(Shape::name(name.into_owned()));
         }
         let tags = tags.iter().map(|&(name, types)| {
-            Some((name.to_owned(), self.arguments(&infer.terms[types], false)?))
+            // Like a longer slice of the source, a suffix lets the index
+            // distinguish equal labels with different payload types.
+            let label = if self.message {
+                name.to_owned()
+            } else {
+                format!("{name}:{t}")
+            };
+            Some((label, self.arguments(&infer.terms[types], false)?))
         });
         Some(Shape::Tags(tags.collect::<Option<_>>()?))
     }

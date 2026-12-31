@@ -967,28 +967,37 @@ impl<'a> Index<'a> {
     /// What an error with these fields is called, which can differ from what the source
     /// writes if another error has the same name.
     pub(super) fn error_name(&mut self, tree: &Tree, name: &'a str, fields: &[TypeId]) -> &'a str {
+        self.choose_error(name, fields.is_empty(), |file| {
+            fields
+                .iter()
+                .map(|&t| file.schema(tree, t, ast::Run::default()))
+                .collect()
+        })
+    }
+
+    fn choose_error(
+        &mut self,
+        label: &'a str,
+        empty: bool,
+        fields: impl FnOnce(&mut Self) -> Option<Vec<Ty>>,
+    ) -> &'a str {
+        let name = super::written_name(label);
         let own = self.constructors.iter().filter(|c| c.ty == ERRORS);
         let own = own.map(|c| (c.name, c.fields.len()));
         let earlier = self.prelude.tags.all.iter().map(|t| (t.0, t.1.len()));
         let mut same = own.chain(earlier).filter(|t| is_written(t.0, name));
-        if fields.is_empty()
-            && let Some((known, _)) = same.clone().find(|t| t.1 == 0)
-        {
+        if empty && let Some((known, _)) = same.clone().find(|t| t.1 == 0) {
             return known;
         }
         let (unseen, plain) = (same.next().is_none(), self.is_plain(name));
-        if if fields.is_empty() {
+        if if empty {
             unseen || plain
         } else {
             unseen && !plain
         } {
             return name;
         }
-        let fields: Option<_> = fields
-            .iter()
-            .map(|&t| self.schema(tree, t, ast::Run::default()))
-            .collect();
-        fields.map_or(name, |fields| self.shared_error(name, fields))
+        fields(self).map_or(name, |fields| self.shared_error(label, fields))
     }
 
     /// Note the errors of a field that is a `Result` or a set of them.

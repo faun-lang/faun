@@ -1199,7 +1199,8 @@ impl<'a> Index<'a> {
     }
 
     /// The name of an error in the type `ERRORS`, which this adds unless it is there.
-    fn shared_error(&mut self, name: &'a str, fields: Vec<Ty>) -> &'a str {
+    fn shared_error(&mut self, label: &'a str, fields: Vec<Ty>) -> &'a str {
+        let name = written_name(label);
         let own = self.constructors.iter().filter(|c| c.ty == ERRORS);
         let earlier = &self.prelude.tags;
         let known = own.clone().find(|c| {
@@ -1225,7 +1226,11 @@ impl<'a> Index<'a> {
                 || earlier.all.iter().any(|t| t.0 == name)
                 || has_fields && self.is_plain(name)
         };
-        let name = self.unused_name(name, taken);
+        let name = if name != label && taken(name) {
+            label
+        } else {
+            self.unused_name(name, taken)
+        };
         let index = narrow(earlier.all.len() + own.count());
         self.constructors.push(Constructor {
             name,
