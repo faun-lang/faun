@@ -255,8 +255,9 @@ fn set_word(list, at, value, more) {
     return list;
 }
 
-fn swap(list, i, j, mode, stride) {
-    if i != j && i < load(list) && j < load(list) {
+fn swap(list, i, j, stride) {
+    n = load(list);
+    if i != j && i < n && j < n {
         if load32(list - 8) != 1 { list = move_items(list, 0, stride); }
         a = list + 8 + i * stride;
         b = list + 8 + j * stride;

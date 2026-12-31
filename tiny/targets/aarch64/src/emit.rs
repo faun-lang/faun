@@ -239,6 +239,16 @@ impl Code {
         self.fetch(test, X0);
     }
 
+    fn item_address(&mut self, list: u8, index: Loc, size: i32, to: u8) {
+        self.op(
+            shifted_left(ADD, size.trailing_zeros()),
+            to,
+            list,
+            Self::source(index, to),
+        );
+        self.bring(index, to);
+    }
+
     fn host(&mut self, routine: Host, value: Val, args: &[Val], constants: Constants) {
         match (routine, args) {
             (Host::Floor, &[x]) => {

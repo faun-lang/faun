@@ -79,6 +79,13 @@ impl Code {
             Inst::Effect(..) | Inst::ReleaseRest(..) | Inst::TakeField(..) | Inst::TakeItem(..) => {
                 self.references(&code[..index], value, inst);
             }
+            Inst::Host(Host::Swap, args)
+                if matches!(home, Loc::Reg(_))
+                    && !RESULTS.contains(&home)
+                    && matches!(self.homes.ty(value).stride(), 8 | 16) =>
+            {
+                self.update(Host::Swap, value, f.args(args), f.constants(code[index]));
+            }
             Inst::Host(routine, args) => {
                 self.host(routine, value, f.args(args), f.constants(code[index]));
             }

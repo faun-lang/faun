@@ -260,6 +260,17 @@ impl Code {
         self.fetch(test, RAX);
     }
 
+    fn item_address(&mut self, list: u8, index: Loc, size: i32, to: u8) {
+        let from = Self::source(index, to);
+        if size == 8 {
+            self.op(LEA, to, Rm::Index(list, from, 8, 0));
+        } else {
+            self.op(LEA, to, Rm::Index(list, to, 8, 0));
+            self.op(LEA, to, Rm::Index(from, from, 1, 0));
+        }
+        self.bring(index, to);
+    }
+
     fn host(&mut self, op: Host, v: Val, args: &[Val], constants: Constants) {
         match (op, args) {
             (Host::RotateRight, &[x, n]) => {

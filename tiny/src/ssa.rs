@@ -312,11 +312,10 @@ impl Ssa {
                 let stride = u16::from(self.repr[result.index()].stride());
                 return [Some(crate::share::mode(self, result) | stride << 2), None];
             }
-            Host::Cons | Host::Swap | Host::RepeatWord => {
-                (result, Some(crate::share::mode(self, result)))
-            }
+            Host::Cons | Host::RepeatWord => (result, Some(crate::share::mode(self, result))),
             Host::Flatten
             | Host::Array
+            | Host::Swap
             | Host::Reverse
             | Host::Rotate
             | Host::Concat
