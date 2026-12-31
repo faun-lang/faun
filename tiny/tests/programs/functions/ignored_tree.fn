@@ -1,0 +1,12 @@
+Tree : [Empty, Node(Int, Tree, Tree)]
+walk : (Tree, Tree) -> Tree
+walk(Empty, v) -> Node(1, v, Empty)
+walk(Node(_, a, b), v) -> (
+  _ = walk(a, v)
+  _ = walk(b, v)
+  b
+)
+grow : (Nat, Tree) -> Tree
+grow(0, t) -> t
+grow(n, t) -> grow(n - 1, Node(5, t, t))
+main!(host) -> host.run!(|{args}| walk(grow(args.size() + 33, Empty), Empty) is (Empty then "empty" Node(x, _, _) then "${x}"))

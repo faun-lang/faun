@@ -256,10 +256,7 @@ impl Front<'_, '_> {
                     .fail("nothing runs after this, so it has no value");
             }
             let read = &tokens[width + 1..self.frame.at - start];
-            if tokens[0].kind == Wild
-                && self.scalar(value.1)
-                && read.iter().all(|t| t.kind != EffectIdent)
-            {
+            if tokens[0].kind == Wild && read.iter().all(|t| t.kind != EffectIdent) {
                 self.discard_call(first, value.0);
             }
             if width > 1 {
