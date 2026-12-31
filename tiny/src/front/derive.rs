@@ -337,7 +337,7 @@ impl<'a> Front<'a, '_> {
         let t = self.types.layout(owner);
         let u = self.types.layout(u);
         if derived == Derived::Inspect {
-            return Some((self.derive_inspect(a, t, b)?, TEXT));
+            return Some((self.derive_inspect(a, owner, b)?, TEXT));
         }
         if payload(t).is_some() {
             return self.derive_result(derived, (a, t), (b, u));

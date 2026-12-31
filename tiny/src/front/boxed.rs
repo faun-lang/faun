@@ -82,7 +82,7 @@ impl<'a> Front<'a, '_> {
 
     fn newly_typed(&mut self, (v, t): Value, expected: Ty) -> Option<Value> {
         if t == FAILED {
-            let value = self.types.fresh();
+            let value = self.types.never();
             let t = self.types.open_type(RESULT, vec![value]);
             return Some((v, t));
         }
