@@ -238,6 +238,7 @@ struct Infer<'a> {
     /// The types of aliases that have no variables, by file and place.
     aliases: FxHashMap<(Option<usize>, u32), T>,
     defs: Vec<Def<'a>>,
+    expectations: Vec<(usize, Option<u32>, ast::Clause)>,
     /// The definitions in the order in which their bodies ended.
     order: Vec<usize>,
     /// Whether the pass has read each body.
@@ -302,6 +303,9 @@ pub(super) fn signatures<'a>(files: &'a [File<'a>], mode: Mode) -> Result<Signat
             infer.read(def, 1);
         }
     }
+    for (file, owner, clause) in std::mem::take(&mut infer.expectations) {
+        infer.expectation(file, owner, clause)?;
+    }
     infer.finish_all();
     if let Some(error) = infer.conflict {
         return Err(error);
@@ -359,6 +363,7 @@ impl<'a> Infer<'a> {
             aliases: FxHashMap::default(),
             defs: Vec::new(),
             order: Vec::new(),
+            expectations: Vec::new(),
             seen: Vec::new(),
             used: FxHashSet::default(),
             bindings: FxHashMap::default(),
@@ -368,7 +373,7 @@ impl<'a> Infer<'a> {
             rigid: 0,
             origins: Vec::new(),
             origin: u32::MAX,
-            body: Body::new(0, 0, first.index.source, &first.outline.tree),
+            body: Body::new(None, 0, first.index.source, &first.outline.tree),
             conflict: None,
         };
         for file in files {
@@ -460,6 +465,7 @@ impl<'a> Infer<'a> {
         let items = file.outline.items.iter().filter_map(|item| match *item {
             Item::Signature(s) => Some(MethodItem::Signature(s)),
             Item::Clause(c) => Some(MethodItem::Clause(c)),
+            Item::Expect(c) => Some(MethodItem::Expect(c)),
             _ => None,
         });
         self.define_all(id, None, items);
@@ -529,6 +535,9 @@ impl<'a> Infer<'a> {
                     self.types[wide(ty)].signatures.push(s);
                 }
                 signed = Some(s);
+            }
+            if let MethodItem::Expect(c) = item {
+                self.expectations.push((file, owner, c));
             }
             let MethodItem::Clause(clause) = item else {
                 continue;
@@ -672,12 +681,37 @@ impl<'a> Infer<'a> {
         error.map_or(Ok(()), |(at, message)| Err((def.file, at, message)))
     }
 
+    /// Expectations call the same definitions as other bodies, but have no callers.
+    fn expectation(
+        &mut self,
+        file: usize,
+        owner: Option<u32>,
+        c: ast::Clause,
+    ) -> Result<(), Error> {
+        let Scoped { source, tree, .. } = self.files[file];
+        self.body = Body::new(owner, file, source, tree);
+        self.body.result = self.library(standard::ty::BOOL, &[]);
+        self.clauses(&[c], &[]);
+        self.solve_rest();
+        self.check_numbers();
+        self.settle_defaults();
+        self.body
+            .error
+            .take()
+            .map_or(Ok(()), |(at, message)| Err((file, at, message)))
+    }
+
     /// Infer the types in a body.
     fn read(&mut self, def: usize, level: u32) {
         self.seen[def] = true;
         let Def { file, at, .. } = self.defs[def];
         let module = self.files[file].file.body(at);
-        let mut body = Body::new(def, file, self.files[file].source, &module.tree);
+        let mut body = Body::new(
+            self.defs[def].owner,
+            file,
+            self.files[file].source,
+            &module.tree,
+        );
         body.level = level;
         let outer = std::mem::replace(&mut self.body, body);
         let lowest = std::mem::replace(&mut self.lowest, u32::MAX);
@@ -695,6 +729,8 @@ impl<'a> Infer<'a> {
             self.solve_rest();
             self.check_numbers();
         }
+        self.defs[def].literals = std::mem::take(&mut self.body.literals);
+        self.defs[def].empties = std::mem::take(&mut self.body.empties);
         self.defs[def].failed = self.body.error.is_some();
         self.defs[def].error = self.body.error.take();
         self.defs[def].unsettled = std::mem::take(&mut self.body.constraints);
@@ -841,18 +877,26 @@ impl<'a> Infer<'a> {
         !named.next().is_some_and(fits) || !named.all(fits)
     }
 
+    /// Give ambiguous methods their receiver type before defaulting arguments.
+    /// In `(-2).min(1)`, it is the receiver that decides both numbers are signed.
+    fn settle_defaults(&mut self) {
+        for (c, _) in self.body.constraints.clone() {
+            if let Constraint::Member { owner, .. } = c {
+                self.default(owner);
+            }
+        }
+        self.solve();
+    }
+
     /// Give a definition the types that all its callers agree on. They are finished.
     fn finish(&mut self, def: usize) {
         let file = self.defs[def].file;
         let Scoped { source, tree, .. } = self.files[file];
-        self.body = Body::new(def, file, source, tree);
+        self.body = Body::new(self.defs[def].owner, file, source, tree);
         self.agree(def);
         self.body.constraints = std::mem::take(&mut self.defs[def].unsettled);
         self.solve();
-        for (c, _) in self.body.constraints.clone() {
-            c.types().into_iter().for_each(|t| self.default(t));
-        }
-        self.solve();
+        self.settle_defaults();
         self.default(self.defs[def].scheme.ty);
         let Def {
             literals, empties, ..

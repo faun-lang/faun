@@ -100,7 +100,7 @@ impl<'a> Infer<'a> {
                 self.tag(name, &[])
             };
         }
-        let owner = self.defs[self.body.def].owner;
+        let owner = self.body.owner;
         let own = owner.and_then(|o| self.types[wide(o)].methods.get(name));
         let known = own.map(|&d| Known::Def(d));
         match known.or_else(|| self.files[self.body.file].names.get(name).copied()) {
@@ -134,7 +134,7 @@ impl<'a> Infer<'a> {
         let (id, name) = if let Some(of) = of {
             (self.type_named(of)?, name)
         } else {
-            let owner = self.defs[self.body.def].owner;
+            let owner = self.body.owner;
             let own = |t: &u32| {
                 self.types[wide(*t)]
                     .constructors
@@ -405,7 +405,7 @@ impl<'a> Infer<'a> {
         if self.terms.variable(of).is_none() {
             return;
         }
-        let record = self.defs[self.body.def].owner.and_then(|id| {
+        let record = self.body.owner.and_then(|id| {
             let ty = &self.types[wide(id)];
             let has = self.terms.row(ty.record?).0.iter().any(|f| f.0 == name);
             let count = ty.parameters.len();

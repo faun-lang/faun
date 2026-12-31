@@ -354,6 +354,7 @@ pub(crate) struct Index<'a> {
     pub(crate) error_values: bool,
     /// How many parts signatures leave out, as in `parse : Str -> _`.
     holes: usize,
+    expects: bool,
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
@@ -1549,6 +1550,10 @@ impl<'a> Index<'a> {
                     }
                     continue;
                 }
+                Item::Expect(c) => {
+                    self.clause_span(tree, cursor, c, None)?;
+                    self.expects = true;
+                }
                 Item::Header(header) => self.header(tree, *header)?,
                 Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a)?,
                 Item::Alias(a) => self.add_alias(tree, *a)?,
@@ -1813,9 +1818,9 @@ impl<'a> Index<'a> {
         &self.defs[..self.lambda_start]
     }
 
-    /// Whether some function can't be checked without a caller.
+    /// Whether this file has expectations or needs the types of callers.
     pub(crate) fn needs_caller(&self) -> bool {
-        self.functions().iter().any(|d| d.needs_caller())
+        self.expects || self.functions().iter().any(|d| d.needs_caller())
     }
 
     /// Whether some function or constant needs an inferred signature.
@@ -1946,6 +1951,10 @@ impl<'a> Index<'a> {
                     equality |= s.name.text(self.source) == "equals";
                     ordered |= s.name.text(self.source) == "compare";
                     signature = Some(*s);
+                }
+                MethodItem::Expect(c) => {
+                    self.clause_span(tree, cursor, c, None)?;
+                    self.expects = true;
                 }
                 MethodItem::Clause(c) => {
                     more = self.clause(batch, cursor, c, signature.take(), more)?;

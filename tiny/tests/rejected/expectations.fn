@@ -1,0 +1,21 @@
+# error: a number doesn't have the type `Bool` at main.fn:1:8
+expect 3
+main!(h) -> h.exit!(0)
+
+# error: effect in a pure function at main.fn:3:8
+check! : Nat => Nat
+check!(n) -> n
+expect check!(1) == 1
+main!(h) -> h.exit!(0)
+
+# error: the types `Nat` and `Str` don't match at main.fn:3:10
+Box : [Box(Nat)].(
+  get(Box(n)) -> n
+  expect get(Box(3)) == "oops"
+)
+main!(h) -> h.exit!(0)
+
+# error: the types `(_ -> _)` and `((_, _) -> _)` don't match at main.fn:2:8
+apply(f, n) -> f(n)
+expect apply(|x, y| x + y, 1) == 1
+main!(h) -> h.exit!(0)

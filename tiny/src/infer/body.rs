@@ -9,8 +9,10 @@ use faun_syntax::ast::{
 
 /// The body that inference is reading.
 pub(super) struct Body<'a> {
-    /// The definition that it is part of.
-    pub(super) def: usize,
+    /// The enclosing type of a method or an expectation.
+    pub(super) owner: Option<u32>,
+    pub(super) literals: Vec<(u32, T)>,
+    pub(super) empties: Vec<(u32, T)>,
     pub(super) file: usize,
     pub(super) source: &'a str,
     pub(super) tree: &'a ast::Tree,
@@ -37,9 +39,16 @@ pub(super) struct Body<'a> {
 }
 
 impl<'a> Body<'a> {
-    pub(super) fn new(def: usize, file: usize, source: &'a str, tree: &'a ast::Tree) -> Self {
+    pub(super) fn new(
+        owner: Option<u32>,
+        file: usize,
+        source: &'a str,
+        tree: &'a ast::Tree,
+    ) -> Self {
         Self {
-            def,
+            owner,
+            literals: Vec::new(),
+            empties: Vec::new(),
             file,
             source,
             tree,
@@ -248,7 +257,7 @@ impl<'a> Infer<'a> {
             let tags = self.tag(name, &types);
             self.equate(t, tags);
             self.body.tested.push(t);
-            self.defs[self.body.def].empties.push((at, t));
+            self.body.empties.push((at, t));
             types
         };
         if types.len() != tree[fields].len() {
@@ -484,7 +493,7 @@ impl<'a> Infer<'a> {
         let t = self.expr(id);
         let ast::Expr { kind, span } = self.body.tree[id];
         if matches!(kind, ExprKind::Number(n) if n.kind != NumeralKind::Decimal) {
-            self.defs[self.body.def].literals.push((span.start, t));
+            self.body.literals.push((span.start, t));
         }
         t
     }
@@ -516,7 +525,7 @@ impl<'a> Infer<'a> {
             _ => false,
         };
         if written {
-            self.defs[self.body.def].empties.push((span.start, t));
+            self.body.empties.push((span.start, t));
         }
         self.body.at = outer;
         t

@@ -1,0 +1,10 @@
+id(x) -> x
+expect id(True)
+expect id("hi") == "hi"
+expect (-2).min(1) == -2
+
+Box : [Box(Nat)].(
+  get(Box(n)) -> n
+  expect get(Box(3)) == 3
+)
+main!(host) -> host.run!(|_| "${id(Box(4).get())}")
