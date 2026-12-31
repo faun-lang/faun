@@ -438,6 +438,10 @@ impl<'a> Infer<'a> {
 
     fn settle_member(&mut self, owner: T, name: &'a str, of: T) -> bool {
         let found = match self.terms.get(owner) {
+            Term::Tags(..) if name == "compare" => {
+                self.fail("a set of tags has no compare method");
+                return true;
+            }
             Term::Record(..) | Term::Tags(..)
                 if matches!(name, "equals" | "hash_into" | "compare")
                     && self.terms.tail(self.terms.row(owner).1) =>
