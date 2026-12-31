@@ -1580,8 +1580,13 @@ impl<'a> Front<'a, '_> {
                 continue;
             }
             let value = self.decided(value, &failed, base)?;
-            // Only effects can discard a value.
-            if matches!(self.kind(), RParen | Comma) || !self.effects() {
+            // A try on its own line can return early even in a pure function.
+            if matches!(self.kind(), RParen | Comma) {
+                return Some(value);
+            }
+            if self.frame.tokens[self.frame.at - 1].kind == Kind::Question {
+                self.types.unify(value.1, crate::check::TUPLES)?;
+            } else if !self.effects() {
                 return Some(value);
             }
         }

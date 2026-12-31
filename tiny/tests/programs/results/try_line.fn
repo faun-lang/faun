@@ -1,0 +1,11 @@
+ensure : Nat -> Result({}, [TooBig])
+ensure(n) -> if n < 10 then Ok({}) else Error(TooBig)
+
+total : (Nat, Nat) -> Result(Nat, [TooBig])
+total(a, b) -> (
+  ensure(a)?
+  ensure(b)?
+  Ok(a + b)
+)
+
+main!(h) -> h.run!(|_| "${total(2, 4)} ${total(2, 20)}")

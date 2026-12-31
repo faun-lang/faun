@@ -16,8 +16,8 @@ use crate::{
 use faun_diagnostics::Span;
 use faun_syntax::lex::Kind::{
     Arrow, Bar, CallParen, Char, Colon, Comma, Decimal, Dot, EffectIdent, Eq, Ident, KwElse,
-    KwExpect, KwIf, KwIs, KwReturn, KwThen, KwWhere, LBrace, LBracket, LParen, Number, RBrace,
-    RBracket, RParen, Star, StrText, TypeIdent, Wild,
+    KwExpect, KwIf, KwIs, KwReturn, KwThen, KwWhere, LBrace, LBracket, LParen, Number, Question,
+    RBrace, RBracket, RParen, Star, StrText, TypeIdent, Wild,
 };
 use faun_syntax::{
     Module, SyntaxError,
@@ -873,6 +873,14 @@ impl<'a> Index<'a> {
         let mut lambdas = Lambdas::default();
         for i in 1..tokens.len() {
             let (prev, kind) = (tokens[i - 1].kind, tokens[i].kind);
+            // A `?` can end a line on its own. The grammar checks that it
+            // applies to the whole expression whose value the line discards.
+            if prev == Question
+                && !matches!(kind, RParen | Comma | Dot | RBracket | RBrace)
+                && let Some(d) = self.defs.last_mut()
+            {
+                d.end = 0;
+            }
             match kind {
                 Char | Decimal | StrText => literals = true,
                 EffectIdent => self.effect(i, &mut effect)?,

@@ -1,0 +1,17 @@
+# error: expected a record at main.fn:3:9
+port : Result(Nat, [Closed]) -> Result(Nat, [Closed])
+port(opened) -> (
+  opened?
+  Ok(80)
+)
+main!(host) -> host.exit!(U8.wrap(port(Ok(1)).ok_or(0)))
+
+# error: this expression's result is discarded at main.fn:5:3
+g : Nat -> Result(Nat, [Bad])
+g(n) -> Ok(n)
+f : Nat -> Result(Nat, [Bad])
+f(n) -> (
+  n + g(n)?
+  Ok(n)
+)
+main!(h) -> h.exit!(0)
