@@ -1981,8 +1981,14 @@ impl<'a> Index<'a> {
         let explicit = self.methods.last().unwrap().names.contains_key(name);
         if name == "compare" {
             let result = tree[sig.ty.result];
-            let order = matches!(result, ast::Type::Named { name, .. } if name.text(self.source) == "Order" ||
-                self.scalar(name.text(self.source)).is_some_and(|t| Some(t) == self.scalar("Order")));
+            let order = match result {
+                ast::Type::Named {
+                    name, arguments, ..
+                } if name.text(self.source) == "Order" => arguments.is_empty(),
+                _ => {
+                    matches!(self.atom(tree, sig.ty.result, &mut Vec::new()), Some(Type::Data(t)) if Some(Ty::from(t)) == self.scalar("Order"))
+                }
+            };
             if !order && !matches!(result, ast::Type::Hole { .. }) {
                 return Err(self.at(sig.span, "compare must return Order"));
             }

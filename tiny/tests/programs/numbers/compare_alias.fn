@@ -1,0 +1,13 @@
+Ranking(a) = a
+
+Shape : [Dot, Line].(
+  compare : (Shape, Shape) -> Ranking(Order)
+)
+
+Color : [Red, Blue].(
+  compare : (Color, Color) -> Ordering
+)
+
+Ordering = Order
+
+main!(host) -> host.run!(|_| "${Dot < Line} ${Red < Blue}")

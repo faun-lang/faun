@@ -26,3 +26,9 @@ Shape : [Dot, Line(Nat)].(
   equals : Shape -> Nat
 )
 main!(host) -> host.exit!(0)
+
+# error: compare must return Order at main.fn:2:3
+Shape : [Dot, Line].(
+  compare : (Shape, Shape) -> Order(Bool)
+)
+main!(host) -> host.exit!(0)

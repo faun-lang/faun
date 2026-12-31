@@ -243,9 +243,11 @@ impl<'a> Index<'a> {
             } => (name, &tree[arguments]),
         };
         for bound in self.alias_bounds(name.text(self.source)) {
-            let argument = args
-                .get(bound.variable)
-                .and_then(|&id| named(self.source, tree[id]));
+            // A method can introduce a variable local to the alias.
+            let Some(&id) = args.get(bound.variable) else {
+                continue;
+            };
+            let argument = named(self.source, tree[id]);
             if !argument.is_some_and(|(n, a)| n.starts_with(char::is_lowercase) && a.is_empty()) {
                 return Err(self.at(name.0, "a bound needs a type variable"));
             }
