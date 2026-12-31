@@ -22,8 +22,10 @@ impl Homes {
 
 impl Code {
     // A general register, a slot or a constant. XMM values go through r14.
-    const fn operand(loc: Loc) -> Loc {
+    const fn operand(&self, loc: Loc) -> Loc {
         match loc {
+            // Standalone helpers have no constant pool.
+            Loc::Wide(_) if self.helpers.is_empty() => Loc::Reg(R14),
             Loc::Double(_) => Loc::Reg(R14),
             loc => loc,
         }
@@ -48,7 +50,7 @@ impl Code {
     }
 
     pub(super) fn compare_words(&mut self, a: Loc, b: Loc) {
-        let right = Self::operand(b);
+        let right = self.operand(b);
         let left = match (a, right) {
             (Loc::Reg(_), _) | (Loc::Slot(_), Loc::Num(_) | Loc::Reg(_)) => a,
             _ => Loc::Reg(RAX),
@@ -203,7 +205,7 @@ impl Code {
         if op != Bin::Sub && matches!(a, Loc::Num(_) | Loc::Wide(_)) {
             (a, b) = (b, a);
         }
-        let right = Self::operand(b);
+        let right = self.operand(b);
         match (op, a, right) {
             (Bin::Mul, Loc::Reg(_) | Loc::Slot(_), Loc::Num(n)) => {
                 self.immediate(n);
