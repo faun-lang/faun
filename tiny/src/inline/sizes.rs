@@ -270,6 +270,25 @@ impl Lengths {
         {
             return Source::Limit(limit + base);
         }
+        // After an early return on a >= limit or a > limit, the
+        // surviving arm keeps the bound across all its joins.
+        if matches!(op, Bin::Add | Bin::Mul)
+            && a.index() < f.arity()
+            && f.repr[a.index()] == Repr::NAT
+            && let Some((test, left, limit, yes, no)) = f.blocks[0].test(f.code)
+            && a == left
+            && yes.index() == 1
+            && no.index() == 2
+            && matches!(f.blocks[1].end, End::Jump(to, _) if to.index() + 1 == f.blocks.len())
+            && at >= f.blocks[2].range().start
+            && at < f.blocks.last().unwrap().range().start
+            && matches!(test, Bin::Ge | Bin::Gt)
+        {
+            if test == Bin::Ge && op == Bin::Add && self.sizes[base + b.index()] == Known(1) {
+                return Source::Limit(limit + base);
+            }
+            return Source::Width(op, limit + base, b + base);
+        }
         Source::Width(op, a + base, b + base)
     }
 
