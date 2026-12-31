@@ -1,117 +1,105 @@
 # Property-based testing. State a law that holds for every input, and check it
-# against many generated ones. When a value fails, shrinking replaces it with
-# smaller values that still fail. The result depends on the shrinker's
-# candidates and on a limit of steps, so it may not be the smallest value that
-# fails.
+# against many generated ones. An input that breaks the law is replaced by the
+# simplest one found that also breaks it.
 #
-# The caller supplies three functions:
-#   a generator `Pcg32 -> (a, Pcg32)` draws a value and returns the next state;
-#   a property  `a -> Bool` is the law to test;
-#   a shrinker  `a -> List(a)` returns smaller candidates for a failing value.
+# ```faun
+# import proptest {check}
 #
-# Nothing checks that a shrinker's candidates are smaller. The limit ends the
-# search when they are not.
+# expect check(.list(20, .nat(100)), |xs| xs.reverse().reverse() == xs).passed()
+# ```
 
 package {uses: {random: "../../random/src/random"}}
 
 import random {Pcg32}
+import source {Source, fresh, recorded, is_rejected}
+import shrink {shrink}
 
-export {Verdict, gen_nat, gen_list, shrink_nat, shrink_list}
+export {check, check_with, defaults, examples, Verdict.*, Source}
 
-Verdict(a) : [Passed, Falsified(a, a)].(
-  # Tests a property on up to a number of generated values, and stops at the
-  # first failure. A failing verdict has both the value that was drawn and the
-  # one that shrinking found. Use the same seed to repeat a run.
-  forall : (Nat, Pcg32, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
-  forall(0, _, _, _, _) -> Passed
-  forall(left, state, gen, prop, shrink) -> (
-    (value, next) = gen(state)
-    forall_step(prop(value), value, next, left - 1, gen, prop, shrink)
-  )
-
-  # Continues with the next trial when the property holds, and otherwise shrinks
-  # the value.
-  forall_step :
-    (Bool, a, Pcg32, Nat, Pcg32 -> (a, Pcg32), a -> Bool, a -> List(a)) -> Verdict(a)
-  forall_step(True, _, next, rest, gen, prop, shrink) ->
-    forall(rest, next, gen, prop, shrink)
-  forall_step(False, value, _, _, _, prop, shrink) ->
-    Falsified(value, proptest_minimize(value, prop, shrink, 1000))
-
+# The outcome of checking a law.
+#
+# `Falsified` has the simplest input found that breaks the law. `GaveUp` has the
+# number of inputs that the law held for, before too many others had been
+# rejected.
+Verdict(a) : [Passed, Falsified(a), GaveUp(Nat)].(
+  # Returns whether the law held for every input. In an `expect`, a failure
+  # shows the whole verdict, such as `Falsified([0, 1])`.
   passed : Verdict(a) -> Bool
-  passed(Passed) -> True
-  passed(Falsified(_, _)) -> False
+  passed(verdict) -> verdict is (
+    Passed then True
+    Falsified(_) | GaveUp(_) then False
+  )
+  expect check(.nat(1000), |n| n + 1 > n).passed()
+  expect !check(.nat(1000), |n| n <= 100).passed()
 
-  # Returns the counterexample as it was drawn, or `default` when the property
-  # held. Report it beside `smallest` to show what shrinking changed.
-  found : (Verdict(a), a) -> a
-  found(Passed, default) -> default
-  found(Falsified(as_found, _), _) -> as_found
+  # Returns the simplest input found that breaks the law, or `Error(Missing)`
+  # if none was.
+  simplest : Verdict(a) -> Result(a, [Missing])
+  simplest(verdict) -> verdict is (
+    Falsified(value) then Ok(value)
+    Passed | GaveUp(_) then Error(Missing)
+  )
+  expect check(.nat(1000), |n| n <= 100).simplest() == Ok(101)
+  expect check(.nat(1000), |n| n <= 1000).simplest() == Error(Missing)
 
-  # Returns the counterexample after shrinking, or `default` when the property
-  # held.
-  smallest : (Verdict(a), a) -> a
-  smallest(Passed, default) -> default
-  smallest(Falsified(_, minimal), _) -> minimal
+  equals : (Verdict(a), Verdict(a)) -> Bool where Equatable(a)
+  inspect : Verdict(a) -> Str where Printable(a)
 )
 
-# Replaces the failing value with its first candidate that still fails, until
-# every candidate passes. After 1000 steps it returns the value it has reached.
-proptest_minimize : (a, a -> Bool, a -> List(a), Nat) -> a
-proptest_minimize(value, _, _, 0) -> value
-proptest_minimize(value, prop, shrink, left) -> (
-  proptest_refute(shrink(value), prop) is Ok(smaller) else return value
-  proptest_minimize(smaller, prop, shrink, left - 1)
+# The settings that `check` uses: 100 inputs, from the seed 0.
+defaults : {inputs: Nat, seed: U64}
+defaults = {inputs: 100, seed: 0}
+
+# Checks a law against 100 inputs from the generator. Each run draws the same
+# inputs.
+#
+# A generator is a function that draws a value from a `Source`.
+check : (Source -> (a, Source), a -> Bool) -> Verdict(a)
+check(draw, law) -> check_with(defaults, draw, law)
+expect check(.list(20, .nat(100)), |xs| xs.reverse().reverse() == xs).passed()
+expect check(.list(20, .nat(100)), |xs| xs.reverse() == xs).simplest() == Ok([0, 1])
+
+# Checks a law with other settings than `check`. Another seed draws other
+# inputs.
+#
+# It gives up once it has rejected ten times as many inputs as it was to check.
+check_with : ({inputs: Nat, seed: U64}, Source -> (a, Source), a -> Bool) -> Verdict(a)
+check_with({inputs, seed}, draw, law) ->
+  trials(Pcg32.seed(seed), 0, inputs, inputs * 10, draw, law)
+expect check_with({inputs: 1000, *defaults}, .u8(), |n| n < 255).simplest() == Ok(255)
+
+# Returns the first inputs that a generator draws, to see what it covers.
+# Inputs that it rejects are left out.
+examples : (Source -> (a, Source), Nat) -> List(a)
+examples(draw, count) -> sampled(Pcg32.seed(defaults.seed), count, count * 10, draw, [])
+expect examples(.nat(5), 20).all(|n| n <= 5)
+
+# Each input has a generator of its own, seeded by the one before it, so what
+# one input draws does not shift the next.
+split : Pcg32 -> (Pcg32, Pcg32)
+split(state) -> (
+  (high, after_high) = state.next()
+  (low, after) = after_high.next()
+  (Pcg32.seed((U64.of_u32(high) << 32) | U64.of_u32(low)), after)
 )
 
-# Returns the first candidate that the property rejects, or `Error(Exhausted)`.
-proptest_refute : (List(a), a -> Bool) -> Result(a, [Exhausted])
-proptest_refute([], _) -> Error(Exhausted)
-proptest_refute([c, *rest], prop) ->
-  if prop(c) then proptest_refute(rest, prop) else Ok(c)
-
-# Draws a `Nat` from zero to `bound`, both included.
-gen_nat : (Pcg32, Nat) -> (Nat, Pcg32)
-gen_nat(state, bound) -> (
-  (value, next) = state.next()
-  (value.to_nat() % (bound + 1), next)
+trials :
+  (Pcg32, Nat, Nat, Nat, Source -> (a, Source), a -> Bool) -> Verdict(a)
+trials(_, _, 0, _, _, _) -> Passed
+trials(state, held, left, rejections, draw, law) -> (
+  (own, next) = split(state)
+  (value, source) = draw(fresh(own))
+  if is_rejected(source) & rejections <= 1 then GaveUp(held)
+  if is_rejected(source) then trials(next, held, left, rejections - 1, draw, law)
+  if law(value) then trials(next, held + 1, left - 1, rejections, draw, law)
+  else Falsified(shrink(recorded(source), value, draw, law))
 )
 
-# Draws a list of at most `longest` elements, each drawn by `element`.
-gen_list : (Pcg32, Nat, Pcg32 -> (a, Pcg32)) -> (List(a), Pcg32)
-gen_list(state, longest, element) -> (
-  (len, next) = gen_nat(state, longest)
-  proptest_elements(next, len, element)
+sampled : (Pcg32, Nat, Nat, Source -> (a, Source), List(a)) -> List(a)
+sampled(_, left, tries, _, drawn) if left == 0 | tries == 0 then drawn
+sampled(state, left, tries, draw, drawn) -> (
+  (own, next) = split(state)
+  (value, source) = draw(fresh(own))
+  if is_rejected(source) then sampled(next, left, tries - 1, draw, drawn)
+  else sampled(next, left - 1, tries - 1, draw, drawn.append(value))
 )
-
-proptest_elements : (Pcg32, Nat, Pcg32 -> (a, Pcg32)) -> (List(a), Pcg32)
-proptest_elements(state, 0, _) -> ([], state)
-proptest_elements(state, count, element) -> (
-  (head, after_head) = element(state)
-  (tail, after_tail) = proptest_elements(after_head, count - 1, element)
-  (tail.prepend(head), after_tail)
-)
-
-# Returns the candidates for a failing `Nat`: zero, half of it, and one less.
-# When every number from some point up fails, halving stops at less than twice
-# the smallest one, and subtracting one covers the rest.
-shrink_nat : Nat -> List(Nat)
-shrink_nat(0) -> []
-shrink_nat(n) -> [0, n / 2, n - 1]
-
-# Returns the candidates for a failing list: the list without each one of its
-# elements, and then the list with each element shrunk. The shorter lists come
-# first, so a counterexample loses elements before they shrink.
-shrink_list : (List(a), a -> List(a)) -> List(List(a))
-shrink_list(xs, element) ->
-  proptest_removals(xs).concat(proptest_pointwise(xs, element))
-
-proptest_removals : List(a) -> List(List(a))
-proptest_removals([]) -> []
-proptest_removals([h, *t]) -> proptest_removals(t).map(.prepend(h)).prepend(t)
-
-proptest_pointwise : (List(a), a -> List(a)) -> List(List(a))
-proptest_pointwise([], _) -> []
-proptest_pointwise([h, *t], element) -> element(h)
-  .map(|smaller| t.prepend(smaller))
-  .concat(proptest_pointwise(t, element).map(.prepend(h)))

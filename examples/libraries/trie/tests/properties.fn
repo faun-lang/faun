@@ -1,0 +1,45 @@
+# A trie agrees with a sorted map that has the same keys.
+
+package {uses: {trie: "../src/trie", proptest: "../../proptest/src/proptest"}}
+
+import trie {Trie}
+import proptest {check, Source}
+
+# Draws a short key from few letters, so that keys often repeat or begin others.
+key : Source -> (Str, Source)
+key(source) -> (
+  (letters, next) = source.list(4, .one_of("a", ["b", "é"]))
+  (letters.join(""), next)
+)
+
+entries : Source -> (List((Str, Nat)), Source)
+entries(source) -> source.list(20, .pair(key, .nat(9)))
+
+expect check(entries, |pairs|
+  Trie.of_list(pairs).to_list() == SortedMap.of_list(pairs).to_list()
+).passed()
+expect check(entries, |pairs|
+  Trie.of_list(pairs).size() == SortedMap.of_list(pairs).size()
+).passed()
+expect check(.pair(entries, key), |(pairs, wanted)|
+  Trie.of_list(pairs).get(wanted) == SortedMap.of_list(pairs).get(wanted)
+).passed()
+expect check(.pair(entries, key), |(pairs, gone)|
+  Trie.of_list(pairs).remove(gone).to_list()
+    == SortedMap.of_list(pairs).remove(gone).to_list()
+).passed()
+expect check(.pair(entries, key), |(pairs, prefix)|
+  Trie.of_list(pairs).with_prefix(prefix) == SortedMap.of_list(pairs)
+    .to_list()
+    .keep_if(|(stored, _)| stored.starts_with(prefix))
+).passed()
+expect check(.pair(entries, key), |(pairs, text)|
+  Trie.of_list(pairs).prefixes(text) == SortedMap.of_list(pairs)
+    .to_list()
+    .keep_if(|(stored, _)| text.starts_with(stored))
+).passed()
+
+# Removing every key leaves no nodes behind.
+expect check(entries, |pairs|
+  pairs.fold(Trie.of_list(pairs), |trie, (stored, _)| trie.remove(stored)).is_empty()
+).passed()

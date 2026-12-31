@@ -1,0 +1,99 @@
+# The values that each generator can draw.
+
+package {uses: {proptest: "../src/proptest"}}
+
+import proptest {check, check_with, defaults, examples, Verdict.*, Source}
+
+# Tests that every one of the first values is allowed, and that each wanted value
+# is among them.
+covers : (Source -> (a, Source), a -> Bool, List(a)) -> Bool where Equatable(a)
+covers(draw, is_allowed, wanted) -> (
+  drawn = examples(draw, 300)
+  drawn.all(is_allowed) & wanted.all(|value| drawn.contains(value))
+)
+
+draws_one : (Source -> (a, Source), a -> Bool) -> Bool
+draws_one(draw, test) -> examples(draw, 300).any(test)
+
+expect covers(.nat(7), |n| n <= 7, List.range(8))
+expect covers(.nat(0), |n| n == 0, [0])
+expect covers(.nat(1000000), |n| n <= 1000000, [0, 1, 999999, 1000000])
+  & draws_one(.nat(1000000), |n| 400000 < n & n < 600000)
+expect covers(.nat(1 << 200), |n| n <= 1 << 200, [0, 1 << 200])
+  & draws_one(.nat(1 << 200), |n| 1 << 100 < n & n < 1 << 190)
+
+expect covers(.int(-3, 4), |n| -3 <= n & n <= 4, [-3, -2, -1, 0, 1, 2, 3, 4])
+expect covers(.int(9, 5), |n| 5 <= n & n <= 9, [5, 6, 7, 8, 9])
+expect covers(.int(-9, -5), |n| -9 <= n & n <= -5, [-9, -8, -7, -6, -5])
+expect covers(.int(5, 5), |n| n == 5, [5])
+
+expect covers(.bool(), |_| True, [False, True])
+expect covers(.u8(), |_| True, [0, 1, 254, 255])
+expect covers(.u16(), |_| True, [0, 0xffff])
+expect covers(.u32(), |_| True, [0, 0xffffffff])
+expect covers(.u64(), |_| True, [0, 0xffffffffffffffff])
+expect covers(.f64(), |_| True, [0.0, F64.nan, F64.infinity, -F64.infinity])
+  & draws_one(.f64(), |x| x.is_finite() & x != x.truncate())
+
+expect covers(.str(3), |text| text.to_scalars().size() <= 3, [""])
+  & draws_one(.str(3), |text| Str.is_ascii(text.to_utf8()) & text.size() == 3)
+  & draws_one(.str(3), |text| text.size() > 6)
+
+expect covers(.one_of(1, [2, 3]), |n| 1 <= n & n <= 3, [1, 2, 3])
+expect covers(.one_of(1, []), |n| n == 1, [1])
+
+expect covers(.list(2, .bool()), |xs| xs.size() <= 2, [
+  [], [False], [True], [False, False], [False, True], [True, False], [True, True],
+])
+expect covers(.list(0, .bool()), .is_empty(), [[]])
+expect (
+  sizes = examples(.list(20, .bool()), 300).map(.size())
+  List.range(21).all(|size| sizes.contains(size))
+)
+
+expect covers(.shuffle([1, 2, 3]), |xs| xs.sort() == [1, 2, 3], [
+  [1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1],
+])
+
+# An input that cannot be drawn is never tested.
+expect covers(.find(.nat(100), |n| n % 2 == 0), |n| n % 2 == 0, [0, 100])
+expect check_with(
+  {inputs: 2, *defaults}, .find(.nat(100), |n| n > 100), |_| False
+) == GaveUp(0)
+expect examples(.find(.nat(100), |n| n > 100), 2) == []
+
+# An input may take 10,000 choices and no more.
+until_zero : Source -> (Nat, Source)
+until_zero(source) -> (
+  (choice, next) = source.nat(9)
+  if choice == 0 then (0, next) else until_zero(next)
+)
+
+after : (Source, Nat) -> Source
+after(source, 0) -> source
+after(source, count) -> (
+  (_, next) = source.nat(9)
+  after(next, count - 1)
+)
+
+# Draws a value that says whether its input is one choice too long.
+too_long : Source -> (Bool, Source)
+too_long(source) -> (
+  (is_too_long, next) = source.bool()
+  (is_too_long, after(next, if is_too_long then 10000 else 9999))
+)
+
+expect check(until_zero, |n| n == 0).passed()
+expect examples(.bool(), 2) == [True, False]
+expect examples(too_long, 1) == [False]
+
+# Another seed draws other inputs.
+draws_true_first : Nat -> Bool
+draws_true_first(seed) ->
+  check_with({inputs: 1, seed: U64.wrap(seed)}, .bool(), |drawn| drawn).passed()
+
+expect List.range(20).any(draws_true_first) & !List.range(20).all(draws_true_first)
+expect check_with({inputs: 0, *defaults}, .nat(1), |_| False) == Passed
+
+# A verdict shows the simplest input.
+expect "${check(.bool(), |_| False)}" == "Falsified(False)"

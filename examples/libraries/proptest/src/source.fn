@@ -1,0 +1,313 @@
+# Where generated values come from. Every value is built from choices, each a
+# number from zero to a limit. A choice of zero is always the simplest, so
+# lowering or deleting choices simplifies any value built from them.
+
+import random {Pcg32}
+
+export {Source, Choice, fresh, replayed, recorded, is_rejected}
+
+# A source of generated values. Each method returns a value and the source to
+# draw from next. To draw from the old one again repeats the draw.
+#
+# A generator is a function `Source -> (a, Source)`. A section such as
+# `.nat(100)` or `.list(20, .bool())` is one.
+#
+# An input that takes more than 10,000 choices is rejected, and each further draw
+# is the simplest one. So a recursive generator ends if its simplest draw does
+# not call it again. An element of a list takes one choice more than its value.
+Source : {input: Input, choices: List(Choice), rejected: Bool}.(
+  # Draws a number from zero to `limit`, both included.
+  #
+  # Small numbers and those near the limit are more likely than others.
+  # Shrinks towards zero.
+  nat : (Source, Nat) -> (Nat, Source)
+  nat(source, limit) -> choose(source, limit, skewed)
+
+  # Draws an integer between two bounds, both included, in either order.
+  #
+  # Shrinks towards zero, or towards the bound nearest to it.
+  int : (Source, Int, Int) -> (Int, Source)
+  int(source, first, second) -> (
+    low = first.min(second)
+    high = first.max(second)
+    if low >= 0 then above(source, low, low.distance(high))
+    if high <= 0 then below(source, high, low.distance(high))
+    else either_side(source, low.abs(), high.abs())
+  )
+
+  # Draws `True` or `False`. Shrinks to `False`.
+  bool : Source -> (Bool, Source)
+  bool(source) -> (
+    (choice, next) = choose(source, 1, uniform)
+    (choice == 1, next)
+  )
+
+  # Draws any `U8`. Shrinks towards zero, as do the other words.
+  u8 : Source -> (U8, Source)
+  u8(source) -> (
+    (value, next) = nat(source, 0xff)
+    (U8.wrap(value), next)
+  )
+
+  # Draws any `U16`.
+  u16 : Source -> (U16, Source)
+  u16(source) -> (
+    (value, next) = nat(source, 0xffff)
+    (U16.wrap(value), next)
+  )
+
+  # Draws any `U32`.
+  u32 : Source -> (U32, Source)
+  u32(source) -> (
+    (value, next) = nat(source, 0xffffffff)
+    (U32.wrap(value), next)
+  )
+
+  # Draws any `U64`.
+  u64 : Source -> (U64, Source)
+  u64(source) -> (
+    (value, next) = nat(source, 0xffffffffffffffff)
+    (U64.wrap(value), next)
+  )
+
+  # Draws any `F64`, the infinities and the NaN included.
+  #
+  # Half of the draws are whole numbers. Shrinks towards zero through them.
+  f64 : Source -> (F64, Source)
+  f64(source) -> (
+    (is_negative, after_sign) = bool(source)
+    (kind, after_kind) = choose(after_sign, 7, uniform)
+    (size, next) = magnitude(after_kind, kind)
+    (if is_negative then -size else size, next)
+  )
+
+  # Draws a text of at most `longest` Unicode scalars.
+  #
+  # Most are ASCII, and any scalar can occur. Shrinks towards a shorter text
+  # and towards the letter `a`.
+  str : (Source, Nat) -> (Str, Source)
+  str(source, longest) -> (
+    (scalars, next) = list(source, longest, scalar)
+    (Str.from_scalars(scalars).ok_or(""), next)
+  )
+
+  # Draws one of the values, each as likely as any other. Shrinks towards
+  # `first`.
+  one_of : (Source, a, List(a)) -> (a, Source)
+  one_of(source, first, others) -> (
+    (index, next) = choose(source, others.size(), uniform)
+    ([first, *others].get(index).ok_or(first), next)
+  )
+
+  # Draws a list of at most `longest` elements, each from `element`.
+  #
+  # Every size is as likely as any other. Shrinks towards a shorter list, and
+  # then shrinks the elements.
+  list : (Source, Nat, Source -> (a, Source)) -> (List(a), Source)
+  list(source, longest, element) -> (
+    (size, sized) = aimed(source, longest)
+    elements(sized, size, longest, element, [])
+  )
+
+  # Draws a pair, the first value from `first` and the second from `second`.
+  pair : (Source, Source -> (a, Source), Source -> (b, Source)) -> ((a, b), Source)
+  pair(source, first, second) -> (
+    (left, after_left) = first(source)
+    (right, next) = second(after_left)
+    ((left, right), next)
+  )
+
+  # Puts the elements in a random order. Shrinks towards the order given.
+  shuffle : (Source, List(a)) -> (List(a), Source)
+  shuffle(source, values) -> shuffled(source, values, 0)
+
+  # Draws from `draw` until a value passes the test.
+  #
+  # After 100 values that fail, it returns the last of them and rejects the
+  # whole input, which is then not tested. Where possible, build a value that
+  # passes instead: to draw an even number, double one.
+  find : (Source, Source -> (a, Source), a -> Bool) -> (a, Source)
+  find(source, draw, test) -> searched(source, draw, test, 99)
+
+  # Rejects the input being drawn, which is then not tested.
+  reject : Source -> Source
+  reject(source) -> Source({rejected: True, *source})
+)
+
+Choice = {value: Nat, limit: Nat}
+
+# Choices are random, or repeat a list of earlier ones. Past the end of the
+# list, and where a choice is above its limit, a replay uses the nearest one
+# that is allowed.
+Input : [Random(Pcg32), Replay(List(Choice))]
+
+fresh : Pcg32 -> Source
+fresh(state) -> Source({input: Random(state), choices: [], rejected: False})
+
+replayed : List(Choice) -> Source
+replayed(choices) -> Source({input: Replay(choices), choices: [], rejected: False})
+
+# Returns the choices made so far, in order.
+recorded : Source -> List(Choice)
+recorded(source) -> source.choices
+
+is_rejected : Source -> Bool
+is_rejected(source) -> source.rejected
+
+most_choices : Nat
+most_choices = 10000
+
+# Makes a choice from zero to `limit`. Where the input is random, `pick` draws
+# it.
+choose : (Source, Nat, (Pcg32, Nat) -> (Nat, Pcg32)) -> (Nat, Source)
+choose(source, limit, pick) -> (
+  position = source.choices.size()
+  if position >= most_choices return (0, source.reject())
+  (value, input) = source.input is (
+    Random(state) then (
+      (picked, after) = pick(state, limit)
+      (picked, Random(after))
+    )
+    Replay(earlier) then (
+      choice = earlier.get(position).ok_or({value: 0, limit})
+      (choice.value.min(limit), source.input)
+    )
+  )
+  choices = source.choices.append({value, limit})
+  (value, Source({input, choices, *source}))
+)
+
+# Draws a number from zero to `limit`, each almost equally likely. It draws 32
+# bits more than the limit has, so the bias is below one in 2^32.
+uniform : (Pcg32, Nat) -> (Nat, Pcg32)
+uniform(state, 0) -> (0, state)
+uniform(state, limit) -> (
+  (bits, after) = drawn_bits(state, limit, 0)
+  (bits % (limit + 1), after)
+)
+
+drawn_bits : (Pcg32, Nat, Nat) -> (Nat, Pcg32)
+drawn_bits(state, limit, bits) -> (
+  (word, after) = state.next()
+  longer = (bits << 32) + word.to_nat()
+  if limit == 0 then (longer, after) else drawn_bits(after, limit >> 32, longer)
+)
+
+# Draws a number from zero to `limit`. Mistakes are more common at small
+# numbers and near a limit, so half of the draws first choose a size in bits,
+# and one in eight is among the last few numbers.
+skewed : (Pcg32, Nat) -> (Nat, Pcg32)
+skewed(state, limit) -> (
+  (word, after) = state.next()
+  (word % 8).to_nat() is (
+    0 then (
+      (back, next) = uniform(after, limit.min(3))
+      (limit - back, next)
+    )
+    1..4 then (
+      (size, sized) = uniform(after, bit_size(limit, 0))
+      uniform(sized, limit.min((1 << size) - 1))
+    )
+    _ then uniform(after, limit)
+  )
+)
+
+bit_size : (Nat, Nat) -> Nat
+bit_size(0, size) -> size
+bit_size(n, size) -> bit_size(n >> 1, size + 1)
+
+above : (Source, Int, Nat) -> (Int, Source)
+above(source, low, width) -> (
+  (offset, next) = source.nat(width)
+  (low + Int.of_nat(offset), next)
+)
+
+below : (Source, Int, Nat) -> (Int, Source)
+below(source, high, width) -> (
+  (offset, next) = source.nat(width)
+  (high - Int.of_nat(offset), next)
+)
+
+either_side : (Source, Nat, Nat) -> (Int, Source)
+either_side(source, furthest_below, furthest_above) -> (
+  (is_below, next) = source.bool()
+  if is_below then below(next, 0, furthest_below)
+  else above(next, 0, furthest_above)
+)
+
+# Draws a float without its sign. Every kind makes one choice, and a kind below
+# 4 turns a large choice into a large number. So shrinking can go from an
+# infinity to a whole number.
+magnitude : (Source, Nat) -> (F64, Source)
+magnitude(source, 0..3) -> (
+  (size, next) = source.nat(1 << 53)
+  (F64.round_of_nat(size), next)
+)
+magnitude(source, 4) -> (
+  (choice, next) = choose(source, 1 << 53, uniform)
+  (if choice % 2 == 0 then F64.infinity else F64.nan, next)
+)
+magnitude(source, _) -> (
+  (bits, next) = choose(source, (1 << 63) - 1, uniform)
+  (F64.of_bits(U64.wrap(bits)), next)
+)
+
+# Draws a Unicode scalar: a small letter, any printable ASCII character or any
+# scalar at all.
+scalar : Source -> (Nat, Source)
+scalar(source) -> (
+  (kind, after_kind) = choose(source, 7, uniform)
+  kind is (
+    0..2 then (
+      (offset, next) = choose(after_kind, 25, uniform)
+      ('a' + offset, next)
+    )
+    3..5 then (
+      (offset, next) = choose(after_kind, 94, uniform)
+      (' ' + offset, next)
+    )
+    _ then (
+      (index, next) = after_kind.nat(0x10ffff - 0x800)
+      (if index < 0xd800 then index else index + 0x800, next)
+    )
+  )
+)
+
+# Draws the size to aim for in a new list, which is not recorded as a choice. A
+# replay has no aim, and its choices end the list.
+aimed : (Source, Nat) -> (Nat, Source)
+aimed(source, longest) -> source.input is (
+  Random(state) then (
+    (size, after) = uniform(state, longest)
+    (size, Source({input: Random(after), *source}))
+  )
+  Replay(_) then (longest, source)
+)
+
+# Before each element, a choice of one continues the list and zero ends it.
+# Deleting that one and the element's own choices then removes the element.
+elements :
+  (Source, Nat, Nat, Source -> (a, Source), List(a)) -> (List(a), Source)
+elements(source, _, 0, _, drawn) -> (drawn, source)
+elements(source, aim, left, element, drawn) -> (
+  (continues, after) = choose(source, 1, |state, _| (aim.min(1), state))
+  if continues == 0 return (drawn, after)
+  (value, next) = element(after)
+  elements(next, aim - 1, left - 1, element, drawn.append(value))
+)
+
+# Swaps each element with itself or a later one.
+shuffled : (Source, List(a), Nat) -> (List(a), Source)
+shuffled(source, values, index) if index + 1 >= values.size() then (values, source)
+shuffled(source, values, index) -> (
+  (distance, next) = choose(source, values.size() - 1 - index, uniform)
+  shuffled(next, values.swap(index, index + distance), index + 1)
+)
+
+searched : (Source, Source -> (a, Source), a -> Bool, Nat) -> (a, Source)
+searched(source, draw, test, left) -> (
+  (value, next) = draw(source)
+  if test(value) return (value, next)
+  if left == 0 return (value, next.reject())
+  searched(next, draw, test, left - 1)
+)

@@ -1,0 +1,85 @@
+# The simplest input that breaks each law is known, and shrinking finds it.
+
+package {uses: {proptest: "../src/proptest"}}
+
+import proptest {check, check_with, Source}
+
+# Shrinks failures from five seeds, and tests that each ends at `expected`.
+always_finds : (Source -> (a, Source), a -> Bool, a) -> Bool where Equatable(a)
+always_finds(draw, law, expected) -> List.range(5).all(|seed|
+  check_with({inputs: 1000, seed: U64.wrap(seed)}, draw, law).simplest() == Ok(expected)
+)
+
+expect always_finds(.nat(1000000), |n| n < 777, 777)
+expect always_finds(.u64(), |n| n < 0x123456789abcdef0, 0x123456789abcdef0)
+expect always_finds(.int(-1000, 1000), |n| n > -42, -42)
+expect always_finds(.int(-1000, 1000), |n| n < 42, 42)
+expect always_finds(.int(10, 1000), |_| False, 10)
+expect always_finds(.int(-1000, -10), |_| False, -10)
+expect always_finds(.bool(), |_| False, False)
+expect always_finds(.f64(), |x| x < 1000.5, 1001.0)
+expect always_finds(.f64(), |x| !x.is_nan(), F64.nan)
+expect always_finds(.one_of("a", ["b", "c"]), |text| text == "a", "b")
+
+# Lists get shorter, and then their elements smaller.
+expect always_finds(.list(50, .nat(1000)), |xs| xs.size() < 5, [0, 0, 0, 0, 0])
+expect always_finds(.list(50, .nat(1000)), |xs| xs.all(|x| x < 500), [500])
+expect always_finds(.list(20, .nat(100)), |xs| xs.sort() == xs, [1, 0])
+expect always_finds(.list(5, .list(5, .nat(9))), |xs| xs.flatten().size() < 3, [[0, 0, 0]])
+expect always_finds(.str(30), |text| !text.to_utf8().contains('z'), "z")
+expect always_finds(.str(30), |text| text.to_scalars().size() < 3, "aaa")
+
+# Both copies of a repeated element shrink together.
+expect always_finds(.list(20, .nat(50)), |xs| Set.of_list(xs).size() == xs.size(), [0, 0])
+
+# Part of one number moves to the other.
+expect always_finds(
+  .pair(.nat(1000), .nat(1000)), |(x, y)| x + y <= 1000, (1, 1000)
+)
+expect always_finds(.list(20, .nat(1000)), |xs| xs.sum() <= 1000, [1, 1000])
+
+# A shuffle returns towards the order it was given.
+expect always_finds(.shuffle([1, 2, 3, 4]), |_| False, [1, 2, 3, 4])
+
+# Only some numbers break the law, so the search cannot rely on their order.
+expect always_finds(.nat(100000), |n| n < 1000 | n % 10 != 4, 1004)
+
+# The simplest input still passes the test it was drawn with.
+expect always_finds(.find(.nat(1000), |n| n % 7 == 3), |n| n < 100, 101)
+
+Tree : [Leaf(Nat), Branch(Tree, Tree)].(
+  # The simplest draw is a leaf, so the limit on choices ends the recursion.
+  any : Source -> (Tree, Source)
+  any(source) -> (
+    (is_branch, next) = source.bool()
+    if is_branch then branch(next) else leaf(next)
+  )
+
+  leaf : Source -> (Tree, Source)
+  leaf(source) -> (
+    (value, next) = source.nat(100)
+    (Leaf(value), next)
+  )
+
+  branch : Source -> (Tree, Source)
+  branch(source) -> (
+    (left, after) = any(source)
+    (right, next) = any(after)
+    (Branch(left, right), next)
+  )
+
+  sum : Tree -> Nat
+  sum(Leaf(value)) -> value
+  sum(Branch(left, right)) -> left.sum() + right.sum()
+
+  equals : (Tree, Tree) -> Bool
+  inspect : Tree -> Str
+)
+
+expect always_finds(Tree.any, |tree| tree.sum() < 150, Branch(Leaf(50), Leaf(100)))
+
+expect always_finds(.list(40, .u64()), |xs| xs.all(|x| x < 1000), [1000])
+
+# A large input shrinks as far as a small one.
+expect check(.list(300, .bool()), |xs| xs.size() < 50).simplest()
+  == Ok(List.repeat(False, 50))

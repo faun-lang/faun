@@ -1,0 +1,183 @@
+# Finds a simpler input that still fails, by changing the choices it was built
+# from and building it again. The design is that of Hypothesis: MacIver and
+# Donaldson, "Test-Case Reduction via Test-Case Generation" (2020).
+
+import source {Source, Choice, replayed, recorded, is_rejected}
+
+export {shrink}
+
+# The simplest failure so far, and how many more choices may be made. Counting
+# choices, and not inputs, keeps the time alike for small and large inputs.
+Best(a) = {choices: List(Choice), value: a, left: Nat}
+
+# Returns the simplest failing value found. `choices` built `value`, which
+# fails the law.
+shrink : (List(Choice), a, Source -> (a, Source), a -> Bool) -> a
+shrink(choices, value, draw, law) ->
+  rounds({choices, value, left: 10000000}, draw, law).value
+
+# Repeats every pass until none of them finds a simpler failure. The first two
+# need few attempts, so a large input gets smaller before the others start.
+rounds : (Best(a), Source -> (a, Source), a -> Bool) -> Best(a)
+rounds(best, draw, law) -> (
+  after = pass_halve(best, best.choices.size() / 2, 0, draw, law)
+  after = pass_lower(after, 0, draw, law)
+  after = pass_delete(after, 0, 8, draw, law)
+  after = pass_lower_equal(after, 0, draw, law)
+  after = pass_move(after, 0, 1, draw, law)
+  if after.left == 0 | after.choices == best.choices then after
+  else rounds(after, draw, law)
+)
+
+# Builds a value from the choices, and keeps it if it fails and is simpler.
+# Every step makes the choices simpler, so shrinking ends.
+try : (Best(a), List(Choice), Source -> (a, Source), a -> Bool) -> Best(a)
+try(best is {left: 0, *}, _, _, _) -> best
+try(best, candidate, draw, law) -> (
+  if !is_simpler(candidate, best.choices) return best
+  (value, source) = draw(replayed(candidate))
+  choices = recorded(source)
+  spent = {left: best.left - choices.size() - 1, *best}
+  if is_rejected(source) | !is_simpler(choices, best.choices) | law(value) then spent
+  else {choices, value, left: spent.left}
+)
+
+# Fewer choices are simpler, and then the first smaller choice decides.
+is_simpler : (List(Choice), List(Choice)) -> Bool
+is_simpler(xs, ys) ->
+  xs.size() < ys.size() | xs.size() == ys.size() & is_before(xs, ys)
+
+is_before : (List(Choice), List(Choice)) -> Bool
+is_before([x, *xs], [y, *ys]) ->
+  x.value < y.value | x.value == y.value & is_before(xs, ys)
+is_before(_, _) -> False
+
+# Deletes half of the choices, then quarters, and so on. In a tree, the choices
+# after a deleted start are those of a smaller tree.
+pass_halve : (Best(a), Nat, Nat, Source -> (a, Source), a -> Bool) -> Best(a)
+pass_halve(best, size, _, _, _) if size <= 8 | best.left == 0 then best
+pass_halve(best, size, start, draw, law) if start >= best.choices.size() then
+  pass_halve(best, size.min(best.choices.size()) / 2, 0, draw, law)
+pass_halve(best, size, start, draw, law) -> (
+  (is_deleted, after) = delete(best, start, size, draw, law)
+  pass_halve(after, size, if is_deleted then start else start + size, draw, law)
+)
+
+# Deletes up to eight choices at each place, since an element may have any
+# number of them.
+pass_delete : (Best(a), Nat, Nat, Source -> (a, Source), a -> Bool) -> Best(a)
+pass_delete(best, start, _, _, _)
+  if start >= best.choices.size() | best.left == 0 then best
+pass_delete(best, start, 0, draw, law) -> pass_delete(best, start + 1, 8, draw, law)
+pass_delete(best, start, size, draw, law) -> (
+  (is_deleted, after) = delete(best, start, size, draw, law)
+  pass_delete(after, start, if is_deleted then size else size - 1, draw, law)
+)
+
+# Deletes a run of choices, and returns whether that left fewer. A draw may
+# replace them with zeros. That would lower choices before `pass_lower` could
+# try each alone, so it does not count.
+delete :
+  (Best(a), Nat, Nat, Source -> (a, Source), a -> Bool) -> (Bool, Best(a))
+delete(best, start, size, draw, law) -> (
+  (before, rest) = best.choices.split_at(start)
+  after = try(best, before.concat(rest.drop(size)), draw, law)
+  if after.choices.size() < best.choices.size() then (True, after)
+  else (False, {left: after.left, *best})
+)
+
+# Lowers every choice at once that equals another, for a law that fails only
+# where two values are the same. Choices with other limits mean something else.
+pass_lower_equal : (Best(a), Nat, Source -> (a, Source), a -> Bool) -> Best(a)
+pass_lower_equal(best, index, draw, law) -> (
+  best.choices.get(index) is Ok(choice) else return best
+  (before, from_here) = best.choices.split_at(index)
+  repeats = !before.contains(choice) & from_here.drop(1).contains(choice)
+  after = if repeats then lowest(best, Each(choice), choice.value, draw, law) else best
+  pass_lower_equal(after, index + 1, draw, law)
+)
+
+# Lowers each choice alone.
+pass_lower : (Best(a), Nat, Source -> (a, Source), a -> Bool) -> Best(a)
+pass_lower(best, index, draw, law) -> (
+  best.choices.get(index) is Ok(choice) else return best
+  after = lowest(best, At(index), choice.value, draw, law)
+  pass_lower(after, index + 1, draw, law)
+)
+
+# Lowers each choice and raises one of the four after it by as much, for a law
+# that fails only where a sum is large.
+pass_move : (Best(a), Nat, Nat, Source -> (a, Source), a -> Bool) -> Best(a)
+pass_move(best, index, 5, draw, law) -> pass_move(best, index + 1, 1, draw, law)
+pass_move(best, index, distance, draw, law) -> (
+  best.choices.get(index) is Ok(choice) else return best
+  best.choices.get(index + distance) is Ok(later)
+    else return pass_move(best, index, distance + 1, draw, law)
+  move = Move(index, index + distance, choice.value + later.value)
+  after = lowest(best, move, choice.value, draw, law)
+  pass_move(after, index, distance + 1, draw, law)
+)
+
+Change : [At(Nat), Each(Choice), Move(Nat, Nat, Nat)].(
+  # Returns the choices with the changed one set to `lower`.
+  apply : (Change, List(Choice), Nat) -> List(Choice)
+  apply(At(index), choices, lower) ->
+    choices.update(index, |choice| {value: lower, *choice})
+  apply(Each(repeated), choices, lower) -> choices.map(|choice|
+    if choice == repeated then {value: lower, *choice} else choice
+  )
+  apply(Move(index, later, sum), choices, lower) -> choices
+    .update(index, |choice| {value: lower, *choice})
+    .update(later, |choice| {value: sum - lower, *choice})
+)
+
+# Finds how low a change can go from `value`: first zero, then a binary search,
+# and then steps of 2 to 10. The binary search assumes that every number above a
+# failing one fails too. The steps are for laws where only some do, such as the
+# even ones.
+lowest : (Best(a), Change, Nat, Source -> (a, Source), a -> Bool) -> Best(a)
+lowest(best, _, 0, _, _) -> best
+lowest(best, change, value, draw, law) -> (
+  base = best.choices
+  (at_zero, zeroed) = attempt(best, base, change, 0, draw, law)
+  if at_zero return zeroed
+  (found, low) = bisected(zeroed, base, change, {step: 1, offset: 0}, 0, value, draw, law)
+  stepped(found, base, change, 2, low, draw, law)
+)
+
+# Tries one value for a change, and returns whether it still fails.
+attempt :
+  (Best(a), List(Choice), Change, Nat, Source -> (a, Source), a -> Bool)
+  -> (Bool, Best(a))
+attempt(best, base, change, value, draw, law) -> (
+  after = try(best, change.apply(base, value), draw, law)
+  (after.choices != best.choices, after)
+)
+
+# Searches the numbers `offset + step * n`, where `n` is above `low`, which
+# passes, and up to `high`, which fails. Returns the lowest number found.
+bisected :
+  (Best(a), List(Choice), Change, {step: Nat, offset: Nat}, Nat, Nat,
+    Source -> (a, Source), a -> Bool)
+  -> (Best(a), Nat)
+bisected(best, _, _, {step, offset}, low, high, _, _)
+  if high <= low + 1 | best.left == 0 then (best, offset + step * high)
+bisected(best, base, change, scale is {step, offset}, low, high, draw, law) -> (
+  middle = (low + high) / 2
+  (fails, after) = attempt(best, base, change, offset + step * middle, draw, law)
+  if fails then bisected(after, base, change, scale, low, middle, draw, law)
+  else bisected(after, base, change, scale, middle, high, draw, law)
+)
+
+# Goes down from `value`, which fails, in steps of each size up to 10.
+stepped :
+  (Best(a), List(Choice), Change, Nat, Nat, Source -> (a, Source), a -> Bool)
+  -> Best(a)
+stepped(best, _, _, step, value, _, _) if step > 10 | step > value then best
+stepped(best, base, change, step, value, draw, law) -> (
+  (fails, after) = attempt(best, base, change, value - step, draw, law)
+  if !fails return stepped(after, base, change, step + 1, value, draw, law)
+  scale = {step, offset: value % step}
+  (found, lower) = bisected(after, base, change, scale, 0, value / step - 1, draw, law)
+  stepped(found, base, change, step + 1, lower, draw, law)
+)

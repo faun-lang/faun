@@ -1,62 +1,34 @@
-# Tests two laws that hold and one that does not. The random draw that breaks
-# "every number is at most 100" can be any larger number, but shrinking reduces
-# it to 101, the smallest one that fails.
+# Tests two laws that hold and one that does not, on a generator of its own.
 
-package {uses: {proptest: "../src/proptest", random: "../../random/src/random"}}
+package {uses: {proptest: "../src/proptest"}}
 
-import proptest {Verdict, gen_nat, gen_list, shrink_nat, shrink_list}
-import random {Pcg32}
+import proptest {check, Source}
 
-# Reversing a list twice returns the original.
-reverse_twice_is_identity : List(Nat) -> Bool
-reverse_twice_is_identity(xs) -> xs.reverse().reverse() == xs
+# Joins the words with commas, and does not escape a comma inside one.
+joined : List(Str) -> Str
+joined(words) -> words.join(",")
 
-# The size of two concatenated lists is the sum of their sizes.
-len_of_extend_is_sum : (List(Nat), List(Nat)) -> Bool
-len_of_extend_is_sum(xs, ys) -> xs.concat(ys).size() == xs.size() + ys.size()
-
-# A false claim, which fails for every number from 101 up.
-at_most_one_hundred : Nat -> Bool
-at_most_one_hundred(n) -> n <= 100
-
-# `forall` tests one value, so a law about two lists takes a pair.
-pair_len_sum : ((List(Nat), List(Nat))) -> Bool
-pair_len_sum((xs, ys)) -> len_of_extend_is_sum(xs, ys)
-
-# Returns no smaller values, so a counterexample is reported as it was drawn.
-no_shrinks : a -> List(a)
-no_shrinks(_) -> []
-
-nats : Pcg32 -> (Nat, Pcg32)
-nats(state) -> gen_nat(state, 1000)
-
-nat_lists : Pcg32 -> (List(Nat), Pcg32)
-nat_lists(state) -> gen_list(state, 6, draw_small_nat)
-
-draw_small_nat : Pcg32 -> (Nat, Pcg32)
-draw_small_nat(s) -> gen_nat(s, 20)
-
-nat_list_shrinks : List(Nat) -> List(List(Nat))
-nat_list_shrinks(xs) -> shrink_list(xs, shrink_nat)
-
-# Draws a pair of lists. A law about any number of values can be tested in this
-# way.
-nat_list_pairs : Pcg32 -> ((List(Nat), List(Nat)), Pcg32)
-nat_list_pairs(state) -> (
-  (xs, after_xs) = nat_lists(state)
-  (ys, after_ys) = nat_lists(after_xs)
-  ((xs, ys), after_ys)
+# Draws a price in cents and a quantity.
+order : Source -> ({cents: Nat, quantity: Nat}, Source)
+order(source) -> (
+  (cents, after_cents) = source.nat(100000)
+  (quantity, next) = after_cents.nat(20)
+  ({cents, quantity}, next)
 )
 
-expect Verdict.forall(
-  30, Pcg32.seed(7), nat_lists, reverse_twice_is_identity, nat_list_shrinks
+# Reversing a list twice returns the original.
+expect check(.list(20, .nat(100)), |xs| xs.reverse().reverse() == xs).passed()
+
+expect check(order, |{cents, quantity}|
+  cents * quantity == List.repeat(cents, quantity).sum()
 ).passed()
 
-expect Verdict.forall(
-  30, Pcg32.seed(11), nat_list_pairs, pair_len_sum, no_shrinks
-).passed()
+# Splitting does not undo joining. The simplest words that show it are none,
+# since splitting the empty text gives one empty word.
+expect check(.list(5, .str(8)), |words| joined(words).split(",") == words)
+  .simplest() == Ok([])
 
-# Shrinking reduces the counterexample to 101, whichever number was drawn.
-expect Verdict.forall(30, Pcg32.seed(7), nats, at_most_one_hundred, shrink_nat)
-  .smallest(0)
-  .equals(101)
+# With at least one word, it is a word that has a comma.
+expect check(.pair(.str(8), .list(5, .str(8))), |(first, others)|
+  joined([first, *others]).split(",") == [first, *others]
+).simplest() == Ok((",", []))
