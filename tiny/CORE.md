@@ -406,6 +406,9 @@ where the part starts. Both inputs to `zip` and `map2` can start partway
 through a list. Even if a part has a name, the compiler can remove the
 copy when the last use is gone. Sorting and `keep_while` still use a copy.
 
+Comparing part of a list, as in `xs.keep(n) == word`, also reads it in place.
+If both sides are parts, the compiler copies only one.
+
 For `(front, rest) = xs.split_at(n)`, both halves use the same boundary,
 the smaller of `n` and the length of `xs`. The [builder](src/builder.rs)
 and [inliner](src/inline.rs) can then recognize `rest.concat(front)` as

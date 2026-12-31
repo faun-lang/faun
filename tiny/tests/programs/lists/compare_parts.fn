@@ -1,0 +1,41 @@
+# run: 0, 1, 2, 3, 6, 9, 2305843009213693960
+# Compare part of a list with another one, without a copy of that part.
+
+token : (List(U8), Str) -> Str
+token(text, word) ->
+  if text.keep(word.size()) == word.to_utf8() then "yes" else "no"
+
+show : Bool -> Str
+show(found) -> if found then "1" else "0"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  text = "let value"
+  bytes = text.to_utf8()
+  words = List.range(9).map(|i| U32.wrap(i * i))
+  flags = words.map(|word| word > 9)
+  rows = List.range(4).map(|i| {x: U64.wrap(i), y: U64.wrap(i + 1)})
+  tests = [
+    bytes.keep(n) == "let".to_utf8(),
+    "let".to_utf8() == bytes.keep(n),
+    bytes.keep(n) != bytes,
+    bytes.drop(n) == " value".to_utf8(),
+    bytes.slice(n, 2) == "va".to_utf8(),
+    bytes.slice(n, n) == [],
+    bytes.keep(n) == bytes.drop(9 - n),
+    words.keep(n) == [0, 1],
+    words.slice(n, 2) == [9, 16],
+    words.drop(n) == [36, 49, 64],
+    flags.drop(n) == [True, True, True],
+    rows.keep(n) == [{x: 0, y: 1}, {x: 1, y: 2}],
+    text.starts_with("let"),
+    text.ends_with("value"),
+    text.ends_with("a longer text"),
+  ]
+  # The rest of the function can still read the part.
+  front = bytes.keep(n)
+  kept = if front == "l".to_utf8() then front.append('!') else front
+  shown = tests.map(show).join("")
+  tokens = token(bytes, "let").concat(token(bytes, "lot"))
+  "${shown} ${tokens} ${kept.size()}"
+))

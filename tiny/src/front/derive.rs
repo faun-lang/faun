@@ -265,20 +265,29 @@ impl<'a> Front<'a, '_> {
         }
         if types[0] == TEXT {
             self.types.unify(types[1], TEXT)?;
-            return Some(self.ssa.host(Host::EqualWords, &[a.0, b.0], BOOL));
+            return Some(self.equal_words(a.0, b.0));
         }
         if matches!(types[0], INTS..=NUMS) || word_equality(types[0]) {
             let ty = self.types.common(a.1, b.1)?;
-            let routine = if word_equality(ty) {
-                Host::EqualWords
-            } else {
-                Host::EqualNumbers
-            };
-            return Some(self.ssa.host(routine, &[a.0, b.0], BOOL));
+            if word_equality(ty) {
+                return Some(self.equal_words(a.0, b.0));
+            }
+            return Some(self.ssa.host(Host::EqualNumbers, &[a.0, b.0], BOOL));
         }
         let (v, t) = self.call_derived(Derived::Equals, a, b)?;
         self.types.unify(t, BOOL)?;
         Some(v)
+    }
+
+    /// Compare part of a list where it is, as in `xs.keep(2) == ys`.
+    fn equal_words(&mut self, a: Val, b: Val) -> Val {
+        for (part, other) in [(a, b), (b, a)] {
+            if let Some((list, start, count)) = self.ssa.part(part, true) {
+                let args = [list, start, count, other];
+                return self.ssa.host(Host::EqualPart, &args, BOOL);
+            }
+        }
+        self.ssa.host(Host::EqualWords, &[a, b], BOOL)
     }
 
     /// All error sets share a layout. Only the tags of the two operands
