@@ -399,7 +399,7 @@ impl<'a> Front<'a, '_> {
         grows: Option<DefId>,
         open: u16,
     ) -> Option<()> {
-        use crate::check::{END_LIST, INTS, TEXT, TEXTS};
+        use crate::check::{END_LIST, TEXT, TEXTS};
         use crate::standard::{lookup, ty};
         let t = self.types.template(t);
         let name = bound.name;
@@ -415,7 +415,7 @@ impl<'a> Front<'a, '_> {
             let entry = match t {
                 crate::check::HOST => lookup(ty::HOST, name),
                 TEXT => lookup(ty::STR, name),
-                INTS..=END_LIST | TEXTS => lookup(ty::LIST, name),
+                TEXTS..=END_LIST => lookup(ty::LIST, name),
                 RESULT => lookup(ty::RESULT, name),
                 _ if self.unknown(t) => return Some(()),
                 _ => self.numeric_entry(t, name),

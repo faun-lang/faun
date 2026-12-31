@@ -14,13 +14,14 @@ macro_rules! tags {
     };
 }
 // No value has the type NOTHING, which is `[]`. Any other type fits it.
-tags!(1; RANGE, EMPTY, TEXT, TEXTS, STATUS, NOTHING, HOST, FAILED);
+tags!(1; RANGE, EMPTY, STATUS, NOTHING, HOST, FAILED);
 
 // Each layer, starting at the element itself, has one slot per
 // scalar type and record layout. Wrapping a type adds one stride.
-tags!(FAILED + 1; INT, NAT, U8, U16, U32, U64, NUM, F64, BOOL, RECORD);
+tags!(FAILED + 1; TEXT, INT, NAT, U8, U16, U32, U64, NUM, F64, BOOL, RECORD);
 pub(super) const END_RECORD: Ty = RECORD + 2047;
-pub(super) const STRIDE: Ty = END_RECORD + 1 - INT;
+pub(super) const STRIDE: Ty = END_RECORD + 1 - TEXT;
+pub(super) const TEXTS: Ty = TEXT + STRIDE;
 pub(super) const INTS: Ty = INT + STRIDE;
 pub(super) const NATS: Ty = NAT + STRIDE;
 pub(super) const BYTES: Ty = U8 + STRIDE;
@@ -31,7 +32,7 @@ pub(super) const NUMS: Ty = NUM + STRIDE;
 pub(super) const FLAGS: Ty = BOOL + STRIDE;
 pub(super) const RECORDS: Ty = RECORD + STRIDE;
 pub(super) const END_RECORDS: Ty = END_RECORD + STRIDE;
-pub(super) const END_LIST: Ty = INTS + 4 * STRIDE - 1;
+pub(super) const END_LIST: Ty = TEXTS + 4 * STRIDE - 1;
 pub(super) const ROWS: Ty = END_LIST + 1;
 /// A result has the tag of its value plus this. -1 stands for an error.
 pub(super) const TRY: Ty = ROWS + 1;
@@ -87,8 +88,7 @@ pub(super) const fn item(t: Ty) -> Option<Ty> {
     Some(match t {
         ROWS => EMPTY,
         RANGE => NAT,
-        TEXTS => TEXT,
-        INTS..=END_LIST => t - STRIDE,
+        TEXTS..=END_LIST => t - STRIDE,
         _ => return None,
     })
 }
@@ -96,8 +96,7 @@ pub(super) const fn item(t: Ty) -> Option<Ty> {
 pub(super) const fn list_of(t: Ty) -> Option<Ty> {
     Some(match t {
         EMPTY => ROWS,
-        TEXT => TEXTS,
-        INT..=END_LIST if t + STRIDE <= END_LIST => t + STRIDE,
+        TEXT..=END_LIST if t + STRIDE <= END_LIST => t + STRIDE,
         _ => return None,
     })
 }
@@ -138,7 +137,7 @@ pub(super) const fn scalar(t: Ty) -> bool {
 /// A list without its outer layers, and how many it had.
 pub(super) const fn inner(t: Ty) -> Option<(Ty, Ty)> {
     match t {
-        INTS..=END_LIST => Some((INTS + (t - INTS) % STRIDE, (t - INTS) / STRIDE)),
+        TEXTS..=END_LIST => Some((TEXTS + (t - TEXTS) % STRIDE, (t - TEXTS) / STRIDE)),
         _ => None,
     }
 }
@@ -155,7 +154,7 @@ pub(super) const fn word_equality(t: Ty) -> bool {
 pub(super) const fn result(t: Ty) -> Option<Ty> {
     Some(match t {
         NUM => TRY_NAT,
-        NAT | U8 | U16 | U32 | BOOL | TEXT | TEXTS | RECORD..=END_LIST => TRY + t,
+        NAT | U8 | U16 | U32 | BOOL | TEXT | RECORD..=END_LIST => TRY + t,
         _ => return None,
     })
 }
@@ -738,8 +737,8 @@ impl Types {
             NUM if integer(low) => return Some(low),
             TRY..=LAST | FAILED => "incompatible result",
             _ if high == NOTHING => return Some(low),
-            HOST => "cannot mix a Host and another type",
-            TEXT..=STATUS => "incompatible text or stream type",
+            _ if low == HOST || high == HOST => "cannot mix a Host and another type",
+            TEXT | TEXTS | STATUS => "incompatible text or stream type",
             F64 => "expected F64",
             RECORD..=END_RECORD => "expected a record",
             RANGE | INTS..=ROWS | EMPTY => "incompatible list types",
@@ -782,7 +781,7 @@ impl Types {
 
     // A constraint on a forward call can be checked once the callee is read.
     fn require(&mut self, t: Ty, need: Need) -> Option<()> {
-        let pointer = matches!(t, RECORD..=ROWS | EMPTY | TEXT..=STATUS |
+        let pointer = matches!(t, RECORD..=ROWS | EMPTY | TEXT | STATUS |
             TRY..=LAST | OPEN..);
         match need {
             Need::Signed if t == INT => (),

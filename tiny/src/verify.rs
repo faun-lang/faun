@@ -107,13 +107,13 @@ fn tuples(a: Ty, b: Ty) -> bool {
 /// The layout of the innermost lists, and how many lists hold them. A string
 /// is a list of its bytes.
 fn layers(t: Ty) -> Option<(Ty, Ty)> {
-    let t = match payload(t).unwrap_or(t) {
-        TEXT => BYTES,
-        TEXTS => BYTES + STRIDE,
-        t => t,
-    };
+    let t = payload(t).unwrap_or(t);
+    if t == TEXT {
+        return Some((BYTES, 0));
+    }
     let (t, n) = inner(t)?;
     let t = match t {
+        TEXTS => return Some((BYTES, n + 1)),
         INTS | NATS => NATS,
         t => t,
     };
@@ -121,7 +121,7 @@ fn layers(t: Ty) -> Option<(Ty, Ty)> {
 }
 
 fn list(t: Ty) -> bool {
-    matches!(payload(t).unwrap_or(t), INTS..=ROWS | EMPTY | TEXT | TEXTS | PACKED..=END_PACKED)
+    matches!(payload(t).unwrap_or(t), TEXTS..=ROWS | EMPTY | TEXT | PACKED..=END_PACKED)
 }
 
 fn packed(t: Ty) -> bool {

@@ -1,0 +1,10 @@
+sizes : List(List(Str)) -> List(Nat)
+sizes(rows) -> rows.map(.map(.trim().size()).fold(0, Nat.add))
+
+main!(host) -> host.run!(|{args}| (
+  s = " ${args.size()} "
+  rows = [[s, " two "], [], ["  "]]
+  sizes = sizes(rows)
+  copies = [rows, rows]
+  "${sizes} ${copies}"
+))

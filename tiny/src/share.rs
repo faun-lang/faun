@@ -4,7 +4,7 @@
 use crate::{
     Emitter,
     check::item,
-    check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, TEXTS, Ty, payload},
+    check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, Ty, payload},
     loans::{Loans, Owner, takes},
     range::{Range, Results, bound},
     ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
@@ -13,7 +13,7 @@ use crate::{
 pub(crate) fn managed(t: Ty) -> bool {
     matches!(
         payload(t).unwrap_or(t),
-        EMPTY | TEXT | TEXTS | RECORD..=ROWS | PACKED..=END_PACKED
+        EMPTY | TEXT | RECORD..=ROWS | PACKED..=END_PACKED
     )
 }
 
