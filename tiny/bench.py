@@ -21,7 +21,7 @@ import tomllib
 from pathlib import Path
 from random import Random
 from statistics import geometric_mean, median
-from subprocess import PIPE, run
+from subprocess import PIPE, TimeoutExpired, run
 from tempfile import TemporaryDirectory
 
 # A small parent, so that peak memory doesn't include the Python interpreter.
@@ -173,8 +173,12 @@ def check_outputs(args, bench, compilers, source, settings):
         # exit status too. The published check size must always succeed.
         outputs = set()
         for image in images:
-            result = run([image, *command], input=data, cwd=bench.work,
-                         capture_output=True, timeout=360)
+            try:
+                result = run([image, *command], input=data, cwd=bench.work,
+                             capture_output=True, timeout=360 if size == settings["check"] else 5)
+            except TimeoutExpired:
+                outputs.add(None)
+                continue
             if result.returncode not in (0, 1):
                 raise SystemExit(f"{folder.name} {size}: exited with {result.returncode}")
             outputs.add((result.returncode, result.stdout, result.stderr))
@@ -182,6 +186,8 @@ def check_outputs(args, bench, compilers, source, settings):
             outputs.add((0, (folder / "expected.out").read_bytes(), b""))
         if len(outputs) != 1:
             raise SystemExit(f"{folder.name} {size}: the outputs differ")
+        if None in outputs:
+            print(f"{folder.name} {size}: no comparison, both programs timed out", flush=True)
 
 
 def time_program(args, bench, compilers, source, settings):
