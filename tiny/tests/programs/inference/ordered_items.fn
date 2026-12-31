@@ -11,3 +11,8 @@ main!(h) -> h.run!(|_| (
   d = named([1])
   "${a} ${b} ${c} ${d} ${[] == []}"
 ))
+
+expect [].sum() + 1 == 1
+expect [].min().ok_or(True)
+expect [].sort_on(|x| x).append(1) == [1]
+expect [].sort_on(|_| 1).size() == 0

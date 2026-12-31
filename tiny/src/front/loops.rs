@@ -193,10 +193,6 @@ impl<'a> Front<'a, '_> {
         let name = self.take(Ident).or_else(|| self.take(EffectIdent))?;
         self.eat(CallParen)?;
         let entry = crate::standard::lookup(ty::LIST, name)?;
-        if entry.op == Some(Sort) && self.types.empty(v.1) {
-            let item = self.types.item(v.1)?;
-            self.require_owner(item, "compare")?;
-        }
         if entry.op == Some(Each) {
             return self.each(v, next);
         }
@@ -204,7 +200,20 @@ impl<'a> Front<'a, '_> {
             && (!self.types.empty(v.1)
                 || matches!(
                     op,
-                    Append | Concat | Map | KeepIf | KeepWhile | Sum | Fold | Get | First | Last
+                    Append
+                        | Concat
+                        | Map
+                        | KeepIf
+                        | KeepWhile
+                        | Sum
+                        | Min
+                        | Max
+                        | Sort
+                        | SortOn
+                        | Fold
+                        | Get
+                        | First
+                        | Last
                 ))
         {
             return self.sequence_call(v, op, next);
@@ -229,11 +238,15 @@ impl<'a> Front<'a, '_> {
         };
         let t = self.types.root(t);
         let xs = (v, t);
+        if matches!(op, Sort | Min | Max | Sum) && self.types.empty(t) {
+            let item = self.types.item(t)?;
+            self.require_owner(item, if op == Sum { "add" } else { "compare" })?;
+        }
         let ty = match op {
             Times => NAT, // The receiver counts the steps.
             Append if self.types.empty(t) => return self.extend_or_swap(xs, op, next),
             // The fallback can decide it.
-            Get | First | Last => self.types.item(t)?,
+            Get | First | Last | SortOn => self.types.item(t)?,
             Keep | Drop | Slice | SplitAt | Concat => return self.sublist(xs, op, next),
             _ => self.item(t)?,
         };
@@ -1017,6 +1030,10 @@ impl Front<'_, '_> {
         };
         let mut x = if input.list.1 == NAT {
             (at, NAT)
+        } else if op == SortOn && self.types.empty(input.list.1) {
+            // The key function can decide the item type.
+            let t = self.types.item(input.list.1)?;
+            (self.read_item(input.list.0, at, t)?, t)
         } else {
             self.read_at((input.list, input.start), at)?
         };
