@@ -736,6 +736,24 @@ main!(h) -> h.exit!(U8.wrap(walk(Vec({x: 1, y: 2}), h.args!().size()).y))";
 }
 
 #[test]
+fn compare_part_of_a_list_in_place() {
+    let text = "main!(h) -> (
+  n = h.args!().size()
+  xs = List.range(20).map(U8.wrap)
+  front = xs.keep(n)
+  h.exit!(U8.wrap([front == [0, 1], xs.drop(n) == xs, xs.slice(n, 2) == front].count(|x| x)))
+)";
+    let program = build("main.fn", text).unwrap();
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    let ops = code(main);
+    let compares = |i: &_| matches!(i, Inst::Host(Host::EqualPart, _));
+    assert_eq!(ops.iter().filter(|i| compares(i)).count(), 3);
+    let copies = |i: &_| matches!(i, Inst::Host(Host::Prefix | Host::Suffix, _));
+    assert!(!ops.iter().any(copies));
+}
+
+#[test]
 fn walk_named_slices_and_both_inputs_of_map2() {
     let text = "main!(h) -> (
   n = h.args!().size()

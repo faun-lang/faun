@@ -328,7 +328,7 @@ impl Ssa {
             return [None; 2];
         };
         let (list, pointers) = match routine {
-            Host::EqualWords => (self.args(args)[0], None),
+            Host::EqualWords | Host::EqualPart => (self.args(args)[0], None),
             Host::Append | Host::SetWord | Host::Private => {
                 let stride = u16::from(self.repr[result.index()].stride());
                 return [Some(crate::share::mode(self, result) | stride << 2), None];
@@ -675,6 +675,7 @@ macro_rules! routines {
 
 routines! {
     EqualWords(ANY, ANY) -> BOOL,
+    EqualPart(ANY, INDEX, INDEX, ANY) -> BOOL,
     ArgNat(INDEX, NAT) -> NAT,
     PrintWord(U64) -> U64,
     PrintInt(INT) -> U64,

@@ -1,8 +1,14 @@
 fn equal_words(a, b, stride) {
     if load(a) != load(b) { return 0; }
-    bytes = load(a) * stride;
-    a = a + 8;
-    b = b + 8;
+    return equal_bytes(a + 8, b + 8, load(a) * stride);
+}
+
+fn equal_part(a, start, count, b, stride) {
+    if count != load(b) { return 0; }
+    return equal_bytes(a + 8 + start * stride, b + 8, count * stride);
+}
+
+fn equal_bytes(a, b, bytes) {
     while bytes >= 8 {
         if load(a) != load(b) { return 0; }
         a = a + 8;
