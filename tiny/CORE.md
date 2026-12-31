@@ -546,9 +546,9 @@ a method of it, it gets its own type. In `r = Ok(xs.sum() - 9)`, the number is a
 
 ### Arrays and fold state
 
-A range travels as its exclusive bound until a parameter names a list. A concrete
-list parameter can require materializing the elements. Other numeric
-lists use a length and one [item](#item-sizes) per element. The checker builds
+A range travels as its exclusive bound. A parameter or result that promises
+a list can require materializing the elements. Other numeric lists use a length
+and one [item](#item-sizes) per element. The checker builds
 loops for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
 `running_fold`, `flat_map`, `map_with_state`, `count`, `find_index`, `any`,
 `all`, `try_fold` and `times`. A fold over zipped lists stops at the shorter
@@ -1702,8 +1702,15 @@ The checker uses one copy of a function for all calls whose arguments have the s
 types. A literal such as `100` has no type yet, so `low(g(100))` and `g(100) * 5`
 share a copy of `g`, although the first needs a `U8` and the second a `Nat`. When
 calls share a number and it isn't a `Nat` in the end, the checker starts again.
-Inference then also gives the types of numbers in arguments and lists, and a call
-whose number still has no type gets its own copy.
+Inference then also gives the types of numbers in arguments, list items and
+return values. A call whose number still has no type gets its own copy.
+
+For a record with such a number, inference gives the layout at the call
+that needs it. In [record_calls_reverse.fn](tests/programs/inference/record_calls_reverse.fn),
+both calls return a record with fields `count` and `delta`. Only the second
+caller passes the record to `delta_of`, which takes a `Shape`. Its `delta`
+is an `Int`, so subtracting 64 from 15 gives −49. The first call leaves
+`delta` a `Nat`, so the same subtraction gives zero.
 
 For `Result(a, e)`, each call decides whether `e` is a set of names, which fits in
 the word of the result, or a value, which needs a second word.
