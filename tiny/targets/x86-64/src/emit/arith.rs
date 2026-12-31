@@ -348,7 +348,7 @@ impl Code {
             if moves && (pair || !quotient) {
                 self.copy(Loc::Reg(R14), Loc::Reg(RDX));
             }
-            self.divide_words(b, zero);
+            self.divide_words(b, zero, !quotient && !pair);
             self.save(saved);
             if !word {
                 tests[0] = self.check_naturals(b);
@@ -369,12 +369,15 @@ impl Code {
         test
     }
 
-    /// Divide rax by `b`. Leave the quotient there and the remainder in rdx.
-    fn divide_words(&mut self, b: Loc, zero: bool) {
+    /// Divide rax by `b`. Leave the quotient there and the remainder in rdx. A
+    /// dividend that wraps past `b` at most once needs no division, but
+    /// then `rax` doesn't get the quotient.
+    fn divide_words(&mut self, b: Loc, zero: bool, remainder: bool) {
         let by = match b {
             Loc::Reg(r) if r != RDX => r,
             _ => R14,
         };
+        let end = self.position();
         self.op(0xf7, 6, Rm::Reg(by));
         if zero {
             // A zero divisor leaves the dividend as the remainder.
@@ -382,7 +385,20 @@ impl Code {
             self.op(0x85, by, Rm::Reg(by));
         }
         self.put([0x31, 0xd2]); // xor edx,edx
+        if remainder {
+            self.below(by, end);
+            self.op(0x2b, RDX, Rm::Reg(by));
+            self.below(by, end);
+            self.copy(Loc::Reg(RDX), Loc::Reg(RAX));
+        }
         self.copy(Loc::Reg(by), b);
+    }
+
+    /// Skip to `end` if rdx is less than `by`.
+    fn below(&mut self, by: u8, end: usize) {
+        let skip = u8::try_from(self.position() - end).unwrap();
+        self.put([0x72, skip]); // jb
+        self.op(0x3b, RDX, Rm::Reg(by));
     }
 
     fn divide_by_power(&mut self, op: Bin, from: Val, n: i32, v: Val) {

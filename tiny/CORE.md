@@ -1255,6 +1255,11 @@ the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
 result is exact for any small number. A division instruction and the routine for
 large integers each give both the quotient and the remainder.
 
+A remainder by a variable is often a position that wraps around, as in
+`(x + 1) % width`. If the dividend is less than the divisor, or less than twice as
+much, the program finds the remainder with comparisons and at most one subtraction,
+and skips the division.
+
 When the arms of an `if` only return the two integers that its test compared, as in
 `if a < b then a else b`, the program computes the smaller or larger one with a
 comparison and a conditional move. A processor often guesses such a branch wrong
