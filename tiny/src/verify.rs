@@ -912,6 +912,30 @@ main!(h) -> (
 }
 
 #[test]
+fn allocate_an_updated_record_only_in_the_arm_that_returns_it() {
+    let text = "State = {items: List(Nat), sum: Nat, step: Nat, left: Nat, right: Nat}
+walk : (State, Nat) -> State
+walk(s, n) -> (
+  t = {sum: s.sum + s.items.size(), step: s.step + 1, *s}
+  if n > 0 then walk(t, n - 1) else t
+)
+main!(h) -> (
+  s = walk({items: [1, 2, 3], sum: 4, step: 0, left: 6, right: 7}, h.args!().size())
+  h.exit!(U8.wrap(s.sum + s.step + s.left + s.right))
+)";
+    let program = build("main.fn", text).unwrap();
+    let walk = &program.functions[&1];
+    program.function(walk).unwrap();
+    let records = |b: &crate::ssa::Block| {
+        walk.code[b.range()]
+            .iter()
+            .any(|c| matches!(c.1, Inst::Record(_)))
+    };
+    assert!(!records(&walk.blocks[0]));
+    assert_eq!(walk.blocks.iter().filter(|b| records(b)).count(), 1);
+}
+
+#[test]
 fn rebuild_a_recursive_record_only_at_the_exit() {
     let text = "State = {items: List(Nat), sum: Nat, step: Nat, left: Nat, right: Nat}
 

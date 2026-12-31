@@ -39,6 +39,9 @@ pub(super) struct Shapes {
     moves: Vec<(Val, Val)>,
     /// For each block, the last jump to it and the jump before its own.
     incoming: Vec<(usize, usize)>,
+    /// A fresh record passed to a recursive call, and the parameter taking it.
+    rebuilt: Vec<(Val, usize)>,
+    looping: bool,
     /// Whether some shape changed since the last look at `moves`.
     changed: bool,
     /// Whether each value is a parameter of a block, which needs its shape only
@@ -94,8 +97,8 @@ impl Shapes {
             self.take(f);
         }
         let start = self.fields.len();
-        let (made, rebuilt) = self.code(f, id, returns.then_some(first));
-        let changed = takes && self.arguments(f, rebuilt);
+        let made = self.code(f, id, returns.then_some(first));
+        let changed = takes && self.arguments(f);
         if made {
             while self.pass(first, f.arity()) {}
         }
@@ -126,8 +129,11 @@ impl Shapes {
     fn moves(&mut self, f: Body<'_>) {
         self.moves.clear();
         self.incoming.clear();
+        self.rebuilt.clear();
+        self.looping = false;
         for (i, block) in f.blocks.iter().enumerate() {
             if let End::Jump(to, args) = block.end {
+                self.looping |= to.index() <= i;
                 if !args.is_empty() {
                     self.incoming
                         .resize(f.blocks.len(), (usize::MAX, usize::MAX));
@@ -171,12 +177,11 @@ impl Shapes {
     }
 
     /// Find the records that the instructions make, and the parameters that they
-    /// need whole. Return whether they make any and whether a recursive call
-    /// passes one of them. `first` is the first result of a function returning records.
-    fn code(&mut self, f: Body<'_>, id: usize, first: Option<Val>) -> (bool, bool) {
+    /// need whole. Return whether they make any. `first` is the first result
+    /// of a function returning records.
+    fn code(&mut self, f: Body<'_>, id: usize, first: Option<Val>) -> bool {
         let repr = |v: Val| f.repr[v.index()].owned();
         let mut made = false;
-        let mut rebuilt = false;
         for (at, &(v, inst)) in f.code.iter().enumerate() {
             match inst {
                 Inst::Num(_) => {}
@@ -186,7 +191,7 @@ impl Shapes {
                     }
                 }
                 Inst::Call(to, args) if to.index() == id => {
-                    rebuilt |= self.recursive(f, f.args(args));
+                    self.recursive(f, f.args(args));
                     if let Some(first) = first {
                         let more = results_after(&f.code[at + 1..]);
                         for i in (0..=more).filter(|&i| record(f, v + i)) {
@@ -214,13 +219,12 @@ impl Shapes {
                 }
             }
         }
-        (made, rebuilt)
+        made
     }
 
     /// A recursive step can pass a parameter on unchanged in its own place.
-    /// Does it build a new record for any other parameter we could split?
-    fn recursive(&mut self, f: Body<'_>, args: &[Val]) -> bool {
-        let mut rebuilt = false;
+    /// Remember any new record that it builds for a parameter we can split.
+    fn recursive(&mut self, f: Body<'_>, args: &[Val]) {
         for (i, &x) in args.iter().enumerate().filter(|(i, x)| x.index() != *i) {
             if self.values[i] == Shape::Open
                 && x.index() >= args.len()
@@ -228,11 +232,10 @@ impl Shapes {
                 && matches!(self.values[x.index()], Shape::Fields(_))
             {
                 self.values[i] = self.values[x.index()];
-                rebuilt = true;
+                self.rebuilt.push((x, i));
             }
             self.need(x);
         }
-        rebuilt
     }
 
     /// Something reads all of `v`.
@@ -267,7 +270,7 @@ impl Shapes {
     }
 
     /// Decide which of the parameters to take apart.
-    fn arguments(&mut self, f: Body<'_>, rebuilt: bool) -> bool {
+    fn arguments(&mut self, f: Body<'_>) -> bool {
         let arity = f.arity();
         for block in f.blocks {
             if let End::Jump(_, args) | End::Return(args) = block.end {
@@ -297,9 +300,13 @@ impl Shapes {
         let values = &mut self.values[..arity];
         // A recursive step can reuse its caller's argument slots. Passing
         // rebuilt fields there avoids allocating their record on each step.
-        if count > PARAMS && !rebuilt {
+        if count > PARAMS && self.rebuilt.is_empty() {
             values.fill(Shape::Whole);
         }
+        // Only sink an allocation if the recursive call takes fields.
+        // A jump into a loop could repeat the allocation.
+        self.rebuilt
+            .retain(|&(_, i)| !self.looping && matches!(values[i], Shape::Fields(_)));
         values.iter().any(|&shape| shape != Shape::Whole)
     }
 
@@ -493,6 +500,10 @@ impl Writer {
                     let more = self.call(body, 0, (v, to, args), from.signature, from.shapes);
                     code = code.as_slice()[more..].iter();
                 }
+                Inst::Call(to, args) if !from.shapes.rebuilt.is_empty() => {
+                    let args = self.apart(from, args, std::iter::repeat(Shape::Whole));
+                    self.names[v.index()] = self.push(Inst::Call(to, args), body.repr[v.index()]);
+                }
                 // A join can widen the type of a field. Read it through
                 // the record if its value cannot stand in for this read.
                 Inst::Field(p, i) if from.shapes.split(p) => {
@@ -514,10 +525,11 @@ impl Writer {
         }
     }
 
-    /// Only a parameter can still need a record at the point of use.
+    /// The recursive call takes the fields. A branch that needs their record
+    /// can build it here, leaving the allocation off the recursive path.
     fn whole(&mut self, from: Source<'_>, x: Val) -> Val {
         let v = self.names[x.index()];
-        if from.shapes.split(x) {
+        if from.shapes.split(x) || from.shapes.rebuilt.iter().any(|&(v, _)| v == x) {
             let args = self.made(v).unwrap();
             self.push(Inst::Record(args), from.f.repr[x.index()])
         } else {
