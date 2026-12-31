@@ -341,7 +341,14 @@ impl Code {
         let first = target.params().next().unwrap();
         let used = self.loop_inputs(f, header, index, first);
         let arrivals = self.arrivals.len();
-        arrive(&mut self.homes, first, values, used, &mut self.arrivals);
+        arrive(
+            &mut self.homes,
+            first,
+            values,
+            used,
+            header + 1 == index,
+            &mut self.arrivals,
+        );
         let back = self.back(Some(LESS));
         self.loops.push(Loop {
             header,
@@ -398,7 +405,14 @@ impl Code {
 }
 
 // Choose where jumps back put the parameters from `first`, if they're used.
-fn arrive(homes: &mut Homes, first: Val, values: &[Val], mut used: u32, arrivals: &mut Vec<Loc>) {
+fn arrive(
+    homes: &mut Homes,
+    first: Val,
+    values: &[Val],
+    mut used: u32,
+    mut replace: bool,
+    arrivals: &mut Vec<Loc>,
+) {
     let start = arrivals.len();
     let reads = |homes: &Homes, used: u32, i: usize| {
         used >> i.min(31) & 1 != 0 || homes.loc(first + i) != Loc::None
@@ -408,18 +422,22 @@ fn arrive(homes: &mut Homes, first: Val, values: &[Val], mut used: u32, arrivals
         let before = used;
         for (i, &v) in values.iter().enumerate() {
             let from = v.index().wrapping_sub(first.index());
-            if from < values.len() && reads(homes, used, i) {
-                used |= 1 << from.min(31);
+            if from < values.len() {
+                replace = false;
+                if reads(homes, used, i) {
+                    used |= 1 << from.min(31);
+                }
             }
         }
         if used == before {
             break;
         }
     }
+    let body = first + values.len();
     for (i, &v) in values.iter().enumerate() {
         let p = first + i;
         let to = if reads(homes, used, i) {
-            homes.arrive(p, v, v >= first + values.len(), &arrivals[start..])
+            homes.arrive(p, v, v >= body, replace, &arrivals[start..])
         } else {
             Loc::None
         };

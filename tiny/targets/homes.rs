@@ -339,10 +339,32 @@ impl Homes {
     /// Choose where a loop parameter arrives when `v` is passed back to it.
     /// Its last use hasn't been met yet unless it's read after the loop. If
     /// not, it can arrive in the register of a value from inside the loop.
-    pub(super) fn arrive(&mut self, p: Val, v: Val, inside: bool, taken: &[Loc]) -> Loc {
+    pub(super) fn arrive(
+        &mut self,
+        p: Val,
+        v: Val,
+        inside: bool,
+        replace: bool,
+        taken: &[Loc],
+    ) -> Loc {
         let Home {
             loc: home, hint, ..
         } = self.values[p.index()];
+        // The exit reads the new value. In a straight body that passes
+        // no old parameters back, its register is free until the new
+        // value is defined. Let the old parameter take it again then.
+        if replace
+            && inside
+            && let Some(r) = home.register()
+            && self.loc(v) == Loc::None
+            && self.double(p) == self.double(v)
+        {
+            self.set(v, home);
+            self.occupy(home);
+            self.set(p, Loc::None);
+            self.values[p.index()].hint = r;
+            return home;
+        }
         let from = self.read(v, home.register().unwrap_or(hint));
         if home != Loc::None || p == v {
             return self.values[p.index()].loc;
