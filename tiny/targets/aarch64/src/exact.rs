@@ -181,10 +181,12 @@ impl Code {
                 [left, right].map(|v| self.check_large(v))
             }
             Bin::Min | Bin::Max => {
+                let plain = self.takes == 0;
                 let tests = match ty {
-                    // A large natural is a greater word than any small one.
-                    Repr::NAT if self.homes.small(result) => [0; 2],
-                    Repr::NAT => [self.check_natural(reg), 0],
+                    // A large natural is a greater word than any small one. If the
+                    // runtime has to give one back, look for it in both.
+                    Repr::NAT if plain && self.homes.small(result) => [0; 2],
+                    Repr::NAT if plain => [self.check_natural(reg), 0],
                     _ => [left, right].map(|v| self.check_large(v)),
                 };
                 self.extreme(op, left, right, reg);
