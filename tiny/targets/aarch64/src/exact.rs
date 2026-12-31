@@ -180,12 +180,36 @@ impl Code {
                 // The operation can hide a pointer tag. Test the inputs first.
                 [left, right].map(|v| self.check_large(v))
             }
+            Bin::Min | Bin::Max => {
+                let plain = self.takes == 0;
+                let tests = match ty {
+                    // A large natural is a greater word than any small one. If the
+                    // runtime has to give one back, look for it in both.
+                    Repr::NAT if plain && self.homes.small(result) => [0; 2],
+                    Repr::NAT if plain => [self.check_natural(reg), 0],
+                    _ => [left, right].map(|v| self.check_large(v)),
+                };
+                self.extreme(op, left, right, reg);
+                tests
+            }
             Bin::Mul => self.small_product(left, right, ty, reg),
             _ => self.small_sum(op, left, right, ty, reg),
         };
         let [third, last] = self.check_taken(op, left, right, result);
         let tests = [first, second, third, last];
         self.leave_fast(routine, [a, b], Loc::Reg(reg), end, tests);
+    }
+
+    /// Copy the smaller or larger operand to `r` without a jump.
+    pub(super) fn extreme(&mut self, op: Bin, a: Val, b: Val, r: u8) {
+        let less = if op == Bin::Min { Bin::Lt } else { Bin::Gt };
+        let cc = self.better(less, a, b);
+        let [a, b] = [a, b].map(|v| self.homes.loc(v));
+        let from = [Self::source(a, X0), Self::source(b, X17)];
+        self.select(cc, r, from[0], from[1]);
+        self.compare_words(Loc::Reg(from[0]), Loc::Reg(from[1]));
+        self.bring(b, X17);
+        self.bring(a, X0);
     }
 
     fn small_shift(&mut self, op: Bin, input: Val, amount: u32, reg: u8) -> usize {

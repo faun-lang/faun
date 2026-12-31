@@ -24,6 +24,9 @@ pub enum Bin {
     To,
     /// The tag of Lt, Eq or Gt.
     Order,
+    /// The smaller or the larger operand.
+    Min,
+    Max,
 }
 
 impl Bin {

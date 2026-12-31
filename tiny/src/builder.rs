@@ -840,6 +840,15 @@ impl Builder {
         types: impl IntoIterator<Item = Ty>,
     ) -> Val {
         let (a, b) = (self.arguments(a), self.arguments(b));
+        let mut types = types.into_iter().peekable();
+        if a.len() == 1
+            && test != Val::NONE
+            && let Some(&ty) = types.peek()
+            && ty <= LAST
+            && let Some(v) = self.extreme(test, yes, [a, b], ty)
+        {
+            return v;
+        }
         let result = Val::new(self.ssa.repr.len());
         for ty in types {
             self.value(ty);
@@ -855,6 +864,49 @@ impl Builder {
         self.ssa.blocks[left].end = End::Jump(join, a);
         self.ssa.blocks[right].end = End::Jump(join, b);
         result
+    }
+
+    /// Take back two arms that only choose the smaller or larger operand of the
+    /// test, as in `if a < b then a else b`. Return the arithmetic that does it.
+    fn extreme(&mut self, test: Val, yes: BlockId, arms: [Args; 2], ty: Ty) -> Option<Val> {
+        let arms = arms.map(|args| self.ssa.args(args)[0]);
+        let first = yes.index().checked_sub(1)?;
+        let [block, left, right] = self.ssa.blocks.get(first..)? else {
+            return None;
+        };
+        let end = self.ssa.code.len();
+        let (v, Inst::Binary(op, x, y)) = *self.ssa.code.last()? else {
+            return None;
+        };
+        let less = match op {
+            Bin::Lt | Bin::Le => true,
+            Bin::Gt | Bin::Ge => false,
+            _ => return None,
+        };
+        let repr = Repr::of(ty);
+        let fits = |v: Val| [repr, Repr::NUMERAL].contains(&self.ssa.repr[v.index()]);
+        if v != test
+            || test.index() + 1 != self.ssa.repr.len()
+            || [&left.code, &right.code]
+                .iter()
+                .any(|c| wide(c.start) != end)
+            || wide(block.code.end) != end
+            || ![[x, y], [y, x]].contains(&arms)
+            || !(repr.exact() || repr.wraps())
+            || !fits(x)
+            || !fits(y)
+        {
+            return None;
+        }
+        self.ssa.blocks.truncate(first + 1);
+        self.ssa.code.pop();
+        self.ssa.repr.pop();
+        let op = if less == (arms[0] == x) {
+            Bin::Min
+        } else {
+            Bin::Max
+        };
+        Some(self.binary(op, x, y, ty))
     }
 
     /// A conservative set of values read by the completed blocks since `first`.

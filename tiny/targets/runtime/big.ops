@@ -96,6 +96,18 @@ fn exact_compare(left, right) {
     return order;
 }
 
+fn exact_min(left, right, takes) {
+    result = left;
+    if exact_compare(left, right) == 2 { result = right; }
+    return taken(left, right, takes, hold_number(result));
+}
+
+fn exact_max(left, right, takes) {
+    result = left;
+    if !exact_compare(left, right) { result = right; }
+    return taken(left, right, takes, hold_number(result));
+}
+
 # x is at least as long as y. Subtraction adds ~y + 1.
 fn combine(to, x, y, subtract) {
     n = load(x) * 8;

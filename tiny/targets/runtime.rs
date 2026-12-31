@@ -53,6 +53,8 @@ pub(crate) enum Own {
     Xor,
     Shl,
     Shr,
+    Min,
+    Max,
     /// An order plus one: 0, 1 or 2.
     Compare,
     /// The low 64 bits.

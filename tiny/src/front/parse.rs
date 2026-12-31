@@ -1717,6 +1717,8 @@ impl Bin {
             Self::And => Some(a & b),
             Self::Or => Some(a | b),
             Self::Xor => Some(a ^ b),
+            Self::Min => Some(a.min(b)),
+            Self::Max => Some(a.max(b)),
             Self::Shl if (0..61).contains(&b) => a.checked_mul(1 << b),
             Self::Shr if b >= 0 => Some(if b < 64 { a >> b } else { 0 }),
             _ => None,
