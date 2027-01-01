@@ -314,4 +314,5 @@ column_of({of_byte, count}, byte) -> byte is (
 )
 
 byte_before : (List(U8), Nat) -> Result(U8, [OutOfBounds])
-byte_before(bytes, at) -> if at == 0 then Error(OutOfBounds) else bytes.get(at - 1)
+byte_before(_, 0) -> Error(OutOfBounds)
+byte_before(bytes, at) -> bytes.get(at - 1)

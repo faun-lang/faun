@@ -20,7 +20,7 @@ report(args) -> (
   counts = divide(position, depth)
   lines = counts.map(|(move, count)| "${move.to_uci()}: ${count}")
   total = counts.map(|(_, count)| count).sum()
-  Ok(lines.append("").append("Nodes searched: ${total}").join("\n"))
+  Ok([*lines, "", "Nodes searched: ${total}"].join("\n"))
 )
 
 expect report(["perft", "1"].map(Str.to_utf8)) is Ok(text)

@@ -52,8 +52,7 @@ Directory : [Directory(Handle)].(
   inspect! : (Directory, Str) => Result(Info, InspectError)
   inspect!(Directory(handle), name) -> (
     path = component(name)?
-    info = inspected!(handle, path)?
-    Ok(info)
+    inspected!(handle, path)
   )
 
   # Opens a child directory by a single name, as for `inspect!`. Returns
@@ -111,8 +110,8 @@ opening_in!(directory, path, tries) ->
 
 # Returns `name` as the system reads it, if it is a single part of a path.
 component : Str -> Result(List(U8), [Escapes, Malformed])
+component("..") -> Error(Escapes)
 component(name)
-  if name == ".." then Error(Escapes)
   if name == "" | name == "." | name.to_utf8().any(|byte| byte == '/' | byte == 0) then
     Error(Malformed)
   else Ok(name.to_utf8().append(0))

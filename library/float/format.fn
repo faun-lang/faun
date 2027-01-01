@@ -243,7 +243,8 @@ sticky_down((high, low), n)
   else (0, nonzero(high | low))
 
 nonzero : U64 -> U64
-nonzero(w) -> if w == 0 then 0 else 1
+nonzero(0) -> 0
+nonzero(_) -> 1
 
 # Rounds the sum `r * 2^(e - 2 lift)` once to the format, with the sign
 # `negative`. An exact zero gives `+0`, as the standard requires when rounding

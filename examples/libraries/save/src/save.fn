@@ -46,9 +46,7 @@ store! : (Files, OutputFile, List(U8), Str, Str) => Result({}, SaveError)
 store!(files, file, bytes, temporary, name) -> (
   close_after!(file, |open| (
     open.write!(bytes)?
-    open.sync!()?
-    Ok({})
+    open.sync!()
   ))?
-  files.rename!(temporary, name)?
-  Ok({})
+  files.rename!(temporary, name)
 )

@@ -419,12 +419,11 @@ template_text(bytes) -> Str.from_utf8(bytes).ok_or("")
 
 template_quote : List(U8) -> List(U8)
 template_quote([]) -> []
-template_quote(['\\', *rest]) -> template_quote(rest).prepend('\\').prepend('\\')
-template_quote(['\"', *rest]) -> template_quote(rest).prepend('\"').prepend('\\')
-template_quote(['\n', *rest]) -> template_quote(rest).prepend('n').prepend('\\')
-template_quote(['\t', *rest]) -> template_quote(rest).prepend('t').prepend('\\')
-template_quote(['$', '{', *rest]) ->
-  template_quote(rest).prepend('{').prepend('$').prepend('\\')
+template_quote(['\\', *rest]) -> ['\\', '\\', *template_quote(rest)]
+template_quote(['\"', *rest]) -> ['\\', '\"', *template_quote(rest)]
+template_quote(['\n', *rest]) -> ['\\', 'n', *template_quote(rest)]
+template_quote(['\t', *rest]) -> ['\\', 't', *template_quote(rest)]
+template_quote(['$', '{', *rest]) -> ['\\', '$', '{', *template_quote(rest)]
 template_quote([byte, *rest]) -> template_quote(rest).prepend(byte)
 
 expect template_parse("Hello, {{ model.name }}! {{{model.footer}}}".to_utf8()) == Ok([

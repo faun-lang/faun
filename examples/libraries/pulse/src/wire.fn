@@ -32,7 +32,7 @@ boolean : Bool -> List(U8)
 boolean(value) -> if value then ['1'] else ['0']
 
 string : Str -> List(U8)
-string(value) -> value.to_utf8().prepend('t').append(0)
+string(value) -> ['t', *value.to_utf8(), 0]
 
 bytes : List(U8) -> List(U8)
 bytes(value) -> big_endian(value.size()).prepend('x').concat(value)
@@ -44,7 +44,7 @@ properties(entries) -> (
     text = value.to_utf8().append(0)
     string(name).concat(uint(text.size())).concat(bytes(text))
   ))
-  written.prepend('P').append('N')
+  ['P', *written, 'N']
 )
 expect properties([("a", "b")])
   == ['P', 't', 'a', 0, 'L', 0, 0, 0, 2, 'x', 0, 0, 0, 2, 'b', 0, 'N']

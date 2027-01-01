@@ -28,7 +28,7 @@ widened([a, b, c, d, *rest], wide) -> (
 widened(_, wide) -> wide
 
 with_unit : (List(U8), Nat) -> List(U8)
-with_unit(wide, value) -> wide.append(U8.wrap(value % 256)).append(U8.wrap(value / 256))
+with_unit(wide, value) -> [*wide, U8.wrap(value % 256), U8.wrap(value / 256)]
 
 # Converts UTF-16 to UTF-8.
 utf8 : List(U8) -> Result(List(U8), [InvalidUtf16])
@@ -70,12 +70,9 @@ unit(low, high) -> low.to_nat() + high.to_nat() * 256
 encoded : (List(U8), Nat) -> List(U8)
 encoded(text, point)
   if point < 0x80 then text.append(U8.wrap(point))
-  if point < 0x800 then text.append(U8.wrap(192 + point / 64)).append(last(point))
+  if point < 0x800 then [*text, U8.wrap(192 + point / 64), last(point)]
   if point < 0x10000 then
-    text
-      .append(U8.wrap(224 + point / 4096))
-      .append(last(point / 64))
-      .append(last(point))
+    [*text, U8.wrap(224 + point / 4096), last(point / 64), last(point)]
   else
     text
       .append(U8.wrap(240 + point / 262144))

@@ -412,7 +412,7 @@ start_at!(
 # missing as where the directory is.
 why! : (Nat, Str) => StartError
 why!(code, directory) if directory != "." & code is (2 | 13 | 20) then (
-  if outcome(probe!(directory.to_utf8().concat(['/', 0]))).is_error() then NoDirectory
+  if outcome(probe!([*directory.to_utf8(), '/', 0])).is_error() then NoDirectory
   else start_error(code)
 )
 why!(code, _) -> start_error(code)
