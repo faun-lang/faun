@@ -228,7 +228,7 @@ impl Repr {
     }
 
     /// All fields of a packed item have the same width.
-    pub(crate) fn compact(&mut self, bytes: u8) {
+    pub(crate) const fn compact(&mut self, bytes: u8) {
         let scale = match bytes {
             1 => 0,
             2 => 1,

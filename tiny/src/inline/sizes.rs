@@ -449,6 +449,9 @@ impl Lengths {
     /// A list of plain records can use smaller fields if every write fits.
     /// Let a copy keep its source's layout. Other producers need a whole word.
     fn layout(&mut self, f: Body<'_>, base: usize, list: Repr, op: Inst) {
+        if !list.packed() || list.pointers() != 0 {
+            return;
+        }
         let fields = usize::from(list.stride() / 8);
         match op {
             Inst::Host(host, _) if copies(host) => return,
@@ -466,18 +469,29 @@ impl Lengths {
         self.widths[fields] = 8;
     }
 
+    fn field_widths(&self) -> [u8; 8] {
+        let mut widths = self.widths;
+        for &(fields, x) in &self.stores {
+            let bytes = match self.sizes[x.index()].most() {
+                0..=0xff => 1,
+                0x100..=0xffff => 2,
+                0x1_0000..=0xffff_ffff => 4,
+                _ => 8,
+            };
+            widths[fields] = widths[fields].max(bytes);
+        }
+        widths
+    }
+
     fn write(&mut self, f: Body<'_>, base: usize, code: usize, at: usize) {
         let (v, inst) = f.code[at];
         let list = match inst {
-            Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
-            Inst::Literal(..) | Inst::Host(..) => v,
+            Inst::Store(x, ..) | Inst::Replace(x, ..) => f.repr[x.index()],
+            Inst::Literal(..) | Inst::Host(..) => f.repr[v.index()],
             _ => return,
         };
-        let list = f.repr[list.index()];
         let kind = list.ty();
-        if list.packed() && list.pointers() == 0 {
-            self.layout(f, base, list, inst);
-        }
+        self.layout(f, base, list, inst);
         if !list.packed() && !matches!(payload(kind).unwrap_or(kind), NATS | NUMS) {
             return;
         }
@@ -759,7 +773,7 @@ impl Functions {
             lengths.function(self, id, wide(entry.body));
         }
         if lengths.solve() {
-            for (i, source) in lengths.rewrites {
+            for &(i, source) in &lengths.rewrites {
                 let op = &mut self.all.all.code[i].1;
                 match (*op, lengths.sizes[source.index()]) {
                     (Inst::Length(_), Known(n)) => *op = Inst::Num(i64::from(n)),
@@ -774,16 +788,7 @@ impl Functions {
                 .contents
                 .most
                 .extend(fields.iter().copied().map(Size::most));
-            for (fields, x) in lengths.stores {
-                let bytes = match lengths.sizes[x.index()].most() {
-                    0..=0xff => 1,
-                    0x100..=0xffff => 2,
-                    0x1_0000..=0xffff_ffff => 4,
-                    _ => 8,
-                };
-                lengths.widths[fields] = lengths.widths[fields].max(bytes);
-            }
-            self.share.width = lengths.widths;
+            self.share.width = lengths.field_widths();
             self.share.contents = lengths.contents;
             self.out.fields = lengths.fields;
             self.out.bounds = lengths.sizes;
