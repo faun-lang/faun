@@ -8,6 +8,7 @@ mod byte_totals;
 mod carried_folds;
 mod chained_types;
 mod checked_lengths;
+mod clamped_indices;
 mod common_prefixes;
 mod constants;
 mod counted_room;
