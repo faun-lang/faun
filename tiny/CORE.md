@@ -1075,8 +1075,10 @@ the values again. A function without a loop is left alone.
 A recursive function that advances from `i` to `end` may read or update
 both `xs[i]` and `xs[i + gap]`. When `i < end` and `end + gap <= xs.size()`,
 [one loop](src/inline/windows.rs) can take the successful arm of every
-lookup. The end, the gap and the bound must stay fixed. Calls that fail
-the test run the original function, including its out-of-bounds cases.
+lookup. For several fixed offsets, the largest one determines how much
+room the loop needs. The loop can stop at the first unequal pair of items
+and return its current result. Calls that fail the initial test run the
+original function, including its out-of-bounds cases.
 
 With one outside call in a loop and a result that travels in one piece,
 the caller can [run the counted loop itself](tests/programs/records/fold_windows.fn).
