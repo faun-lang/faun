@@ -1200,7 +1200,7 @@ main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\"))
                 let is = |i: &&Inst| matches!(i, Inst::Host(x, _) if *x == op);
                 code(f).iter().filter(is).count()
             };
-            [Host::SplitPlaces, Host::CopyPart].map(count)
+            [Host::SplitPrefix, Host::CopyPart].map(count)
         });
         counts.max().unwrap()
     };

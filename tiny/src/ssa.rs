@@ -510,6 +510,7 @@ impl Ssa {
             return [None; 2];
         };
         let (list, pointers) = match routine {
+            Host::SplitPrefix => return [Some(72), None],
             Host::EqualWords | Host::EqualPart => (self.args(args)[0], None),
             Host::Append | Host::SetWord | Host::Private => {
                 let stride = u16::from(self.repr[result.index()].stride());
@@ -952,6 +953,7 @@ routines! {
     FixedText(F64, INDEX) -> TEXT,
     SplitText(TEXT, TEXT) -> TEXTS,
     SplitPlaces(TEXT, INDEX, INDEX, TEXT) -> LONGS,
+    SplitPrefix(TEXT, INDEX, INDEX, TEXT) -> LONGS,
     CopyPart(TEXT, INDEX, INDEX) -> TEXT,
     ReadLine(LONGS) -> TEXT,
     ReadAll(LONGS, INDEX) -> BYTES,

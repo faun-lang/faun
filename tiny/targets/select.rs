@@ -684,7 +684,12 @@ impl Code {
 
     fn arguments(&mut self, args: &[Val], callee: Callee, constants: Constants) {
         for (i, n) in constants.into_iter().flatten().enumerate() {
-            self.copy(argument(args.len() + i, false), Loc::Num(n.into()));
+            if callee == Host::SplitPrefix.into() {
+                self.homes.frame += i32::from(n);
+                self.stack_address(REGS[args.len()], self.homes.frame);
+            } else {
+                self.copy(argument(args.len() + i, false), Loc::Num(n.into()));
+            }
         }
         let first = callee.0 == self.caller && self.functions[self.caller].2.is_none();
         let mut registers = [0; ARGS];

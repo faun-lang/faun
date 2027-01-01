@@ -622,6 +622,11 @@ program only measures and reads the list of items, the split gives a list with t
 place where each one starts, and where another would start after the last. An item that
 something keeps is copied where the program reads it.
 
+After inlining, if a split on one byte only needs the first eight places, the
+caller keeps those offsets and the length in its frame. The split still counts
+every separator. An unknown index or a use that could keep the offsets needs
+the ordinary list.
+
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 

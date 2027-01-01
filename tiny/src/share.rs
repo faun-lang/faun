@@ -265,13 +265,47 @@ pub(crate) struct Program {
     pub(crate) prepended: Vec<FunId>,
 }
 
-/// Leave room in front of each new list that gets an item there. `result` says whether
-/// the callers put one in front of the result.
-fn leave_room(ssa: &mut Ssa, result: bool) {
+/// A split used at fixed positions needs only those offsets in the current frame.
+/// Keep counting later separators because the program can still ask for the length.
+fn local_places(f: &Ssa, list: Val, args: Args) -> bool {
+    let separator = f.args(args)[3];
+    if f.framed || !matches!(f.earlier(separator), Some(Inst::Literal(a, b)) if b == a + 1) {
+        return false;
+    }
+    for &(_, inst) in &f.code {
+        match inst {
+            Inst::Length(_) => (),
+            Inst::Read(x, at, 0) if x == list => {
+                if !matches!(f.earlier(at), Some(Inst::Num(0..=7))) {
+                    return false;
+                }
+            }
+            _ => {
+                let mut used = false;
+                inst.inputs(&f.operands, |x| used |= x == list);
+                if used {
+                    return false;
+                }
+            }
+        }
+    }
+    f.blocks.iter().all(|block| match block.end {
+        End::Jump(_, a) | End::Return(a) => !f.args(a).contains(&list),
+        End::Branch(x, ..) => x != list,
+    })
+}
+
+/// Choose storage for new lists. `result` says whether callers put an item in front.
+fn list_storage(ssa: &mut Ssa, result: bool) {
     for b in 0..ssa.blocks.len() {
         for at in ssa.blocks[b].range() {
-            if let Inst::Host(Host::Cons, args) = ssa.code[at].1 {
-                room_before(ssa, ssa.args(args)[0]);
+            match ssa.code[at] {
+                (_, Inst::Host(Host::Cons, args)) => room_before(ssa, ssa.args(args)[0]),
+                (v, Inst::Host(Host::SplitPlaces, args)) if local_places(ssa, v, args) => {
+                    ssa.code[at].1 = Inst::Host(Host::SplitPrefix, args);
+                    ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
+                }
+                _ => (),
             }
         }
         if let End::Return(args) = ssa.blocks[b].end
@@ -321,7 +355,7 @@ impl Program {
         let counted = ssa.repr.iter().copied().any(Repr::counted);
         if counted {
             let overwrites = self.overwrites.find(ssa);
-            leave_room(ssa, self.prepended.contains(&FunId::new(id)));
+            list_storage(ssa, self.prepended.contains(&FunId::new(id)));
             self.borrow_parameters(id, ssa);
             if overwrites {
                 Overwrites::check(ssa, &self.loans);

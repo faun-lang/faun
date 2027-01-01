@@ -393,6 +393,29 @@ fn split_places(text, start, size, separator) {
     return places;
 }
 
+# A one-byte separator and only the first eight offsets. The caller gives the
+# length and the offsets nine words in its frame.
+fn split_prefix(text, start, size, separator, places) {
+    byte = load8(separator + 8) * ONES;
+    end = start + size;
+    count = 1;
+    store(places + 8, start);
+    while start < end {
+        marks = same(text + 8 + start, byte);
+        while marks {
+            at = start + ctz(marks);
+            if at >= end { break; }
+            if count < 8 { store(places + 8 + count * 8, at + 1); }
+            count = count + 1;
+            marks = marks & marks - 1;
+        }
+        start = start + 16;
+    }
+    if count < 8 { store(places + 8 + count * 8, end + 1); }
+    store(places, count + 1);
+    return places;
+}
+
 # Count the parts of a text, and store where each ends if there are `slots` for that.
 # This looks for the separator at 16 places at a time.
 fn find_places(next, end, separator, slots, text) {
