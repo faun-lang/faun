@@ -1,0 +1,16 @@
+# Parts of every length around a word and around the largest small list.
+
+lengths = [0, 1, 7, 8, 9, 15, 16, 17, 985, 992, 993, 999, 1000, 1001, 1008, 1024, 5000]
+
+main!(host) -> (
+  letter = if host.args!().size() > 5 then "b" else "a"
+  parts = lengths.map(|n| letter.repeat(n))
+  same = [",", "ab", "--"].map(|separator| parts.join(separator).split(separator) == parts)
+  ends = ",${letter},".split(",").map(.size())
+  none = "".split(",").size()
+  host.println!("${same} ${ends} ${none}")
+  # Values made afterwards don't see what was copied past the end.
+  tails = "x,yz,0123456789".split(",").map(|part| part.concat("!"))
+  host.println!("${tails}")
+  host.exit!(0)
+)

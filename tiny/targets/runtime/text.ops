@@ -280,15 +280,31 @@ fn hex_text(bytes) {
     return text;
 }
 
-# Keep empty parts, including the last.
+# Keep empty parts, including the last. Most are short, so this does what `find` and
+# `copy_range` do for those. It copies whole words, which can go up to seven bytes
+# past the end.
 fn split_text(text, separator) {
     from = text + 8;
     end = from + load(text);
     parts = array(5, 8);
     count = 0;
     while 1 {
-        at = find(from, end, separator);
-        part = copy_range(from, at - from, 1);
+        if load(separator) == 1 { at = find_byte(from, end, load8(separator + 8)); }
+        else { at = find(from, end, separator); }
+        n = at - from;
+        head = heap + (n + 39 & -16);
+        part = 0;
+        if n <= SMALL_MAX - 24 { part = load(head + SLOTS); }
+        if part {
+            store(head + SLOTS, load(part - 8));
+            store(part - 8, 1);
+            store(part, n);
+            i = 0;
+            while i < n {
+                store(part + 8 + i, load(from + i));
+                i = i + 8;
+            }
+        } else { part = copy_range(from, n, 1); }
         if count * 8 + 32 > load(parts - 16) {
             store(parts, count);
             parts = move_items(parts, 1, 8);
@@ -419,7 +435,7 @@ fn read_line(input) {
         limit = load(input + 16);
         if start == limit {
             flush();
-            n = call(READ, 0, bytes, 8192, 0);
+            n = call(READ, 0, bytes, 65536, 0);
             if n == INTERRUPTED { continue; }
             if slt(n, 0) {
                 if !mode { exit 1; }

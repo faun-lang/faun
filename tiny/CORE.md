@@ -480,8 +480,8 @@ error to standard error and exit with status 1. The checker takes a parameter of
 types in the signature aren't checked.
 
 Shortest Path reads a list of bytes with `host.run_stdin!`. Run Length,
-Edit Distance and Sudoku use `host.stdin.map_lines!`. Both paths use an
-8 KiB buffer. The line reader strips LF or CRLF, validates UTF-8 and
+Edit Distance and Sudoku use `host.stdin.map_lines!`. Both paths use a
+64 KiB buffer. The line reader strips LF or CRLF, validates UTF-8 and
 accepts a final unterminated line. Each line's temporary allocations
 can be reclaimed after writing the result. Output errors terminate the
 process.
