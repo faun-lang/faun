@@ -280,8 +280,8 @@ pub(super) fn resolve_signature(
     })
 }
 
-/// Reads what a target says of a routine, `Consumes(T)` or `Waits`. Returns false for a
-/// bound, which includes an alias in scope of such a name.
+/// Reads what a target says of a routine, `Consumes(T)`, `Waits` or `Waits(Request)`.
+/// Returns false for a bound, which includes an alias in scope of such a name.
 fn mark(
     module: ModuleId,
     constraint: &s::Constraint,
@@ -303,6 +303,12 @@ fn mark(
     }
     match (name.text(source), &tree[*arguments]) {
         ("Waits", []) => marks.waits = true,
+        ("Waits", [request]) => {
+            let s::Type::Named { name, .. } = &tree[*request] else {
+                return Ok(false);
+            };
+            marks.request = Some(symbols.intern(name.text(source)));
+        }
         ("Consumes", [consumed]) => {
             let syntax = ModuleSyntax { source, tree };
             let consumed = resolve_type(module, *consumed, syntax, scope, symbols)?;

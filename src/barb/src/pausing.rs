@@ -8,6 +8,9 @@
 //!   what that task is resumed with. Where nothing was started it returns `alone`.
 //! - `resume_task!(task, answer)` goes on from a pause, and returns as `start_task!` does.
 //!
+//! A function that is `where Waits(Request)` also pauses, and `start_task!` then returns
+//! `Request` with its arguments and the task. Its body is for where nothing was started.
+//!
 //! Every function between a start and a pause gets a copy that takes what to do next as a
 //! value, `After(T)`: one constructor for each place a waiting call is bound, whose
 //! fields are the locals read later and what the caller does next. Each copy returns a
@@ -41,32 +44,41 @@ use crate::{TypeShape, type_shape};
 
 /// What a target declares of tasks, found by what provides it.
 struct Routines {
-    pause: FnId,
+    /// The `pause_task!` that has a value for where no task runs.
+    pause: Option<FnId>,
+    /// The constructor of the step that a call of each routine is in a task, `pause` too.
+    /// Its last field is the rest of the task.
+    requests: Vec<(FnId, CtorId)>,
     resume: FnId,
     /// Each call of `start_task!`, a function of its own that calls the work.
     starts: Vec<FnId>,
     /// Whether each function reaches a pause.
     waits: Vec<bool>,
     step: TypeId,
-    /// `Paused`, which has what was asked and the rest of the task.
-    paused: CtorId,
     /// The type of a paused task, which is what follows an answer.
     task: TypeId,
 }
 
 pub(crate) fn split(program: &mut Program) {
-    let Some(&pause) = provided(program, "pause_task!").first() else {
+    let pause = provided(program, "pause_task!").first().copied();
+    let pauses: Vec<FnId> = program
+        .function_ids()
+        .filter(|&id| Some(id) == pause || program.function(id).request.is_some())
+        .collect();
+    if pauses.is_empty() {
         return;
-    };
+    }
     let starts = started(program);
-    let waits = waiting(program, pause, &starts);
+    let waits = waiting(program, &pauses, &starts);
     wrapped::define(program);
-    if let Some(routines) = Routines::of(program, pause, starts, waits.clone()) {
+    if let Some(routines) = Routines::of(program, pause, &pauses, starts, waits.clone()) {
         let sites = sites::find(program, &routines);
         states::write(program, &routines, sites);
     }
     keys::define(program);
-    alone::leave(program, pause, &waits);
+    if let Some(pause) = pause {
+        alone::leave(program, pause, &waits);
+    }
     program.redefined();
     super::sweep::sweep(program);
     leave_one_thread(program);
@@ -130,23 +142,41 @@ fn calls_of(program: &Program, callees: &[FnId]) -> Vec<(FnId, ExprId, Range)> {
 
 impl Routines {
     /// `None` where the program starts no task.
-    fn of(program: &Program, pause: FnId, starts: Vec<FnId>, waits: Vec<bool>) -> Option<Self> {
+    fn of(
+        program: &Program,
+        pause: Option<FnId>,
+        pauses: &[FnId],
+        starts: Vec<FnId>,
+        waits: Vec<bool>,
+    ) -> Option<Self> {
         let step = program.function(*starts.first()?).result;
-        let ask = program.params(pause)[0];
         let resume = *provided(program, "resume_task!").first()?;
         let task = program.params(resume)[0];
-        let paused = constructors(program, step)
-            .find(|&ctor| *program.fields(ctor) == [ask, task])
-            .expect("a step that has what was asked and the rest");
+        let requests = pauses.iter().map(|&id| {
+            let request = if Some(id) == pause {
+                let ask = program.params(id)[0];
+                constructors(program, step)
+                    .find(|&ctor| *program.fields(ctor) == [ask, task])
+                    .expect("a step that has what was asked and the rest")
+            } else {
+                requested(program, step, task, id)
+            };
+            (id, request)
+        });
         Some(Self {
             pause,
+            requests: requests.collect(),
             resume,
             starts,
             waits,
             step,
-            paused,
             task,
         })
+    }
+
+    fn request(&self, id: FnId) -> Option<CtorId> {
+        let found = self.requests.iter().find(|(each, _)| *each == id);
+        found.map(|&(_, ctor)| ctor)
     }
 
     /// Whether the expression may pause the task it is in. What a start pauses is the task
@@ -159,12 +189,31 @@ impl Routines {
     }
 }
 
+/// The constructor that the target names after `where Waits(…)`, whose fields are what the
+/// routine is passed and the rest of the task.
+///
+/// # Panics
+/// Panics if the step has no such constructor, which is a mistake in the target's package.
+fn requested(program: &Program, step: TypeId, task: TypeId, id: FnId) -> CtorId {
+    let function = program.function(id);
+    let name = program.name(function.request.expect("a routine with a request"));
+    let mut fields = program.params(id).to_vec();
+    fields.push(task);
+    constructors(program, step)
+        .find(|&ctor| {
+            program.name(program.ctor(ctor).name) == name && *program.fields(ctor) == *fields
+        })
+        .unwrap_or_else(|| panic!("{}: a step has no such {name}", program.name(function.name)))
+}
+
 /// Which functions reach a pause.
-fn waiting(program: &Program, pause: FnId, starts: &[FnId]) -> Vec<bool> {
+fn waiting(program: &Program, pauses: &[FnId], starts: &[FnId]) -> Vec<bool> {
     let graph = program.graph();
     let calls = &graph.calls;
     let mut waits = vec![false; calls.len()];
-    waits[pause.index()] = true;
+    for pause in pauses {
+        waits[pause.index()] = true;
+    }
     loop {
         let mut changed = false;
         for (at, callees) in calls.iter().enumerate() {

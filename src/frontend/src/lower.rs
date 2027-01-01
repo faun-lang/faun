@@ -99,6 +99,7 @@ fn compile_patterns(
         &cx.host().opaque,
         &cx.package,
     )?;
+    cx.requests = typed.requests();
     drop(typed);
     let first_order = workers::lower(first_order, &passed, cx)?;
     pattern_compile::compile(first_order, cx)

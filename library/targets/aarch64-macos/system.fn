@@ -152,8 +152,15 @@ set_tried! : Nat => {}
 # work. `resume_task!` goes on with the rest until it pauses again, where that call of
 # `pause_task!` returns the answer. Outside a task `pause_task!` returns its second
 # argument.
+#
+# A call of a function that is `where Waits(Until)` returns `Until` from `start_task!` in
+# the same way, with what it was passed. Outside a task its own body runs.
 Task(answer) : [Task(answer)]
-Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
+Step(ask, answer) : [
+  Done(Bool, Wrapped),
+  Paused(ask, Task(answer)),
+  Until(U64, Task(answer)),
+]
 
 start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
 pause_task! : (ask, answer) => answer

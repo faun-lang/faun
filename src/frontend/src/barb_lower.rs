@@ -306,6 +306,9 @@ impl<'a> Bindings<'a> {
                 let provider = self.cx.symbols.text(routine.provider);
                 output.set_external_symbol(id, provider);
             }
+            if let Some(request) = self.cx.requests.get(&function.key.name) {
+                output.set_request(id, self.cx.symbols.text(*request));
+            }
             self.function_ids.insert(function.key.clone(), id);
         }
     }

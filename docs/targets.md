@@ -116,6 +116,8 @@ The compiler gets the calling convention of a routine from its signature:
 - `where Waits` says that it waits for the resource it is passed. The checker
   rejects [tasks](tasks.md) that run at once and call the same one with one
   resource.
+- `where Waits(Until)` is for a function with a body. In a task, a call of it
+  pauses the task with [the request](tasks.md#implementation) `Until`.
 - The compiler can't check a signature against the target's code, so compare
   the two when you change either.
 
