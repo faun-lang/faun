@@ -41,7 +41,7 @@ impl Functions {
             return None;
         }
         let mut worker = Writer::default();
-        worker.stream(&producer, &reader, lengths != 0)?;
+        worker.stream(&producer, &[reader], lengths != 0)?;
         let id = FunId::new(self.table.len());
         self.add(id.index(), &worker.ssa);
         let args = Args::new(args.range().start..args.range().end - 1);
@@ -80,10 +80,29 @@ struct Producer<'a> {
 
 struct Reader<'a> {
     f: Body<'a>,
-    initial: Val,
+    seed: Body<'a>,
+    initial: &'a [Val],
     state: Val,
-    next: Val,
+    next: &'a [Val],
+    result: Val,
     index: Val,
+}
+
+impl Reader<'_> {
+    /// Bind this reader's state to its part of the loop parameters.
+    fn bind(&self, first: &mut Val, index: Option<Val>) -> Vec<Val> {
+        let mut names = vec![Val::NONE; self.f.repr.len()];
+        for name in &mut names[self.state.index()..][..self.next.len()] {
+            *name = *first;
+            *first = *first + 1;
+        }
+        if let Some(i) = index
+            && self.index != Val::NONE
+        {
+            names[self.index.index()] = i;
+        }
+        names
+    }
 }
 
 impl<'a> Body<'a> {
@@ -178,27 +197,33 @@ impl<'a> Body<'a> {
         let (End::Jump(to, start), End::Jump(back, next)) = (pre.end, step.end) else {
             return None;
         };
-        let (&[zero, initial], &[advance, value]) = (self.args(start), self.args(next)) else {
+        let ([zero, initial @ ..], [advance, value @ ..]) =
+            (&self.operands[start.range()], &self.operands[next.range()])
+        else {
             return None;
         };
         let state = index + 1;
         let list = Val::new(0);
         if self.arity() != 1
             || (to.index(), back.index(), a.index(), b.index()) != (1, 1, 2, 3)
+            || initial.len() != 1
+            || value.len() != 1
             || head.params().ne([index, state])
             || !self.reads_item(list, index)
             || self.final_value()? != state
-            || !matches!(self.op(zero), Some(Inst::Num(0)))
+            || !matches!(self.op(*zero), Some(Inst::Num(0)))
             || !matches!(self.op(len),Some(Inst::Length(v)) if v==list)
-            || !matches!(self.op(advance),Some(Inst::Binary(Bin::Add,x,y)) if x==index && matches!(self.op(y),Some(Inst::Num(1))))
+            || !matches!(self.op(*advance),Some(Inst::Binary(Bin::Add,x,y)) if x==index && matches!(self.op(y),Some(Inst::Num(1))))
         {
             return None;
         }
         Some(Reader {
             f: self,
+            seed: self,
             initial,
             state,
             next: value,
+            result: state,
             index,
         })
     }
@@ -231,43 +256,82 @@ impl Writer {
         Some(names[v.index()])
     }
 
-    fn stream(&mut self, p: &Producer<'_>, r: &Reader<'_>, count: bool) -> Option<()> {
+    fn stream(&mut self, p: &Producer<'_>, readers: &[Reader<'_>], count: bool) -> Option<()> {
         let arity = p.next.len();
         let inputs = p.f.repr[..arity].iter().copied();
-        let state = r.f.repr[r.state.index()];
         let mut make = vec![Val::NONE; p.f.repr.len()];
-        let mut read = vec![Val::NONE; r.f.repr.len()];
         self.start(inputs.clone());
-        let initial = self.scalar(r.f, r.initial, &mut read)?;
+        let mut initial = Vec::new();
+        for r in readers {
+            let mut names = vec![Val::NONE; r.seed.repr.len()];
+            for &v in r.initial {
+                initial.push(self.scalar(r.seed, v, &mut names)?);
+            }
+        }
         let size = count.then(|| self.push(Inst::Num(0), Repr::WORD));
+        let width = initial.len();
         let params = self
             .ssa
-            .arguments((0..arity).map(Val::new).chain([initial]).chain(size));
+            .arguments((0..arity).map(Val::new).chain(initial).chain(size));
         let header = BlockId::new(1);
         self.end(End::Jump(header, params), true);
-        let first = self.start(inputs.chain([state]).chain(size.map(|_| Repr::WORD)));
+        let states = readers
+            .iter()
+            .flat_map(|r| r.f.repr[r.state.index()..][..r.next.len()].iter().copied());
+        let first = self.start(inputs.chain(states).chain(size.map(|_| Repr::WORD)));
         for (i, x) in make[..arity].iter_mut().enumerate() {
             *x = first + i;
         }
         self.stream_test(p, &mut make)?;
         let acc = first + arity;
-        let index = size.map(|_| acc + 1);
-        read[r.state.index()] = acc;
-        if let Some(i) = index {
-            read[r.index.index()] = i;
-        }
-        let next = self.append_step_of_fold(p, r, &mut make, &mut read)?;
-        let size = index.map(|i| {
-            let one = self.push(Inst::Num(1), Repr::WORD);
-            self.push(Inst::Binary(Bin::Add, i, one), Repr::WORD)
-        });
-        let args = self.ssa.arguments(next.into_iter().chain(size));
+        let index = size.map(|_| acc + width);
+        let next = self.stream_step(p, readers, &mut make, acc, index)?;
+        let args = self.ssa.arguments(next);
         self.end(End::Jump(header, args), true);
+        self.stream_results(readers, acc, index)
+    }
+
+    fn stream_results(
+        &mut self,
+        readers: &[Reader<'_>],
+        mut state: Val,
+        index: Option<Val>,
+    ) -> Option<()> {
         self.start(std::iter::empty());
-        let out = self.ssa.arguments(index.into_iter().chain([acc]));
+        let mut answers = Vec::new();
+        for r in readers {
+            answers.push(self.scalar(r.f, r.result, &mut r.bind(&mut state, index))?);
+        }
+        let out = self.ssa.arguments(index.into_iter().chain(answers));
         self.end(End::Return(out), false);
         self.close();
         Some(())
+    }
+
+    fn stream_step(
+        &mut self,
+        p: &Producer<'_>,
+        readers: &[Reader<'_>],
+        make: &mut [Val],
+        mut state: Val,
+        index: Option<Val>,
+    ) -> Option<Vec<Val>> {
+        let mut next = Vec::new();
+        for &v in p.next {
+            next.push(self.scalar(p.f, v, make)?);
+        }
+        for r in readers {
+            let mut read = r.bind(&mut state, index);
+            self.read_fields(p, r, make, &mut read)?;
+            for &v in r.next {
+                next.push(self.scalar(r.f, v, &mut read)?);
+            }
+        }
+        if let Some(i) = index {
+            let one = self.push(Inst::Num(1), Repr::WORD);
+            next.push(self.push(Inst::Binary(Bin::Add, i, one), Repr::WORD));
+        }
+        Some(next)
     }
 
     fn stream_test(&mut self, p: &Producer<'_>, make: &mut [Val]) -> Option<()> {
@@ -286,19 +350,17 @@ impl Writer {
         Some(())
     }
 
-    fn append_step_of_fold(
+    fn read_fields(
         &mut self,
         p: &Producer<'_>,
         r: &Reader<'_>,
         make: &mut [Val],
         read: &mut [Val],
-    ) -> Option<Vec<Val>> {
-        let mut next = vec![];
-        for &x in p.next {
-            next.push(self.scalar(p.f, x, make)?);
-        }
+    ) -> Option<()> {
         let mut live = vec![false; r.f.repr.len()];
-        live[r.next.index()] = true;
+        for &v in r.next {
+            live[v.index()] = true;
+        }
         for &(v, inst) in r.f.code.iter().rev() {
             if live[v.index()] {
                 if let Inst::Read(_, _, n) = inst {
@@ -312,7 +374,6 @@ impl Writer {
                 }
             }
         }
-        next.push(self.scalar(r.f, r.next, read)?);
-        Some(next)
+        Some(())
     }
 }
