@@ -13,6 +13,8 @@ use std::ops::{Add, Range};
 pub const REGISTER_ARGUMENTS: usize = 7;
 /// How many words a Faun call returns in registers on both targets.
 pub const REGISTER_RESULTS: usize = 4;
+/// The most values that a function can return.
+pub const RESULTS: usize = 8;
 
 macro_rules! index {
     ($(#[$doc:meta] $name:ident)*) => {$(

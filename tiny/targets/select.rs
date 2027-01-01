@@ -64,6 +64,9 @@ pub(super) fn field(index: usize) -> i32 {
     8 * i32::try_from(index).unwrap()
 }
 
+/// Where the results that don't fit registers are in the heap state.
+const MORE: i32 = GLOBALS - 128;
+
 impl Code {
     pub(super) fn instruction(&mut self, f: &Ssa, code: Insts<'_>, index: usize) {
         let (value, inst) = code[index];
@@ -92,7 +95,7 @@ impl Code {
             Inst::Num(_) => (),
             _ if home == Loc::None => (),
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
-            Inst::Result(i) => self.copy(home, RESULTS[wide(i)]),
+            Inst::Result(i) => self.result(home, wide(i)),
             Inst::Global(slot) => self.global(value, slot),
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
@@ -105,6 +108,13 @@ impl Code {
             }
             Inst::Read(list, at, i) => self.read((list, at, i), value),
             Inst::MoveItem(list, at) => self.read((list, at, 0), value),
+        }
+    }
+
+    fn result(&mut self, to: Loc, i: usize) {
+        match RESULTS.get(i) {
+            Some(&from) => self.copy(to, from),
+            None => self.load(to, Self::memory_at(HEAP, MORE + field(i)), 8),
         }
     }
 
@@ -531,7 +541,14 @@ impl Code {
             let from = self.homes.read(v, 0);
             self.queue(to, from);
         }
+        let more = results.get(RESULTS.len()..).unwrap_or_default();
+        for &v in more {
+            self.homes.read(v, 0);
+        }
         self.shuffle();
+        for (i, &v) in (RESULTS.len()..).zip(more) {
+            self.write_item(self.homes.loc(v), Self::memory_at(HEAP, MORE + field(i)), 8);
+        }
         code
     }
 }
