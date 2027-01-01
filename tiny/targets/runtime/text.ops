@@ -249,6 +249,13 @@ fn arg_nat(index, fallback) {
     return number;
 }
 
+# A program that goes on to make a list of at least this many items ends anyway.
+fn arg_size(index, fallback) {
+    number = arg_nat(index, fallback);
+    if number >> 40 { exit 1; }
+    return number;
+}
+
 fn from_ascii(text, fallback) {
     end = text + 8 + load(text);
     if skip_ascii(text + 8, end) < end { text = fallback; }

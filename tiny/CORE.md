@@ -1380,6 +1380,13 @@ it starts below `2^57` and each step adds less than `2^8`, it takes `2^49` steps
 reach `2^58`, so the pass takes that as its bound. Counters and distances in a
 list, as in Edit Distance, are then small.
 
+Most programs take the size of their problem from an argument, which could be any
+number. If `main` first makes a list of at least that many items, it can't go on with
+a number above `2^40`. The pass then has the program read the argument with `arg_size`,
+which ends the program there, so the number is small in the rest of it. The list
+can also come from the start of a function that `main` calls. Nothing that others can
+see may come before it.
+
 The emitter also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because
 an index out of range is past the end of the list.

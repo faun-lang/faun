@@ -389,7 +389,7 @@ fn computed(
     let wrapped = |a: Val| ty == Repr::WORD && f.repr[a.index()] == Repr::NAT;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
-        Inst::Length(_) => Range::INDEX,
+        Inst::Length(_) | Inst::Host(Host::ArgSize, _) => Range::INDEX,
         Inst::Global(slot) if ty.number() || ty.pointer() => *globals.get(usize::from(slot) - 1)?,
         Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
             if natural
