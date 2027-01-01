@@ -1,0 +1,13 @@
+# count: 0, 2
+# The fields take 61 bits. The tag goes just above them.
+Entry : [Empty, Full(U32, U16, U8, Bool, Bool, Bool, Bool, Bool)].(
+  inspect : Entry -> Str
+)
+
+entry : Nat -> Entry
+entry(n) -> Full(U32.wrap(n), 65535, 255, True, True, True, True, True)
+
+main!(host) -> host.run!(|{args}| (
+  entries = [Empty, entry(args.size()), entry(4294967295)]
+  "${entries}"
+))
