@@ -5,7 +5,7 @@
 //! needs it as a list. Then everything that it can come from is a list too.
 use super::{Body, Function, Functions};
 use crate::check::{END_LIST, FAILED, TEXT, TEXTS, Ty, payload};
-use crate::ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
+use crate::ssa::{Args, Block, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
 use rustc_hash::FxHashMap;
 
 mod rewrite;
@@ -343,19 +343,7 @@ impl Functions {
                 from.flow(flow, v, inst);
             }
         }
-        for b in f.blocks {
-            match b.end {
-                End::Jump(to, args) => {
-                    for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
-                        flow.pass(from.at(x), from.at(p));
-                    }
-                }
-                End::Return(args) if fixed || args.len() != 1 => {
-                    f.args(args).iter().for_each(|&x| from.need(flow, x));
-                }
-                _ => {}
-            }
-        }
+        from.ends(flow, fixed);
     }
 
     fn call_flow(&self, flow: &mut Flow, from: &Source<'_>, (v, to, args): (Val, FunId, Args)) {
@@ -421,6 +409,42 @@ impl Source<'_> {
         // Another constructor doesn't have the list.
         if payload(repr.ty()).is_some_and(|ty| list(Repr::of(ty))) {
             flow.uses.push((record, i, Use::Other));
+        }
+    }
+
+    /// Add what the ends of the blocks pass on.
+    fn ends(&self, flow: &mut Flow, fixed: bool) {
+        let f = self.f;
+        for b in f.blocks {
+            self.kept(flow, b);
+            match b.end {
+                End::Jump(to, args) => {
+                    for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
+                        flow.pass(self.at(x), self.at(p));
+                    }
+                }
+                End::Return(args) if fixed || args.len() != 1 => {
+                    f.args(args).iter().for_each(|&x| self.need(flow, x));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Taking the start of a list usually needs no copy if a block then passes it on.
+    fn kept(&self, flow: &mut Flow, block: &Block) {
+        let f = self.f;
+        let (End::Jump(_, args) | End::Return(args)) = block.end else {
+            return;
+        };
+        for &(v, inst) in &f.code[block.range()] {
+            if let Inst::Host(Host::Sublist, cut) = inst
+                && f.args(args).contains(&v)
+                && f.run()
+                    .any(|c| c.0 == f.args(cut)[1] && matches!(c.1, Inst::Num(0)))
+            {
+                self.need(flow, v);
+            }
         }
     }
 

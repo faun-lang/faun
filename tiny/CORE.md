@@ -601,7 +601,9 @@ would make another list, and a copy if something still needs the text. So
 as the list it's from, where it starts there and how long it is. Dropping items then
 adds to the start. This also works for parameters, results and fields, as in
 `{rest: text.drop(n), line}`. If something needs one of them as a list, such as
-`rest.append(x)`, it stays a list, and so does everything that it can come from. A
+`rest.append(x)`, it stays a list, and so does everything that it can come from. The
+start of a list, as in `text.keep(n)`, also stays one if a function returns it, because a
+list with one owner is cut in place. A
 function can still return a part if one of its callers only reads it. The callers that
 keep it then make the list themselves.
 
