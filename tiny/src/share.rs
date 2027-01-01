@@ -796,6 +796,8 @@ impl Program {
     fn repeated(&mut self, ssa: &Ssa, header: usize, last: usize, args: Args) {
         self.plan[header].header = true;
         let first = wide(ssa.blocks[header].params.start);
+        // A loop that doesn't use a list leaves its slots alone.
+        let mut slot = self.plan[last + 1].slot.filter(|s| s.list.index() < first);
         for i in self.plan[last + 1].live.range() {
             let (x, fields) = self.saved[i];
             if x.index() < first {
@@ -808,6 +810,7 @@ impl Program {
                 fields: u64::MAX,
             };
             let Owner { value, fields } = self.loans.owner(x).unwrap_or(whole);
+            slot = slot.filter(|s| s.list != value);
             if value.index() < first && counts(ssa, value) {
                 self.live.insert(value, fields);
                 // A branch in the loop cannot take a capture anew on each retry.
@@ -817,6 +820,7 @@ impl Program {
         };
         ssa.inputs(header, last, &mut read);
         ssa.args(args).iter().copied().for_each(read);
+        self.live.slot = slot;
     }
 
     fn effect(&mut self, at: usize, op: Host, v: Val) {
@@ -1051,6 +1055,7 @@ impl Program {
         let v = ssa.code[j].0;
         let word = 1_u8.checked_shl(i.into()).unwrap_or(0);
         let same = |s: &Slot| s.list == list && s.index == index(ssa, list, at);
+        let other = self.live.slot.is_some_and(|s| s.list != list);
         let slot = self.live.slot.filter(same);
         let takes = used && owns(ssa, v) && slot.is_some_and(|s| s.words & word != 0);
         if takes {
@@ -1058,10 +1063,13 @@ impl Program {
             self.barrier = self.edits.len();
         }
         self.use_value(ssa, list, j, false);
-        self.live.slot = slot.map(|s| Slot {
-            words: s.words & !word,
-            ..s
-        });
+        // A read of another list doesn't look at the slot, unless that list is in it.
+        if !other {
+            self.live.slot = slot.map(|s| Slot {
+                words: s.words & !word,
+                ..s
+            });
+        }
         if used && !takes {
             self.effect(after, Host::Hold, v);
         }

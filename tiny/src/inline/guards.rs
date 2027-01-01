@@ -1,7 +1,7 @@
 //! After copying a getter into a caller, its bounds check may be the
 //! guard that brought us to it.
 use super::Writer;
-use crate::ssa::{Args, Bin, BlockId, End, Inst, Repr, Val, narrow};
+use crate::ssa::{Args, Bin, BlockId, End, Inst, Repr, Ssa, Val, narrow};
 
 impl Writer {
     /// Forward edges reach every live block. Mark them as we go and
@@ -11,6 +11,7 @@ impl Writer {
         if count < 3 {
             return false;
         }
+        self.answered();
         self.starts.clear();
         self.starts.resize(count, BlockId::default());
         self.names.clear();
@@ -37,6 +38,34 @@ impl Writer {
         }
         self.starts.clear();
         next < count
+    }
+
+    /// Skip a test that an earlier one already answered. In `xs.get(i)`, then
+    /// some work, then `xs.set(i, x)`, the update then always happens, so the work
+    /// can take the item out of the list.
+    fn answered(&mut self) {
+        let f = &self.ssa;
+        let tests = f.blocks.iter().enumerate().filter_map(|(i, block)| {
+            let (op, a, b, ..) = block.test(&f.code)?;
+            (op == Bin::Lt).then_some((a, i, b))
+        });
+        self.tests.clear();
+        self.tests.extend(tests);
+        self.tests.sort_unstable();
+        let mut first = 0;
+        for i in 1..self.tests.len() {
+            let [(a, before, b), (x, block, y)] = [first, i].map(|i| self.tests[i]);
+            if a == x
+                && self.ssa.same_bound(b, y)
+                && let Some(answer) = self.ssa.answer(before, block)
+                && let End::Branch(_, yes, no) = self.ssa.blocks[block].end
+            {
+                let to = if answer { yes } else { no };
+                self.ssa.blocks[block].end = End::Jump(to, Args::default());
+            } else {
+                first = i;
+            }
+        }
     }
 
     fn keep(&mut self, i: usize, next: usize, code: usize) -> usize {
@@ -126,6 +155,51 @@ impl Writer {
             }
         }
         Some(())
+    }
+}
+
+impl Ssa {
+    /// Whether two values are the same number, or the length of the same list. A
+    /// function can change the length of a list that it makes.
+    fn same_bound(&self, a: Val, b: Val) -> bool {
+        let fills = |list: Val| {
+            let writes = |c: &(Val, Inst)| matches!(c.1, Inst::Store(to, ..) if to == list);
+            self.code.iter().any(writes)
+        };
+        match (self.earlier(a), self.earlier(b)) {
+            (Some(Inst::Num(m)), Some(Inst::Num(n))) => m == n,
+            (Some(Inst::Length(x)), Some(Inst::Length(y))) => x == y && !fills(x),
+            _ => a == b,
+        }
+    }
+
+    /// The answer to the test of one block on every path from it to another.
+    fn answer(&self, first: usize, second: usize) -> Option<bool> {
+        const YES: u8 = 1;
+        const NO: u8 = 2;
+        let End::Branch(_, yes, no) = self.blocks[first].end else {
+            return None;
+        };
+        // What the paths to each block say. Those around the first test say both.
+        let mut paths = vec![0; second + 1];
+        for (i, block) in self.blocks[..second].iter().enumerate() {
+            let here = if i <= first { YES | NO } else { paths[i] };
+            let mut end = block.end;
+            end.each_target(|to| {
+                if let Some(path) = paths.get_mut(to.index()) {
+                    *path |= match (i == first, *to == yes, *to == no) {
+                        (true, true, false) => YES,
+                        (true, false, true) => NO,
+                        _ => here,
+                    };
+                }
+            });
+        }
+        match paths[second] {
+            YES => Some(true),
+            NO => Some(false),
+            _ => None,
+        }
     }
 }
 
