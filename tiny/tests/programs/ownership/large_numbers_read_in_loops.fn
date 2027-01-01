@@ -1,0 +1,44 @@
+# A large number read from a list or record is still there when the last use of it
+# comes after the list changes, and a list that stores it keeps its own.
+
+Edge = {to: Nat, cost: Nat}
+
+kept : (List(Nat), Nat, Nat, List(Nat)) -> (Nat, List(Nat))
+kept(xs, at, total, found) -> (
+  xs.get(at) is Ok(x) else return (total, found)
+  total = (total + x) % 1000003
+  kept(xs, at + 1, total, if x % 3 == 1 then found.append(x) else found)
+)
+
+raised : (List(Nat), Nat, Nat) -> (List(Nat), Nat)
+raised(xs, at, total) -> (
+  xs.get(at) is Ok(x) else return (xs, total)
+  xs = xs.set(at, x * 2 + 1)
+  raised(xs, at + 1, (total + x + xs.get(at).ok_or(0)) % 1000003)
+)
+
+costs : (List(Edge), Nat, List(Nat)) -> List(Nat)
+costs(edges, at, found) -> (
+  edges.get(at) is Ok({to, cost}) else return found
+  more = cost + to
+  costs(edges, at + 1, if more % 2 == 0 then found.append(cost) else found.append(more))
+)
+
+last : (List(Nat), Nat, Nat) -> Nat
+last(xs, at, best) -> (
+  x = xs.get(at).ok_or(0)
+  if at + 1 >= xs.size() return (if x > best then x else best)
+  last(xs, at + 1, if x > best then x else best)
+)
+
+main!(host) -> (
+  xs = List.range(40).map(|i| (1 << 70) + i * i)
+  (total, found) = kept(xs, 0, 0, [])
+  host.println!("${total} ${found.size()} ${found.sum()}")
+  (more, sum) = raised(xs, 0, 0)
+  host.println!("${sum} ${more.sum()} ${xs.sum()}")
+  edges = xs.map(|x| {to: x + 1, cost: x * 3})
+  host.println!("${costs(edges, 0, []).sum()} ${edges.map(|edge| edge.cost).sum()}")
+  host.println!("${last(xs, 0, 0)} ${last(more, 0, 5)} ${xs.sum()}")
+  host.exit!(0)
+)
