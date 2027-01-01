@@ -106,10 +106,12 @@ links the compiler statically with musl. Startup time matters because
 [bench.py](bench.py) starts a fresh process for each build.
 
 With [faun-lang/benchmarks](https://github.com/faun-lang/benchmarks)
-beside this repository, compare build time, run time and memory.
+beside this repository, compare build time, run time and memory on the
+full inputs. Without `--full`, the script times the smaller inputs that
+check the answers. Process startup can dominate those runs.
 
 ```sh
-python3 tiny/bench.py programs target/tiny/tiny-core ../benchmarks --baseline old/tiny-core
+python3 tiny/bench.py programs target/tiny/tiny-core ../benchmarks --full --baseline old/tiny-core
 ```
 
 On Linux, Cachegrind can count the instructions for each half of the
