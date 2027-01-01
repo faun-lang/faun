@@ -1311,6 +1311,12 @@ impl Writer {
         let Inst::Binary(op, a, b) = inst else {
             return self.simpler(inst, ty).unwrap_or(inst);
         };
+        if op == Bin::Eq
+            && self.number(b) == Some(0)
+            && let Some(Inst::Binary(Bin::Eq, left, right)) = self.ssa.definition(a)
+        {
+            return Inst::Binary(Bin::Ne, left, right);
+        }
         if matches!(op, Bin::Ge | Bin::Lt)
             && a.index() < self.params.len()
             && matches!(self.ssa.repr[a.index()], Repr::NAT | Repr::INT | Repr::WORD)
