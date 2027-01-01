@@ -34,6 +34,7 @@ import tasks {
   within!,
   first_pretended,
   receive!,
+  send!,
   returned!,
   Answer.*,
   Call.*,
@@ -44,6 +45,7 @@ import shared.lines {
 import system {clock!}
 import calls {
   Handle,
+  Sent.*,
   Queue,
   WatchedStopRequests,
   number,
@@ -76,7 +78,6 @@ import calls {
   register!,
   watch_stops!,
   poller_of,
-  wait_for_stop_alone!,
   changes!,
 }
 
@@ -140,32 +141,10 @@ closing!(handle) -> (
   outcome(result).map(|_| {}).map_error(close_error)
 )
 
-# How a task reads and writes, while others go on. A socket that waits is asked not to, one
-# call at a time.
-
-send_in_turn! : (Handle, List(U8)) => Result(Nat, SendError)
-send_in_turn!(socket, bytes) -> (
-  result =
-    if is_pretended(socket) then returned!(WriteCall(number(socket), bytes.size()))
-    else socket.send_now!(bytes)
-  if outcome(result) is Error(code) & is_waiting(code) then (
-    wait_writable!(socket)?
-    may_go_on!({})?
-    send_in_turn!(socket, bytes)
-  ) else outcome(result).map_error(send_error)
-)
-
-send_pieces_in_turn! : (Handle, List(List(U8))) => Result(Nat, SendError)
-send_pieces_in_turn!(socket, pieces) -> (
-  result =
-    if is_pretended(socket) then
-      returned!(WriteCall(number(socket), pieces.map(.size()).sum()))
-    else socket.send_pieces_now!(pieces)
-  if outcome(result) is Error(code) & is_waiting(code) then (
-    wait_writable!(socket)?
-    may_go_on!({})?
-    send_pieces_in_turn!(socket, pieces)
-  ) else outcome(result).map_error(send_error)
+sent! : (Handle, Sent) => Result(Nat, SendError)
+sent!(socket, sent) -> send!(socket, sent) is (
+  Did(_, result) then outcome(result).map_error(send_error)
+  _ then Error(Stopped)
 )
 
 # Whether a test opened it.
@@ -480,11 +459,7 @@ TcpStream : [TcpStream(Handle)].(
 
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (TcpStream, List(U8)) => Result(Nat, SendError)
-  write_some!(TcpStream(socket), bytes) -> take_turn!({}) is (
-    Error(Alone) then outcome(socket.write!(bytes)).map_error(send_error)
-    Error(Stopped) then Error(Stopped)
-    Ok(_) then send_in_turn!(socket, bytes)
-  )
+  write_some!(TcpStream(socket), bytes) -> sent!(socket, Bytes(bytes))
 
   # Writes all the bytes.
   write! : (TcpStream, List(U8)) => Result({}, SendError)
@@ -493,11 +468,7 @@ TcpStream : [TcpStream(Handle)].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (TcpStream, List(List(U8))) => Result(Nat, SendError)
-  write_some_pieces!(TcpStream(socket), pieces) -> take_turn!({}) is (
-    Error(Alone) then outcome(socket.write_pieces!(pieces)).map_error(send_error)
-    Error(Stopped) then Error(Stopped)
-    Ok(_) then send_pieces_in_turn!(socket, pieces)
-  )
+  write_some_pieces!(TcpStream(socket), pieces) -> sent!(socket, Pieces(pieces))
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (TcpStream, List(List(U8))) => Result({}, SendError)
@@ -835,11 +806,7 @@ StopRequests : [StopRequests].(
   # Waits for a request to stop the program. While a task waits for one, none stops the
   # program. Once every task that waited was told of one, the next does.
   wait! : StopRequests => Result({}, [Stopped])
-  wait!(_) -> wait_for_stop!({}) is (
-    Ok(_) then Ok({})
-    Error(Stopped) then Error(Stopped)
-    Error(Alone) then wait_for_stop_alone!({}).set_error(Stopped)
-  )
+  wait!(_) -> wait_for_stop!({})
 
   # Has the watcher report the first request under the key. No request stops the
   # program until the returned value is closed. To be told of another, close it

@@ -31,6 +31,7 @@ import system {
   control!,
   poller!,
   Poller.*,
+  Sent.*,
   signal_action!,
   clock!,
   wait!,
@@ -75,6 +76,9 @@ export {
   polled!,
   receive_waiting!,
   receive_numbered!,
+  send_waiting!,
+  send_numbered!,
+  Sent.*,
   has_short_reads,
   register!,
   register_input!,
@@ -554,6 +558,26 @@ receive_waiting!(handle, count) -> (
 # The same by the number of the handle, without waiting, as no socket waits here.
 receive_numbered! : (Nat, Nat) => (List(U8), Nat)
 receive_numbered!(number, count) -> Stream(U32.wrap(number)).read!([], count)
+
+# Writes to a stream of a connection, once there is room.
+send_waiting! : (Handle, Sent) => Nat
+send_waiting!(handle, sent) -> (
+  result = send_numbered!(number(handle), sent)
+  if outcome(result) is Error(code) & is_waiting(code) then (
+    handle.wait_writable!()
+    send_waiting!(handle, sent)
+  ) else result
+)
+
+# The same by the number of the handle, without waiting, as no socket waits here.
+send_numbered! : (Nat, Sent) => Nat
+send_numbered!(number, sent) -> (
+  socket = Stream(U32.wrap(number))
+  sent is (
+    Bytes(bytes) then socket.write!(bytes)
+    Pieces(pieces) then socket.write_pieces!(pieces)
+  )
+)
 
 # Whether a read of less than was asked for means that there is no more. Darwin ends a
 # read early where the peer marked a byte as urgent, and does not say so.

@@ -33,7 +33,11 @@ import calls {
   polled!,
   receive_waiting!,
   receive_numbered!,
+  send_waiting!,
+  send_numbered!,
+  Sent.*,
   has_short_reads,
+  wait_for_stop_alone!,
   is_waiting,
   number,
   input,
@@ -68,6 +72,7 @@ export {
   wait_unread!,
   emptied!,
   receive!,
+  send!,
   wait_for_number!,
   forget_number!,
   forget_numbers!,
@@ -117,18 +122,14 @@ Wait : [Ready(Nat, Nat), Unread(Nat), Time(U64), Changed(Nat), Stops, Turn]
 Note : [Emptied(Nat), Closed(Nat), Moved]
 
 Ask : [
-  # Waits, and where the flag is set only if the task was not told to stop.
-  Await(Wait, Bool),
   Tell(Note),
-  # Lets the others have a turn, once the task has gone on for long.
-  TakeTurn,
   # Whether other tasks may go on meanwhile.
   Check,
   Perform(Call),
   # Keeps a state that tasks share, and gives it up.
   Keep(Wrapped),
   GiveUp(Nat),
-  # Takes the state, where the flag is set as `TakeTurn` does.
+  # Takes the state, where the flag is set as `GoOn` goes on.
   TakeState(Nat, Bool),
   # Puts it back, changed or not.
   PutState(Nat, Wrapped, Bool),
@@ -492,7 +493,10 @@ with_shared!(state, use!) -> pause_task!(Check, NoTask) is (
 # Lets the others have a turn, and fails if the task was told to stop, or with `Alone` if
 # there is no task.
 take_turn! : {} => Result({}, [Alone, Stopped])
-take_turn!(_) -> waited(pause_task!(TakeTurn, NoTask))
+take_turn!(_) -> waited(turn!({}))
+
+turn! : {} => Answer where Waits(GoOn)
+turn!(_) -> NoTask
 
 waited : Answer -> Result({}, [Alone, Stopped])
 waited(NoTask) -> Error(Alone)
@@ -521,21 +525,16 @@ or_alone!(waited, alone!) -> waited is (
   )
 )
 
-# Waits, though the task was told to stop before.
-wait_for! : Wait => Result({}, [Alone, Stopped])
-wait_for!(wait) -> waited(pause_task!(Await(wait, False), NoTask))
-
-# The same, and fails if the task was told to stop.
-wait_unless_told! : Wait => Result({}, [Alone, Stopped])
-wait_unless_told!(wait) -> waited(pause_task!(Await(wait, True), NoTask))
-
 # What the monotonic clock reads. In a test no time passes, only what is still to pass.
 clock_now! : {} => U64
 clock_now!(_) -> if is_tried!({}) then 0 else clock!(1)
 
 sleep_for! : Duration => Result({}, [Alone, Stopped])
 sleep_for!(duration) ->
-  wait_unless_told!(Time(clock_now!({}) + nanoseconds(duration)))
+  waited(until_in_task!(clock_now!({}) + nanoseconds(duration)))
+
+until_in_task! : U64 => Answer where Waits(Until)
+until_in_task!(_) -> NoTask
 
 # Waits until the monotonic clock reads a time.
 sleep_until! : U64 => Result({}, [Stopped])
@@ -554,9 +553,12 @@ sleeping!(time) -> outcome(sleep!(1, time)) is (
   _ then {}
 )
 
-# Waits in a task for a request to stop the program.
-wait_for_stop! : {} => Result({}, [Alone, Stopped])
-wait_for_stop!(_) -> wait_unless_told!(Stops)
+# Waits for a request to stop the program.
+wait_for_stop! : {} => Result({}, [Stopped])
+wait_for_stop!(_) -> unless_told(asked_to_stop!({}))
+
+asked_to_stop! : {} => Answer where Waits(AskedToStop)
+asked_to_stop!(_) -> if wait_for_stop_alone!({}).is_ok() then Fine else Stop
 
 tell! : Note => {}
 tell!(note) -> (
@@ -585,10 +587,16 @@ writable!(handle) -> (
   Fine
 )
 
-# Waits in a task for more to read from a stream than was read, or only for a turn where
-# there may be more.
-wait_unread! : Handle => Result({}, [Alone, Stopped])
-wait_unread!(handle) -> wait_unless_told!(Unread(number(handle)))
+# Waits for more to read from a stream than was read, or only for a turn where there may be
+# more.
+wait_unread! : Handle => Result({}, [Stopped])
+wait_unread!(handle) -> unless_told(more_to_read!(handle))
+
+more_to_read! : Handle => Answer where Waits(MoreToRead)
+more_to_read!(handle) -> (
+  handle.wait_readable!()
+  Fine
+)
 
 # Reads from a stream of a connection. Returns what was read and what the system returned,
 # or else `Stop`.
@@ -598,6 +606,10 @@ receive!(handle, count) -> (
   Did(bytes, result)
 )
 
+# Writes to a stream of a connection. Returns what the system returned, or else `Stop`.
+send! : (Handle, Sent) => Answer where Waits(Send)
+send!(handle, sent) -> Did([], send_waiting!(handle, sent))
+
 # Says that a read of a stream returned less than it asked for, so there was no more.
 emptied! : Handle => {}
 emptied!(handle) -> tell!(Emptied(number(handle)))
@@ -605,7 +617,10 @@ emptied!(handle) -> tell!(Emptied(number(handle)))
 # Waits in a task for what is known only by its number to be readable. Call
 # `forget_number!` before something else may have the number.
 wait_for_number! : Nat => Result({}, [Alone, Stopped])
-wait_for_number!(number) -> wait_for!(Ready(number, 1))
+wait_for_number!(number) -> waited(readable_in_task!(U32.wrap(number)))
+
+readable_in_task! : U32 => Answer where Waits(Readable)
+readable_in_task!(_) -> NoTask
 
 forget_number! : Nat => {}
 forget_number!(number) -> tell!(Closed(number))
@@ -652,9 +667,9 @@ Place : [Away, Here(Task(Answer), Doing)]
 # What a task is paused for. One that takes a turn may take a state then.
 Doing : [Waits(Wait, Then), TakesAfterTurn(Nat), Joins, Wants(Nat), Gave, Goes(Then)]
 
-# What the loop does for a task once what it waited for is there: nothing more, or a read
-# from the number, of up to so many bytes.
-Then : [Resumes, Receives(Nat, Nat)]
+# What the loop does for a task once what it waited for is there: nothing more, a read from
+# the number of up to so many bytes, or a write to it.
+Then : [Resumes, Receives(Nat, Nat), Sends(Nat, Sent)]
 
 # The time limits that a task is in, the innermost first. `around` is whether it was told
 # to stop outside of it, `depth` how many there are up to it, and `states` how many states
@@ -829,10 +844,16 @@ running!(world, id, Writable(number, task)) ->
 running!(world, id, Receive(number, count, task)) -> awaiting!(
   world, id, task, Unread(number.to_nat()), True, Receives(number.to_nat(), count)
 )
+running!(world, id, Send(number, sent, task)) ->
+  if goes_on(world, id) then sent!(once_more(world, id), id, task, number.to_nat(), sent)
+  else heeding!(world, id, task, Waits(Turn, Sends(number.to_nat(), sent)))
 running!(world, id, GoOn(_, task)) ->
   heeding!(world, id, task, Waits(Turn, Resumes))
+running!(world, id, MoreToRead(number, task)) ->
+  awaiting!(world, id, task, Unread(number.to_nat()), True, Resumes)
+running!(world, id, AskedToStop(_, task)) ->
+  awaiting!(world, id, task, Stops, True, Resumes)
 running!(world, id, Paused(ask, task)) -> ask is (
-  Await(wait, heeds) then awaiting!(world, id, task, wait, heeds, Resumes)
   TakeState(at, heeds) if heeds then heeding!(world, id, task, TakesAfterTurn(at))
     else (
       (state, next) = state_out(world, at)
@@ -851,7 +872,6 @@ running!(world, id, Paused(ask, task)) -> ask is (
     next = if is_suspect then with_suspect(next, at) else next
     resumed!(waiting(next, id, task, Waits(Changed(at), Resumes)))
   )
-  TakeTurn then heeding!(world, id, task, Waits(Turn, Resumes))
   Tell(note) then running!(noted(world, note), id, resume_task!(task, Fine))
   Limit(limit, is_deaf) then running!(
     limit_begun(world, id, clock_now!({}), limit, is_deaf),
@@ -914,8 +934,7 @@ gone_on!(world, id, answer) -> (
   (place, places) = world.places.replace(id, Away)
   next = {places, *world}
   place is (
-    Here(task, Goes(Receives(number, count))) then
-      received!(next, id, task, number, count)
+    Here(task, Goes(after)) then done!(next, id, task, after, answer)
     Here(task, _) then running!(next, id, resume_task!(task, answer))
     Away then system_exit!(249)
   )
@@ -950,6 +969,14 @@ awaiting!(world, id, task, wait, heeds, after)
     resumed!(waiting(next, id, task, Waits(awaited, after)))
   )
 
+# Does for a task what was to be done after it waited.
+done! : (World, Nat, Task(Answer), Then, Answer) => (Rest, World)
+done!(world, id, task, after, answer) -> after is (
+  Resumes then running!(world, id, resume_task!(task, answer))
+  Receives(number, count) then received!(world, id, task, number, count)
+  Sends(number, sent) then sent!(world, id, task, number, sent)
+)
+
 # Reads for a task that waited, or has it wait until there is something to read.
 received! : (World, Nat, Task(Answer), Nat, Nat) => (Rest, World)
 received!(world, id, task, number, count)
@@ -970,6 +997,24 @@ received!(world, id, task, number, count)
     )
   )
 
+# Writes for a task, or has it wait until there is room.
+sent! : (World, Nat, Task(Answer), Nat, Sent) => (Rest, World)
+sent!(world, id, task, number, sent)
+  if world.system.opened().is_tried then (
+    Calling(id, WriteCall(number, size_of(sent))),
+    parked(world, id, task, Goes(Resumes)),
+  )
+  else (
+    result = send_numbered!(number, sent)
+    if outcome(result) is Error(code) & is_waiting(code) then
+      awaiting!(world, id, task, Ready(number, 4), False, Sends(number, sent))
+    else running!(world, id, resume_task!(task, Did([], result)))
+  )
+
+size_of : Sent -> Nat
+size_of(Bytes(bytes)) -> bytes.size()
+size_of(Pieces(pieces)) -> pieces.map(.size()).sum()
+
 # Goes on with a task that was not told to stop, or lets the others go on first.
 heeding! : (World, Nat, Task(Answer), Doing) => (Rest, World)
 heeding!(world, id, task, doing)
@@ -980,15 +1025,26 @@ heeding!(world, id, task, doing)
   if checks_of(world, id) >= most_checks then
     resumed!(waiting(in_line(world, id), id, task, doing))
   else (
-    next = with_checks(world, id, checks_of(world, id) + 1)
+    next = once_more(world, id)
     doing is (
       TakesAfterTurn(at) then (
         (state, after) = state_out(next, at)
         running!(after, id, resume_task!(task, State(state)))
       )
+      Waits(_, after) then done!(next, id, task, after, Fine)
       _ then running!(next, id, resume_task!(task, Fine))
     )
   )
+
+# Whether a task need neither stop nor let the others go on first.
+goes_on : (World, Nat) -> Bool
+goes_on(world, id) -> (
+  {told, checks, *} = mark_of(world, id)
+  told is Going & checks < most_checks & !world.system.opened().is_tried
+)
+
+once_more : (World, Nat) -> World
+once_more(world, id) -> with_checks(world, id, checks_of(world, id) + 1)
 
 parked : (World, Nat, Task(Answer), Doing) -> World
 parked(world, id, task, doing) ->
@@ -1031,8 +1087,7 @@ fired!(world, id) -> (
       (state, after) = state_out(next, at)
       running!(after, id, resume_task!(task, State(state)))
     )
-    Here(task, Waits(_, Receives(number, count))) then
-      received!(next, id, task, number, count)
+    Here(task, Waits(_, after)) then done!(next, id, task, after, Go(Fired))
     Here(task, _) then running!(next, id, resume_task!(task, Go(Fired)))
     Away then system_exit!(249)
   )
@@ -1041,10 +1096,8 @@ fired!(world, id) -> (
 # The same, once those before it have gone on.
 fires_soon : (World, Nat) -> World
 fires_soon(world, id) -> doing_of(world, id) is (
-  Waits(_, Receives(number, count)) then (
-    next = with_doing(world, id, Goes(Receives(number, count)))
-    {soon: .append((id, Go(Fired))), *next}
-  )
+  Waits(_, after) then
+    {soon: .append((id, Go(Fired))), *with_doing(world, id, Goes(after))}
   _ then (
     (answer, next) = answer_now(world, id)
     going_soon(next, id, answer)
