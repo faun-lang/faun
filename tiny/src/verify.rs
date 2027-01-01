@@ -2665,6 +2665,25 @@ fn store_only_the_length_or_number_of_a_name() {
 }
 
 #[test]
+fn calls_and_recursive_readers_agree_on_the_numbers_of_names() {
+    let source = include_str!("../tests/programs/ownership/shared_names.fn");
+    let escaped = source.replace("${a}", "${xs} ${a}");
+    for (text, slot) in [(source, crate::check::SHORTS), (escaped.as_str(), TEXTS)] {
+        assert!(verify("main.fn", text));
+        let program = build("main.fn", text).unwrap();
+        let main = &program.functions[&0];
+        let calls = main
+            .code
+            .iter()
+            .filter(|(v, op)| matches!(op, Inst::Call(..)) && main.ty(*v) == slot);
+        assert_eq!(calls.count(), 2);
+        assert!(program.functions.values().any(|f| f.arity() == 3
+            && f.repr[0].ty() == slot
+            && f.repr[1].ty() == item(slot).unwrap()));
+    }
+}
+
+#[test]
 fn read_adjacent_bytes_at_once() {
     for (bytes, size) in [
         ("U64.of_le_bytes(a, b, c, d, e, f, g, h)", Some(8)),

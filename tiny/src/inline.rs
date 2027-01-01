@@ -254,6 +254,7 @@ pub(crate) struct Functions {
     /// Caller and instruction of each possible tree fold.
     trees: Vec<(usize, usize)>,
     arrays: bool,
+    names: bool,
     /// Whether any function has an instruction that `Ssa::cuts` accepts.
     cuts: bool,
     out: Writer,
@@ -295,6 +296,8 @@ impl Functions {
             for i in block.range().rev() {
                 let (v, inst) = f.code[i];
                 self.arrays |= inst.makes_array();
+                self.names |= matches!(inst, Inst::Host(Host::Array, _))
+                    && f.repr[v.index()].ty() == crate::check::TEXTS;
                 self.cuts |= f.cuts(inst);
                 self.prepend(f, inst);
                 if let Inst::Call(to, args) = inst {
@@ -392,6 +395,7 @@ impl Functions {
         self.out.tagged = tagged;
         emitter.tagged(&tagged);
         let first_worker = self.table.len();
+        self.pack_names();
         self.fuse();
         if self.cuts {
             self.slices(types);

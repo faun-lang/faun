@@ -1,7 +1,8 @@
 //! Compare short literals in one read and store choices of literals by number.
-use super::{Body, Writer};
-use crate::check::{BYTES, SHORTS, TEXT, U8};
+use super::{Body, Functions, Writer};
+use crate::check::{BYTES, SHORTS, TEXT, TEXTS, U8};
 use crate::ssa::{Args, Bin, End, Host, Inst, Repr, Ssa, Val, wide};
+use rustc_hash::FxHashMap;
 
 impl Writer {
     /// The same as `EqualWords` or `EqualPart` with these arguments, if one is a short
@@ -76,157 +77,219 @@ impl Writer {
     }
 }
 
-/// A list of names chosen from literals can store just what the readers ask
-/// for. Give the different names a byte each if the readers compare them,
-/// and keep a byte for the length if they measure them.
-pub(super) fn pack(ssa: &mut Ssa, list: Val) -> Option<()> {
-    let mut plan = Names {
-        uses: Body::of(ssa).read_counts(),
-        texts: vec![false; ssa.repr.len()],
-        ..Names::default()
-    };
-    plan.readers(ssa, list);
-    if plan.uses[list.index()] != 0 || !(plan.measure || plan.compare) {
-        return None;
-    }
-    let literals = plan.choices(ssa)?;
-    if plan
-        .texts
-        .iter()
-        .zip(&plan.uses)
-        .any(|(t, n)| *t && *n != 0)
-    {
-        return None;
-    }
-    for (at, word) in literals {
-        ssa.code[at].1 = Inst::Num(word);
-    }
-    plan.write(ssa, list);
-    Some(())
+const LENGTH: u8 = 1;
+const EQUALITY: u8 = 2;
+const ARRAY: u8 = 4;
+const WHOLE: u8 = 8;
+
+const fn pack(needs: u8) -> bool {
+    needs & (ARRAY | WHOLE) == ARRAY && needs & (LENGTH | EQUALITY) != 0
 }
 
+/// One group for each set of lists, their items and the names compared with
+/// them. Every member must agree on how to store a name.
 #[derive(Default)]
 struct Names {
-    /// The reads still unaccounted for. Any of these can expose the change.
-    uses: Vec<u32>,
-    texts: Vec<bool>,
-    pending: Vec<Val>,
-    compare: bool,
-    measure: bool,
+    parents: Vec<usize>,
+    needs: Vec<u8>,
+    literals: Vec<(usize, usize, std::ops::Range<usize>)>,
+    reads: Vec<(usize, usize, usize, Inst)>,
+}
+
+impl Functions {
+    pub(super) fn pack_names(&mut self) {
+        if !self.names {
+            return;
+        }
+        let n = self.all.all.repr.len();
+        let mut names = Names {
+            parents: (0..n).collect(),
+            needs: vec![0; n],
+            ..Names::default()
+        };
+        for (id, f) in self.table.iter().enumerate() {
+            names.function(self, wide(f.body), id == 0 || f.constant || f.framed);
+        }
+        names.write(&mut self.all.all);
+    }
 }
 
 impl Names {
-    fn need(&mut self, x: Val) {
-        self.pending.push(x);
-        self.uses[x.index()] -= 1;
+    fn group(&mut self, mut x: usize) -> usize {
+        while self.parents[x] != x {
+            self.parents[x] = self.parents[self.parents[x]];
+            x = self.parents[x];
+        }
+        x
     }
 
-    fn readers(&mut self, ssa: &Ssa, list: Val) {
-        for &(v, inst) in &ssa.code {
-            match inst {
-                Inst::Read(x, _, 0) if x == list && ssa.repr[v.index()].ty() == TEXT => {
-                    self.texts[v.index()] = true;
-                }
-                Inst::Store(x, _, y, 0) if x == list => self.need(y),
-                Inst::Length(x) if x == list => (),
-                Inst::Length(x) if self.texts[x.index()] => {
-                    self.measure = true;
-                    self.uses[x.index()] -= 1;
-                    continue;
-                }
-                Inst::Host(Host::EqualWords, args)
-                    if ssa.args(args).iter().any(|x| self.texts[x.index()]) =>
-                {
-                    self.compare = true;
-                    for &x in ssa.args(args) {
-                        self.need(x);
-                    }
-                    continue;
-                }
-                _ => continue,
-            }
-            self.uses[list.index()] -= 1;
+    fn join(&mut self, x: usize, y: usize) {
+        let (a, b) = (self.group(x), self.group(y));
+        self.parents[b] = a;
+    }
+
+    fn pass(&mut self, all: &Ssa, x: usize, y: usize) {
+        let a = all.repr[x].ty();
+        let b = all.repr[y].ty();
+        if a != b {
+            self.needs[x] |= WHOLE;
+            self.needs[y] |= WHOLE;
+        } else if matches!(a, TEXT | TEXTS) {
+            self.join(x, y);
         }
     }
 
-    /// Every choice that reaches a store or comparison must end in a literal
-    /// or an item of this list.
-    fn choices(&mut self, ssa: &Ssa) -> Option<Vec<(usize, i64)>> {
-        let mut words = rustc_hash::FxHashMap::default();
-        let mut literals = vec![];
-        while let Some(x) = self.pending.pop() {
-            if std::mem::replace(&mut self.texts[x.index()], true) {
-                continue;
-            }
-            if ssa.repr[x.index()].ty() != TEXT || x.index() < ssa.arity() {
-                return None;
-            }
-            let Ok(at) = ssa.code.binary_search_by_key(&x, |c| c.0) else {
-                self.incoming(ssa, x)?;
-                continue;
-            };
-            let Inst::Literal(a, b) = ssa.code[at].1 else {
-                return None;
-            };
-            let bytes = &ssa.literals[wide(a)..wide(b)];
-            let next = words.len();
-            let id = if self.compare {
-                u8::try_from(*words.entry(bytes).or_insert(next)).ok()?
-            } else {
-                0
-            };
-            let word = if self.measure {
-                u16::from_le_bytes([u8::try_from(bytes.len()).ok()?, id])
-            } else {
-                u16::from(id)
-            };
-            literals.push((at, i64::from(word)));
+    fn call(&mut self, fs: &Functions, target: usize, base: usize, args: &[Val], v: Val) {
+        let f = fs.all.get(target);
+        let start = fs.all.start(target)[0];
+        for (i, &x) in args.iter().enumerate() {
+            self.pass(&fs.all.all, base + x.index(), start + i);
         }
-        Some(literals)
-    }
-
-    fn incoming(&mut self, ssa: &Ssa, x: Val) -> Option<()> {
-        let (join, place) = ssa
-            .blocks
-            .iter()
-            .enumerate()
-            .find_map(|(i, b)| b.params().position(|p| p == x).map(|at| (i, at)))?;
-        for b in &ssa.blocks {
-            if let End::Jump(to, args) = b.end
-                && to.index() == join
-            {
-                self.need(*ssa.args(args).get(place)?);
-            }
+        if v == Val::NONE {
+            return;
         }
-        Some(())
-    }
-
-    fn write(&self, ssa: &mut Ssa, list: Val) {
-        let (slot, item) = if self.compare && self.measure {
-            (SHORTS, Repr::U16)
+        if let End::Return(out) = f.blocks.last().unwrap().end
+            && let &[x] = f.args(out)
+        {
+            self.pass(&fs.all.all, base + v.index(), start + x.index());
         } else {
-            (BYTES, Repr::U8)
-        };
-        ssa.repr[list.index()] = Repr::of(slot);
-        for (repr, &text) in ssa.repr.iter_mut().zip(&self.texts) {
-            if text {
-                *repr = item;
-            }
-        }
-        for (v, inst) in &mut ssa.code {
-            *inst = match *inst {
-                Inst::Length(x) if self.texts[x.index()] => {
-                    ssa.repr[v.index()] = Repr::U8;
-                    Inst::Binary(Bin::To, x, x)
-                }
-                Inst::Host(Host::EqualWords, args)
-                    if self.texts[ssa.operands[args.range().start].index()] =>
-                {
-                    let vs = &ssa.operands[args.range()];
-                    Inst::Binary(Bin::Eq, vs[0], vs[1])
-                }
-                _ => continue,
-            };
+            self.needs[base + v.index()] |= WHOLE;
         }
     }
+
+    fn function(&mut self, fs: &Functions, body: usize, fixed: bool) {
+        let f = fs.all.get(body);
+        let [base, _, code, _, data, _] = fs.all.start(body);
+        if fixed {
+            self.needs[base..base + f.arity()].fill(WHOLE);
+        }
+        for b in f.blocks {
+            match b.end {
+                End::Jump(to, args) => {
+                    for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
+                        self.pass(&fs.all.all, base + p.index(), base + x.index());
+                    }
+                }
+                End::Return(args) if fixed || args.len() != 1 => {
+                    for x in f.args(args) {
+                        self.needs[base + x.index()] |= WHOLE;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (i, &(v, inst)) in f.code.iter().enumerate() {
+            if let Inst::Call(to, args) = inst {
+                self.call(fs, wide(fs.table[to.index()].body), base, f.args(args), v);
+            } else if let (Inst::Literal(a, b), Some(r)) = (inst, f.repr.get(v.index()))
+                && r.ty() == TEXT
+            {
+                self.literals
+                    .push((base + v.index(), code + i, data + wide(a)..data + wide(b)));
+            } else {
+                self.use_value(f, base, code + i, v, inst);
+            }
+        }
+    }
+
+    fn use_value(&mut self, f: Body<'_>, base: usize, at: usize, v: Val, inst: Inst) {
+        let ty = |v: Val| f.repr[v.index()].ty();
+        let id = |v: Val| base + v.index();
+        match inst {
+            Inst::Host(Host::Array, _) if ty(v) == TEXTS => self.needs[id(v)] |= ARRAY,
+            Inst::Read(x, _, 0) if ty(x) == TEXTS && ty(v) == TEXT => self.join(id(x), id(v)),
+            Inst::Store(x, _, y, 0) if ty(x) == TEXTS && ty(y) == TEXT => self.join(id(x), id(y)),
+            Inst::Length(x) if ty(x) == TEXT => {
+                self.needs[id(x)] |= LENGTH;
+                self.reads
+                    .push((id(x), at, id(v), Inst::Binary(Bin::To, x, x)));
+            }
+            Inst::Length(_) => (),
+            Inst::Host(Host::EqualWords, args)
+                if let &[x, y] = f.args(args)
+                    && ty(x) == TEXT
+                    && ty(y) == TEXT =>
+            {
+                self.join(id(x), id(y));
+                self.needs[id(x)] |= EQUALITY;
+                self.reads
+                    .push((id(x), at, id(v), Inst::Binary(Bin::Eq, x, y)));
+            }
+            _ => {
+                if v != Val::NONE {
+                    self.needs[id(v)] |= WHOLE;
+                }
+                inst.inputs(f.operands, |x| self.needs[id(x)] |= WHOLE);
+            }
+        }
+    }
+
+    fn write(mut self, all: &mut Ssa) {
+        for i in 0..self.parents.len() {
+            let root = self.group(i);
+            self.parents[i] = root;
+            self.needs[root] |= self.needs[i];
+        }
+        let mut groups = FxHashMap::default();
+        let mut words = vec![];
+        for (v, at, range) in &self.literals {
+            let root = self.parents[*v];
+            let needs = &mut self.needs[root];
+            if !pack(*needs) {
+                continue;
+            }
+            let names = groups.entry(root).or_default();
+            if let Some(word) = encode(*needs, &all.literals[range.clone()], names) {
+                words.push((root, *at, word));
+            } else {
+                *needs |= WHOLE;
+            }
+        }
+        // One long name or a 257th name can still rule out the entire group.
+        for (root, at, word) in words {
+            if pack(self.needs[root]) {
+                all.code[at].1 = Inst::Num(word);
+            }
+        }
+        self.finish(all);
+    }
+
+    fn finish(&self, all: &mut Ssa) {
+        for (i, repr) in all.repr.iter_mut().enumerate() {
+            let need = self.needs[self.parents[i]];
+            if pack(need) {
+                let both = need == (ARRAY | LENGTH | EQUALITY);
+                *repr = if repr.ty() == TEXTS {
+                    Repr::of(if both { SHORTS } else { BYTES })
+                } else if both {
+                    Repr::U16
+                } else {
+                    Repr::U8
+                };
+            }
+        }
+        for &(x, at, v, new) in &self.reads {
+            let need = self.needs[self.parents[x]];
+            if pack(need) {
+                if matches!(new, Inst::Binary(Bin::To, ..)) {
+                    all.repr[v] = Repr::U8;
+                }
+                all.code[at].1 = new;
+            }
+        }
+    }
+}
+
+fn encode<'a>(needs: u8, bytes: &'a [i64], names: &mut FxHashMap<&'a [i64], usize>) -> Option<i64> {
+    let id = if needs & EQUALITY == 0 {
+        0
+    } else {
+        let next = names.len();
+        u8::try_from(*names.entry(bytes).or_insert(next)).ok()?
+    };
+    if needs & LENGTH == 0 {
+        return Some(i64::from(id));
+    }
+    let len = u8::try_from(bytes.len()).ok()?;
+    Some(i64::from(u16::from_le_bytes([len, id])))
 }
