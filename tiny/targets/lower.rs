@@ -578,8 +578,8 @@ impl<'a> Parser<'a> {
                 self.need(";");
                 continue;
             }
-            // It saves every register that it changes, so that the short
-            // helpers which call it leave more alone.
+            // Keep the registers of short helpers that call this one, apart
+            // from the arguments they pass it.
             let cold = self.eat("cold");
             self.need("fn");
             let name = self.next();

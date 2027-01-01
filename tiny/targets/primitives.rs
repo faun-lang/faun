@@ -54,14 +54,14 @@ pub(crate) fn table(routines: &[Routine], new: impl Fn() -> Code) -> String {
 }
 
 /// The registers that each helper changes, by itself or in its calls, apart from
-/// moving its arguments into place. A cold one saves them.
+/// moving its arguments into place.
 fn changes(routines: &[Routine]) -> Vec<Mask> {
     let mut all = vec![RETURN_ADDRESS; routines.len() + 2];
     all[..2].fill(PRIMITIVE | RETURN_ADDRESS);
     loop {
         let before = all.clone();
-        for (i, f) in routines.iter().enumerate().filter(|(_, f)| !f.cold) {
-            all[i + 2] |= writes(f, &before) & PRIMITIVE;
+        for (i, f) in routines.iter().enumerate() {
+            all[i + 2] |= writes(f, &before).0;
         }
         if all == before {
             return all;
@@ -69,11 +69,19 @@ fn changes(routines: &[Routine]) -> Vec<Mask> {
     }
 }
 
-fn writes(f: &Routine, changes: &[Mask]) -> Mask {
+/// Registers that the caller must save and those that the helper saves.
+/// A cold helper leaves only argument registers to its caller, which already
+/// has to account for moving arguments into place.
+fn writes(f: &Routine, changes: &[Mask]) -> (Mask, Mask) {
     let mut mask = 0;
+    let mut inputs = 0;
     for &Step(op, d, _, b, n) in f.code {
         let n = usize::try_from(n).unwrap_or(0);
         mask |= match op {
+            Op::Input => {
+                inputs |= 1 << REGS[n];
+                0
+            }
             Op::Arg => 1 << REGS[n],
             Op::Call => changes[n],
             _ => Code::fixed(op, b > HEAP_SLOT),
@@ -84,7 +92,12 @@ fn writes(f: &Routine, changes: &[Mask]) -> Mask {
             mask |= 1 << r;
         }
     }
-    mask
+    let caller = if f.cold {
+        inputs & PRIMITIVE
+    } else {
+        PRIMITIVE
+    };
+    (mask & caller, mask & !caller & !RETURN_ADDRESS)
 }
 
 impl Code {
@@ -95,10 +108,7 @@ impl Code {
         let spills = 8 * (i32::from(f.slots) - i32::try_from(locals).unwrap());
         self.homes.frame = spills + f.stack;
         self.frame = self.homes.frame != 0;
-        let mut saved = writes(f, changes) & !RETURN_ADDRESS;
-        if !f.cold {
-            saved &= !PRIMITIVE;
-        }
+        let (_, mut saved) = writes(f, changes);
         if !self.frame && f.calls {
             saved |= RETURN_ADDRESS;
         }
@@ -305,4 +315,20 @@ const fn test(op: Op) -> Option<u8> {
         Op::Above => Some(LESS_EQUAL ^ 1),
         _ => None,
     }
+}
+
+#[test]
+fn cold_helper_calls_another_helper() {
+    let routine = Routine {
+        cold: true,
+        calls: true,
+        heap: false,
+        slots: 1,
+        stack: 0,
+        constants: &[],
+        code: &[Step(Op::Input, 1, 0, 0, 0), Step(Op::Call, 0, 0, 0, 0)],
+    };
+    let [input, other] = [REGS[0], REGS[1]].map(|r| 1 << r);
+    assert_eq!(writes(&routine, &[input | other]), (input, other));
+    assert_eq!(writes(&routine, &[other]), (0, other));
 }

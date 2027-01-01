@@ -1309,9 +1309,10 @@ end of the function. That call saves the registers whose values are still
 needed and those that callers expect the function to leave alone. This makes
 programs about 14% larger, but they run a tenth fewer instructions.
 
-The helpers in [heap.ops](targets/runtime/heap.ops) have the same short paths and
-save no registers. The rest is a `cold` helper, which saves every register it
-uses itself.
+The helpers in [heap.ops](targets/runtime/heap.ops) have the same short paths.
+A `cold` helper saves the registers it changes except those that take its
+arguments. Its caller already accounts for those when it passes the arguments.
+
 When a value with children dies, `release` takes one child at a time,
 clearing a bit or shortening the list. If the child dies too, a link to its
 parent replaces the count of a list, or the child in a record, and `release`

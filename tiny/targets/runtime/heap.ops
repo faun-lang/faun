@@ -365,11 +365,11 @@ fn share_rest(value, taken) {
 # their own. This frees those in fewer registers, going backwards.
 cold fn release(value) {
     kind = load32(value - 4);
-    if kind >> 30 == 1 { left = kind & FIELDS; }
+    if kind & RECORD { left = kind & FIELDS; }
     else {
-        # Such as the rest of a text.
-        if !kind { return discard_large(value); }
         if kind != LIST {
+            # Such as the rest of a text.
+            if !kind { return discard_large(value); }
             value = release_other(value, kind, PART);
             if !value { return 0; }
             kind = LIST;
