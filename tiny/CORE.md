@@ -1153,8 +1153,11 @@ A list points at its length and a record at its first field. The word
 before it holds a count and a kind. The kind distinguishes flat storage,
 lists of pointers, lists with large numbers and records. The word before that gives the
 allocation size of a list. A record doesn't need it, because its kind also says
-how many words it has and which of them to count, so a node of a linked list takes
-four words with its constructor index. A record with more than 24 fields has the bitmap after its fields.
+how many words it has, which of them to count and which constructor it has. A node
+of a linked list takes three words. In SSA, the index of the constructor is still
+field 0. [`Tagged`](src/ssa.rs) says which types have one, and a target keeps it in
+a byte before the value. A record with more than 16 fields has the bitmap after its
+fields, and a type with more than 256 constructors has the index as a field.
 Literals have an all-ones count word and never change. When a constant
 is ready, `pin` gives it and everything in it the same count word. Code that
 uses a constant or a literal then does no counting.
@@ -1668,7 +1671,7 @@ their type from a later `insert`, or from the signature of a function that takes
 the tree.
 
 A constructor is a record with the constructor index first, unless its type
-has no other constructor. A constructor without fields is a literal in the
+has no other constructor. The index is part of the header in memory. A constructor without fields is a literal in the
 executable. A record has at most 63 words with its bitmap. A constructor with more
 than 60 fields puts the remaining fields in a record in the last slot.
 

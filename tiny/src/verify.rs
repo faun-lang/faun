@@ -9,7 +9,7 @@ use super::{
         STRIDE, TEXT, TEXTS, TRY, TUPLES, Ty, U8, U16, U32, U64, inner, numerals, payload,
     },
     modules,
-    ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, wide},
+    ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Tagged, Val, wide},
 };
 use std::{
     collections::{BTreeMap, HashSet},
@@ -23,6 +23,7 @@ pub(super) struct Program {
     pub(super) functions: BTreeMap<usize, Ssa>,
     /// The functions that compute constants, in the order of their slots.
     constants: Vec<usize>,
+    tagged: Tagged,
 }
 
 pub(super) fn build(name: &str, text: &str) -> Result<Program, Diagnostic> {
@@ -35,6 +36,10 @@ impl Emitter for Program {
             self.constants.push(id.index());
         }
         self.functions.insert(id.index(), f.clone());
+    }
+
+    fn tagged(&mut self, types: &Tagged) {
+        self.tagged = *types;
     }
 
     fn vectors(&self) -> bool {
@@ -431,6 +436,11 @@ impl Program {
         Ok(())
     }
 
+    /// Whether the first field of a record can be its tag, if it needs one.
+    fn tags(&self, f: &Ssa, record: Val, first: Val) -> bool {
+        !self.tagged.has(f.repr[record.index()]) || fits(f.ty(first), U32)
+    }
+
     /// Whether an instruction's operands and result have the right types.
     #[expect(clippy::too_many_lines, reason = "Each instruction has one arm.")]
     fn fits(&self, f: &Ssa, v: Val, inst: Inst) -> bool {
@@ -483,9 +493,17 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
+            Inst::Field(x, 0) if self.tagged.has(f.repr[x.index()]) => is(v, U32),
             Inst::Field(x, _) | Inst::ReleaseRest(x, ..) | Inst::Renew(x, ..) => record(f.ty(x)),
-            Inst::Refill(args, _) => record(f.ty(v)) && record(f.ty(f.args(args)[0])),
-            Inst::Record(args) => record(f.ty(v)) && args.len() <= 64,
+            Inst::Refill(args, _) => {
+                let [old, tag, ..] = f.args(args) else {
+                    return false;
+                };
+                record(f.ty(v)) && record(f.ty(*old)) && self.tags(f, v, *tag)
+            }
+            Inst::Record(args) => {
+                record(f.ty(v)) && args.len() <= 64 && self.tags(f, v, f.args(args)[0])
+            }
             Inst::Effect(op, x) => {
                 matches!(op, Host::Drop | Host::Hold | Host::Manage | Host::Pin)
                     && (record(f.ty(x)) || list(f.ty(x)) || f.repr[x.index()].number())

@@ -13,7 +13,9 @@ mod x86;
 
 use crate::elf::{HEADERS, headers};
 use crate::runtime::{Callee, Helper, Own as Exact};
-use faun_tiny::ssa::{Bin, Constants, Host, REGISTER_ARGUMENTS as ARGS, Val, fits, narrow, wide};
+use faun_tiny::ssa::{
+    Bin, Constants, Host, REGISTER_ARGUMENTS as ARGS, Tagged, Val, fits, narrow, wide,
+};
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use x86::Image;
 use x86::{
@@ -102,6 +104,7 @@ pub(crate) struct Code {
     /// The function that the code comes from.
     caller: usize,
     start: Start,
+    tagged: Tagged,
 }
 
 impl Code {

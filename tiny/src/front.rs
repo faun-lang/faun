@@ -26,7 +26,7 @@ use crate::{
     builder::{Builder, Resolution},
     check::Ty,
     inline::Functions,
-    ssa::{FunId, Val, narrow, wide},
+    ssa::{FunId, Repr, Tagged, Val, narrow, wide},
 };
 use boxed::untyped;
 pub(crate) use derive::Derived;
@@ -544,7 +544,9 @@ impl<'a, 's> Front<'a, 's> {
             let slot = self.instances[id].state & !STARTED;
             self.functions.set_slot(reader, arg, slot)?;
         }
-        self.functions.finish(self.emitter.take()?, &self.types);
+        let tagged = self.tagged_types();
+        self.functions
+            .finish(self.emitter.take()?, &self.types, tagged);
         self.unused()
     }
 
@@ -569,6 +571,22 @@ impl<'a, 's> Front<'a, 's> {
             }
             _ => None,
         }
+    }
+
+    /// The types whose values say which constructor they have, if that fits a byte.
+    fn tagged_types(&self) -> Tagged {
+        let mut tagged = Tagged::default();
+        for index in [0, 256] {
+            for c in self.files.iter().flat_map(|f| &f.constructors) {
+                if c.index == index && c.variants != 1 {
+                    tagged.set(c.ty, index == 0);
+                }
+            }
+        }
+        for (t, template) in (0..ERRORS).rev().zip(self.types.templates()) {
+            tagged.set(t, tagged.has(Repr::of(template)));
+        }
+        tagged
     }
 
     fn constructors(&self, t: Ty) -> impl Iterator<Item = &'a Constructor<'a>> + Clone + use<'a> {

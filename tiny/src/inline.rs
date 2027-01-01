@@ -189,6 +189,7 @@ pub(crate) struct Functions {
     shapes: Shapes,
     loops: Loops,
     share: Program,
+    tagged: crate::ssa::Tagged,
 }
 
 impl Functions {
@@ -250,7 +251,14 @@ impl Functions {
     }
 
     /// Pass on every function that a constant or `main!` still calls.
-    pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter, types: &crate::check::Types) {
+    pub(crate) fn finish(
+        &mut self,
+        emitter: &mut dyn Emitter,
+        types: &crate::check::Types,
+        tagged: crate::ssa::Tagged,
+    ) {
+        self.tagged = tagged;
+        emitter.tagged(&tagged);
         let first_worker = self.table.len();
         self.fuse();
         if self.arrays || self.table.len() > 1 {

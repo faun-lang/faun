@@ -13,7 +13,7 @@ use crate::encode::{
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{Callee, Helper, Own as Exact};
 pub(super) use faun_tiny::ssa::REGISTER_ARGUMENTS as ARGS;
-use faun_tiny::ssa::{Constants, Host, Val, fits, narrow, wide};
+use faun_tiny::ssa::{Constants, Host, Tagged, Val, fits, narrow, wide};
 
 /// Arguments use the first of these. Helpers keep the last ones, which
 /// values get first.
@@ -104,6 +104,7 @@ pub(super) struct Code {
     /// The function that the code comes from.
     caller: usize,
     start: Start,
+    tagged: Tagged,
     image: Vec<u8>,
 }
 

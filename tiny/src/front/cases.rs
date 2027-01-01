@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     check::{
-        BOOL, BYTES, ERRORS, F64, FAILED, HOST, INT, NAT, NATS, NUM, RECORD, TEXT, Ty, U32, U64,
+        BOOL, BYTES, ERRORS, F64, FAILED, HOST, INT, NAT, NATS, NUM, TEXT, TUPLES, Ty, U32, U64,
         integer, variable,
     },
     index::{Constructor, NAMED_FIELD, SCHEMA},
@@ -1560,7 +1560,7 @@ impl<'a> Front<'a, '_> {
             c.names.len()
         } else {
             let layout = self.types.layout(value.1);
-            if layout == crate::check::TUPLES {
+            if layout == TUPLES {
                 0
             } else {
                 self.fields(layout)?.len()
@@ -1607,7 +1607,7 @@ impl<'a> Front<'a, '_> {
         let (base, i) = if i < TAIL {
             (base, i)
         } else {
-            let tail = self.ssa.bind(Inst::Field(base, narrow(TAIL)), RECORD);
+            let tail = self.ssa.bind(Inst::Field(base, narrow(TAIL)), TUPLES);
             (tail, i - TAIL)
         };
         let v = self.ssa.bind(Inst::Field(base, narrow(i)), t);
@@ -1940,11 +1940,11 @@ impl<'a> Front<'a, '_> {
             if self.frame.tokens[self.frame.at - 1].kind == Kind::Question
                 && !self.tried_effect(start)
             {
-                self.types.unify(value.1, crate::check::TUPLES)?;
+                self.types.unify(value.1, TUPLES)?;
             } else if !self.effects() {
                 let line = &self.frame.tokens[start..self.frame.at];
                 let branch = line[0].kind == KwIf || line.iter().any(|t| t.kind == KwIs);
-                if !branch || self.types.root(value.1) != crate::check::TUPLES {
+                if !branch || self.types.root(value.1) != TUPLES {
                     return Some(value);
                 }
             }
@@ -1998,7 +1998,7 @@ impl<'a> Front<'a, '_> {
             return (self.ssa.literal([tag], ty), ty);
         }
         let (fields, rest) = fields.split_at(fields.len().min(TAIL - c.slot(0)));
-        let tail = (!rest.is_empty()).then(|| self.ssa.record(rest.iter().map(|f| f.0), RECORD));
+        let tail = (!rest.is_empty()).then(|| self.ssa.record(rest.iter().map(|f| f.0), TUPLES));
         let tag = (c.slot(0) != 0).then(|| self.ssa.int(c.index.into()));
         let slots = tag.into_iter().chain(fields.iter().map(|f| f.0));
         (self.ssa.record(slots.chain(tail), ty), ty)

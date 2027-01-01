@@ -15,8 +15,12 @@ pub(crate) const KIND: i32 = -4;
 pub(crate) const SIZE: i32 = -16;
 /// Where the kind of a record says how many words it has.
 pub(crate) const RECORD_WORDS: i32 = -1;
+/// Where a record says which constructor it has, if its type has others.
+pub(crate) const TAG: i32 = -2;
 /// The most fields for which the kind of a record has the mask.
-const MASKED: usize = 24;
+const MASKED: usize = 16;
+/// The bits of the kind for that.
+const FIELDS: u32 = (1 << MASKED) - 1;
 /// The kind of a record, above how many words it has.
 const RECORD: usize = 0x40;
 /// The same if the mask comes after the fields instead.
@@ -119,7 +123,7 @@ impl Code {
         };
         let end = self.position();
         self.free_record(value);
-        let others = self.unless_without(value, 0xff_ffff & !u32::from(taken));
+        let others = self.unless_without(value, FIELDS & !u32::from(taken));
         let test = narrow(self.check_private(value));
         self.dead.push(Dead {
             value,
@@ -149,8 +153,9 @@ impl Code {
         let tests = if STRESS {
             [self.back(None), 0]
         } else {
-            let children = 0xff_ffff & !i32::from(taken);
-            let other = self.unless_kind(value, !0x40ff_ffff | children, i32::from(words) << 24);
+            let children = FIELDS & !u32::from(taken);
+            let bits = (0xbf00_0000 | children).cast_signed();
+            let other = self.unless_kind(value, bits, i32::from(words) << 24);
             let shared = self.check_private(value);
             if home == Loc::Reg(value) {
                 self.dead.push(Dead {
@@ -176,9 +181,9 @@ impl Code {
         self.leave_with(Host::Renew, operands, home, end, &tests, more);
     }
 
-    /// Write the kind of a private record with at most 24 fields.
-    pub(super) fn describe(&mut self, record: u8, mask: usize, fields: usize) {
-        let kind = u32::try_from((RECORD | fields) << 24 | mask).unwrap();
+    /// Write the kind of a private record with at most 16 fields.
+    pub(super) fn describe(&mut self, record: u8, mask: usize, fields: usize, tag: usize) {
+        let kind = u32::try_from((RECORD | fields) << 24 | tag << 16 | mask).unwrap();
         let kind = Loc::Num(kind.cast_signed());
         self.write_item(kind, Self::memory_at(record, KIND), 4);
     }
@@ -227,7 +232,7 @@ impl Code {
 
     /// Put a record into the result register, with the first one from the list
     /// for its size.
-    pub(super) fn allocate(&mut self, mask: usize, fields: usize) {
+    pub(super) fn allocate(&mut self, mask: usize, fields: usize, tag: usize) {
         let (kind, words) = if fields > MASKED {
             let mask = self.homes.number(i64::try_from(mask).unwrap());
             let last = 8 * i32::try_from(fields).unwrap();
@@ -237,7 +242,7 @@ impl Code {
             ((RECORD | fields) << 24 | mask, fields)
         };
         assert!(words < 64);
-        let header = kind << 32 | 1;
+        let header = (kind | tag << 16) << 32 | 1;
         let header = self.homes.number(i64::from_ne_bytes(header.to_ne_bytes()));
         self.write_item(header, Self::memory_at(RESULT, COUNT), 8);
         self.take_memory(i32::try_from(words).unwrap());
@@ -327,7 +332,7 @@ impl Code {
             self.compare_at(value, COUNT, 1, 8);
         } else {
             self.free_record(value);
-            let children = self.unless_without(value, 0xff_ffff);
+            let children = self.unless_without(value, FIELDS);
             self.patch(children, release);
         }
     }
