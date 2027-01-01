@@ -1,4 +1,13 @@
 # The next state of a loop comes from comparing the last one and computing with it.
+# One choice keeps the state, and the other is computed where the state was.
+lower : (Nat, U64, Int) -> Int
+lower(count, limit, state) -> (
+  if count <= 0 return state
+  most = Int.of_nat(limit.to_nat()) - 3
+  if count < 5 return lower(count - 1, limit, if 5 <= most then state else state - 7)
+  lower(count - 1, limit, state)
+)
+
 main!(host) -> (
   n = host.args!().size()
   ones = List.range(n * 3).map(|i| U64.wrap(1 + i % 2))
@@ -6,6 +15,7 @@ main!(host) -> (
   second = ones.fold(U64.wrap(9), |sum, x| if x < sum then sum - x else x - sum)
   third = n.times(U64.wrap(0), |sum| sum.distance(1))
   fourth = ones.fold(U32.wrap(5), |sum, _| if sum > 3 then 3 - sum else sum - 3)
-  host.println!("${first} ${second} ${third} ${fourth}")
+  fifth = lower(n, 9223372036854775807, 5)
+  host.println!("${first} ${second} ${third} ${fourth} ${fifth}")
   host.exit!(0)
 )

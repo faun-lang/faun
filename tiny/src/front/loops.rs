@@ -210,6 +210,7 @@ impl Front<'_, '_> {
             return self.each(v, next);
         }
         if let Some(op) = entry.op
+            && (!matches!(op, Min | Max) || self.defaults_number(v.1))
             && (!self.types.empty(v.1)
                 || matches!(
                     op,
@@ -232,6 +233,18 @@ impl Front<'_, '_> {
             return self.sequence_call(v, op, next);
         }
         self.other_list_method(v, name, entry, next)
+    }
+
+    /// Whether the call in `numbers.min().ok_or(0)` is next. It needs no result.
+    fn defaults_number(&mut self, list: Ty) -> bool {
+        if self.types.empty(list) {
+            return true; // Something has to give the items a type.
+        }
+        let item = self.types.item(list);
+        let tokens = &self.frame.tokens[self.frame.at..];
+        item.is_none_or(|t| scalar(t) || variable(t))
+            && matches!(tokens, [close, dot, name, ..] if close.kind == RParen
+                && dot.kind == Dot && name.text(self.frame.file.source) == "ok_or")
     }
 
     fn other_list_method(

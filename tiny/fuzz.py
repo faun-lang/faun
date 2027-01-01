@@ -22,10 +22,30 @@ SMALL, LARGE, HUGE = 1000, 10**40, 10**400
 EDGES = [2**61 - 1, 2**61, 2**61 + 1, 2**62, 2**63, 2**64 - 1, 2**64, 10**25]
 LENGTH = 40
 SCALARS = ["Nat", "Int", "Bool", "U64", "U32", "U8", "F64"]
-ITEMS = ["Nat", "Int", "Bool", "U64", "U32", "U8", "F64"]
+ITEMS = [*SCALARS, "Str"]
 LISTS = [f"List({t})" for t in ITEMS]
-PAIRS = [("Nat", "Int"), ("F64", "Nat"), ("Nat", "List(Nat)"), ("U64", "F64")]
-FIELDS = {"count": "Nat", "delta": "Int", "scale": "F64", "items": "List(Nat)"}
+PAIRS = [("Nat", "Int"), ("F64", "Nat"), ("Nat", "List(Nat)"), ("U64", "F64"), ("Str", "Nat")]
+FIELDS = {"count": "Nat", "delta": "Int", "scale": "F64", "items": "List(Nat)", "label": "Str"}
+WORDS = {"U8": 8, "U32": 32, "U64": 64}
+# Dividing by a constant multiplies by a reciprocal, and the ways to do so differ.
+DIVISORS = [2, 3, 5, 6, 7, 10, 11, 13, 100, 641, 1000, 65537, 2**32 - 1, 2**32 + 1, 2**61,
+            2**63 - 1, 2**63, 2**64 - 1]
+TEXTS = ["", "a", "é, ok", "0123456789abcdef", " a, b ", "k = v;w =  x", "  é ", ",,", "a b\\nc "]
+MARKS = [",", ";", "=", " ", ", ", "a", "é"]
+CASES = {"Named": ("Str", "Nat"), "Raw": ("List(U8)",), "Wide": ("U64", "Int"), "Nothing": ()}
+# How a program shows each item of a list, and a tagged value.
+TEXT_OF = {
+    f"{t.lower()}_texts": (
+        f"{t.lower()}_texts : List({t}) -> Str\n"
+        f"{t.lower()}_texts(items) -> items.map(|x| {text}).join(\"/\")\n")
+    for t, text in {"Nat": '"${x}"', "Int": '"${x}"', "Bool": '"${x.to_nat()}"', "U64": '"${x}"',
+                    "U32": '"${x.to_nat()}"', "U8": '"${x.to_nat()}"',
+                    "F64": '"${x.to_fixed(3)}"', "Str": "x"}.items()
+}
+TEXT_OF["case_text"] = (
+    "case_text : Case -> Str\ncase_text(x) -> x is (\n"
+    '  Named(a, b) then "${a}:${b}"\n  Raw(a) then "${a.size()}:${a.sum()}"\n'
+    '  Wide(a, b) then "${a}:${b}"\n  Nothing then "-"\n)\n')
 
 
 class Node:
@@ -33,6 +53,9 @@ class Node:
 
     def __init__(self, ty, *parts, bound=0, size=0):
         self.ty, self.parts = ty, list(parts)
+        # The bound of a text is its length.
+        if ty in ("Str", "List(Str)") and bound == LARGE:
+            bound = LENGTH
         self.bound, self.size = bound, size
 
     def __str__(self):
@@ -60,7 +83,11 @@ class Generator:
         self.names = 0
         self.functions = []  # name, parameter types, result type
         self.items = []
-        self.trees = self.rng.random() < 0.2
+        self.readers = []  # functions that return parts of a text
+        kind = self.rng.random()
+        self.trees = kind < 0.15
+        # Ordinary functions over lists, with few constants and little nesting.
+        self.plain = kind > 0.5
 
     def pick(self, options):
         return self.rng.choice(options)
@@ -76,15 +103,23 @@ class Generator:
     def type(self):
         if self.trees:
             return self.pick(["Int", "Int", "Bool", "Tree", "Tree", ("Int", "Tree")])
-        return self.pick(SCALARS * 2 + LISTS + PAIRS + ["Str", "Shape"])
+        return self.pick(SCALARS * 2 + LISTS + PAIRS + ["Str", "Str", "Shape", "Case", "Case"])
 
     def limit(self, x, bound, size=LENGTH):
         """Reduce a value to a bound that its next use can rely on."""
         if x.ty in ("Nat", "Int") and x.bound > bound:
             return Node(x.ty, "(", x, f" % {bound})", bound=bound)
+        if x.ty == "Str" and x.bound > LENGTH:
+            return Node(x.ty, "Str.from_utf8(", x, f".to_utf8().keep({LENGTH})).ok_or(\"\")",
+                        bound=LENGTH)
         if str(x.ty).startswith("List"):
             if x.size > size:
                 x = Node(x.ty, x, f".keep({size})", bound=x.bound, size=size)
+            if x.ty == "List(Str)" and x.bound > LENGTH:
+                v = self.variable("Str")
+                v.bound = HUGE
+                return Node(x.ty, x, f".map(|{v}| ", self.limit(v, LENGTH), ")", bound=LENGTH,
+                            size=x.size)
             if x.ty in ("List(Nat)", "List(Int)") and x.bound > bound:
                 v = self.name()
                 return Node(x.ty, x, f".map(|{v}| {v} % {bound})", bound=bound, size=x.size)
@@ -98,8 +133,12 @@ class Generator:
         if known and self.rng.random() < (0.35 if depth > 0 else 0.8):
             return self.pick(known)
         if depth <= 0:
-            return self.leaf(ty)
+            return self.converted(ty, scope) or self.leaf(ty)
         shared = [self.conditional, self.block, self.project]
+        if not self.trees:
+            shared.append(self.match_case)
+            if ty in SCALARS and ty != "Bool":
+                shared += [self.compared] * 2
         if any(f[2] == ty for f in self.functions):
             shared += [self.call] * 3
         if not isinstance(ty, tuple) or not self.trees:
@@ -115,6 +154,36 @@ class Generator:
                 return x
         return self.leaf(ty)
 
+    def converted(self, ty, scope, constant=0.3):
+        """A value from a variable of another type. A constant would be known when compiling."""
+        known = [v for v in scope if v.ty in ("Nat", "U64", "U8", "Str")]
+        if self.trees or not known or self.rng.random() < constant:
+            return None
+        v = self.pick(known)
+        number = v if v.ty == "Nat" else Node("Nat", v, ".size()" if v.ty == "Str" else ".to_nat()")
+        bound = v.bound if v.ty == "Nat" else 2**64
+        if ty == "Nat":
+            if self.rng.random() < 0.3:
+                return Node(ty, "(", number, " * 3 + 1)", bound=bound * 3 + 1)
+            return Node(ty, number, bound=bound)
+        if ty == "Int":
+            less = self.pick([0, 3, 2**61])
+            return Node(ty, "(Int.of_nat(", number, f") - {less})", bound=bound + less)
+        if ty in WORDS:
+            factor = self.pick([1, 1, 7, 2**57 + 1, 2**63 + 1])
+            return Node(ty, f"{ty}.wrap(", number, f" * {factor})")
+        if ty == "F64":
+            return Node(ty, "F64.round_of_nat(", number, ")")
+        if ty == "Str":
+            return Node(ty, '"${', number, f'}}{self.pick(["", " ", ", b", "= é"])}"',
+                        bound=len(str(bound)) + 5)
+        if ty == "Bool":
+            return Node(ty, "(", number, f" % {self.pick([2, 3])} == 1)")
+        if ty == "Case":
+            return Node(ty, "Named(", self.converted("Str", [v]) or v if v.ty == "Str"
+                        else self.leaf("Str"), ", ", number, f" % {LARGE})")
+        return None
+
     def leaf(self, ty):
         if isinstance(ty, tuple):
             a, b = map(self.leaf, ty)
@@ -127,16 +196,17 @@ class Generator:
             return Node(ty, f"({n})" if n < 0 else str(n), bound=abs(n))
         if ty == "Bool":
             return Node(ty, self.pick(["True", "False"]))
-        if ty == "U64":
-            return Node(ty, f"U64.wrap({self.pick([0, 1, 9, 4294967296, 9223372036854775807])})")
-        if ty == "U32":
-            return Node(ty, f"U32.wrap({self.pick([0, 1, 31, 65536, 4294967295])})")
-        if ty == "U8":
-            return Node(ty, f"U8.wrap({self.pick([0, 1, 7, 128, 255])})")
+        if ty in WORDS:
+            edges = [1 << k for k in (4, 7, 16, 31, 32, 60, 61, 62, 63, 64)]
+            number = self.pick([0, 1, 7, 9, 31, *edges, *[n - 1 for n in edges]])
+            return Node(ty, f"{ty}.wrap({number % 2**WORDS[ty]})")
         if ty == "F64":
             return Node(ty, self.pick(["0.0", "1.0", "0.5", "2.25", "(-3.75)", "1000.125"]))
         if ty == "Str":
-            return Node(ty, self.pick(['""', '"a"', '"é, ok"', '"0123456789abcdef"']))
+            text = self.pick(TEXTS)
+            return Node(ty, f'"{text}"', bound=len(text.encode()))
+        if ty in ("Case", "Piece"):
+            return Node(ty, "Nothing" if ty == "Case" else "Missing")
         if ty == "Tree":
             return Node(ty, "Empty")
         if ty == "Shape":
@@ -153,7 +223,15 @@ class Generator:
         return Node(ty, "(", a, ", ", b, ")", bound=max(a.bound, b.bound),
                     size=max(a.size, b.size))
 
+    def bare(self, x):
+        """A constant word as a numeral, where something else gives its type."""
+        number = re.fullmatch(r"U\d+\.wrap\((\d+)\)", str(x))
+        if number and int(number[1]) < 2**WORDS[x.ty] and self.rng.random() < 0.7:
+            return Node(x.ty, number[1])
+        return x
+
     def literal(self, ty, items):
+        items = [items[0], *map(self.bare, items[1:])]
         text = [y for x in items for y in (x, ", ")][:-1]
         return Node(ty, "[", *text, "]", bound=max(x.bound for x in items), size=len(items))
 
@@ -164,6 +242,64 @@ class Generator:
         test = self.expr("Bool", depth, scope)
         a, b = self.expr(ty, depth, scope), self.expr(ty, depth, scope)
         return self.join(ty, a, b, "(if ", test, " then ", a, " else ", b, ")")
+
+    def compared(self, ty, depth, scope):
+        """Compare two values and compute with the same two, as `distance` does."""
+        known = [v for v in scope if v.ty == ty]
+        self.rng.shuffle(known)
+        bind, operands = [], []
+        for _ in range(2):
+            if known and self.rng.random() < 0.8:
+                operands.append(known.pop())
+            else:
+                x = self.limit(self.expr(ty, depth - 1, scope), LARGE)
+                operands.append(self.variable(ty, x.bound))
+                bind += [f"{operands[-1]} = ", x, "\n"]
+        a, b = operands
+        bound = max(a.bound, b.bound)
+        methods = {"Nat": ["min", "max", "distance"], "U64": ["min", "max", "distance"],
+                   "Int": ["min", "max"]}.get(ty)
+        if methods and self.rng.random() < 0.3:
+            body = Node(ty, a, f".{self.pick(methods)}(", b, ")", bound=bound)
+        else:
+            one = self.leaf(ty)
+            if self.rng.random() < 0.6:
+                n = self.pick([1, 2, 7])
+                one = Node(ty, "1.5" if ty == "F64" else str(n), bound=n)
+            arms = []
+            for _ in range(2):
+                x, y = self.pick([(a, b), (b, a), (a, a), (b, one), (a, one)])
+                if self.rng.random() < 0.7:
+                    bound = x.bound * y.bound * 2 + 2
+                    x = Node(ty, x, f" {self.pick('+--*')} ", y, bound=bound)
+                arms.append(x)
+            test = self.pick(["<", "<=", ">", ">=", "==", "!="])
+            body = Node(ty, "(if ", a, f" {test} ", b, " then ", arms[0], " else ", arms[1], ")",
+                        bound=max(x.bound for x in arms))
+        if not bind:
+            return body
+        return Node(ty, "(\n", *bind, body, "\n)", bound=body.bound)
+
+    def match_case(self, ty, depth, scope):
+        if isinstance(ty, tuple):
+            return None
+        x = self.expr("Case", depth, scope)
+        names = self.rng.sample(list(CASES), self.rng.randrange(1, 5))
+        arms = []
+        for name in names:
+            fields = [self.variable(t) for t in CASES[name]]
+            head = f"{name}({', '.join(map(str, fields))})" if fields else name
+            arms.append((head, self.expr(ty, depth, scope + fields)))
+        if len(names) < len(CASES):
+            arms.append(("_", self.expr(ty, depth, scope)))
+        parts = [y for head, arm in arms for y in (f"{head} then ", arm, "\n")]
+        return Node(ty, "(", x, " is (\n", *parts, "))", bound=max(a.bound for _, a in arms),
+                    size=max(a.size for _, a in arms))
+
+    def case(self, ty, depth, scope):
+        name = self.pick(["Named", "Named", "Raw", "Wide"])
+        parts = [y for t in CASES[name] for y in (self.small(t, depth, scope), ", ")]
+        return Node(ty, f"{name}(", *parts[:-1], ")")
 
     def block(self, ty, depth, scope):
         t = self.type()
@@ -193,7 +329,7 @@ class Generator:
             # The first one can count the steps of a recursion.
             count = i == 0 and t in ("Nat", "Int")
             x = self.small(t, depth, scope, SMALL) if count else self.argument(t, depth, scope)
-            parts += [x, ", "]
+            parts += [self.bare(x), ", "]
         return Node(ty, *parts[:-1], ")", bound=LARGE, size=LENGTH)
 
     def argument(self, ty, depth, scope):
@@ -203,7 +339,7 @@ class Generator:
         return self.small(ty, depth, scope)
 
     def fold(self, ty, depth, scope):
-        if ty in ("Bool", "Str") or isinstance(ty, tuple) and "List(Nat)" in ty:
+        if ty == "Bool" or isinstance(ty, tuple) and "List(Nat)" in ty:
             return None
         if self.trees:
             # A step can use a tree twice, so its size grows with each one.
@@ -243,10 +379,15 @@ class Generator:
     def reduce(self, ty, depth, scope):
         """Reduce a list to one of its items."""
         xs = self.small(f"List({ty})", depth, scope)
-        if self.rng.random() < 0.3 and ty != "F64":
+        if self.rng.random() < 0.3 and ty not in ("F64", "Str", "Bool"):
             return Node(ty, xs, ".sum()", bound=xs.bound * max(1, xs.size))
         other = self.expr(ty, depth, scope)
-        if self.rng.random() < 0.5:
+        if self.rng.random() < 0.3:
+            x = self.variable(ty, xs.bound)
+            at = [f".find(|{x}| ", self.expr("Bool", depth, scope + [x]), ")"]
+        elif self.rng.random() < 0.2 and ty != "F64":
+            at = [self.pick([".min()", ".max()"])]
+        elif self.rng.random() < 0.5:
             at = [self.pick([".first()", ".last()"])]
         else:
             at = [".get(", self.index(depth, scope), ")"]
@@ -267,9 +408,13 @@ class Generator:
         return Node(ty, "(", a, f" {op} ", b, ")", bound=bound)
 
     def nat(self, ty, depth, scope):
-        choice = self.rng.randrange(8)
+        choice = self.rng.randrange(9)
         if choice < 3:
             return self.arithmetic(ty, depth, scope)
+        if choice == 8:
+            if self.trees:
+                return None
+            return Node(ty, self.small("Str", depth, scope), ".size()", bound=LENGTH)
         if choice == 3:
             return Node(ty, self.expr("Bool", depth, scope), ".to_nat()", bound=1)
         if choice == 7:
@@ -317,6 +462,12 @@ class Generator:
             op = self.pick(["==", "!="] if t == "Bool" else ["==", "!=", "<", "<=", ">", ">="])
             a, b = self.expr(t, depth, scope), self.expr(t, depth, scope)
             return Node(ty, "(", a, f" {op} ", b, ")")
+        if choice == 3 and not self.trees and self.rng.random() < 0.6:
+            x = self.expr("Str", depth, scope)
+            y = Node("Str", f'"{self.pick(TEXTS)}"')
+            if self.rng.random() < 0.4:
+                return Node(ty, "(", x, f" {self.pick(['==', '!='])} ", y, ")")
+            return Node(ty, x, f".{self.pick(['starts_with', 'ends_with'])}(", y, ")")
         if choice == 3:
             return Node(ty, "(!", self.expr(ty, depth, scope), ")")
         if choice == 4 or self.trees:
@@ -332,9 +483,15 @@ class Generator:
         if self.rng.random() < 0.2:
             return Node(ty, f"{ty}.wrap(", self.expr(self.pick(["Nat", "Int"]), depth, scope), ")")
         op = self.pick(["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"])
-        right = (Node("Nat", str(self.rng.randrange(70)), bound=70) if op in ("<<", ">>")
-                 else self.expr(ty, depth, scope))
-        return Node(ty, "(", self.expr(ty, depth, scope), f" {op} ", right, ")")
+        if op in ("<<", ">>"):
+            right = Node("Nat", str(self.rng.randrange(70)), bound=70)
+        elif op in "/%" and self.rng.random() < 0.7:
+            most = 2**WORDS[ty]
+            divisor = self.pick([d for d in DIVISORS if d < most] + [self.rng.randrange(1, most)])
+            right = Node(ty, f"{ty}.wrap({divisor})")
+        else:
+            right = self.expr(ty, depth, scope)
+        return Node(ty, "(", self.expr(ty, depth, scope), f" {op} ", self.bare(right), ")")
 
     def u8(self, ty, depth, scope):
         return self.word(ty, depth, scope)
@@ -357,11 +514,39 @@ class Generator:
                     self.expr(ty, depth, scope), ")")
 
     def str(self, ty, depth, scope):
-        t = self.pick(["Nat", "Int", "U64", "Str"])
-        x = self.expr(t, depth, scope)
-        if set('"{') & set(str(x)):
-            return None  # An interpolation cannot contain a string or a record.
-        return Node(ty, '"', self.pick(["", "<", "é "]), "${", x, "}", self.pick(["", ">"]), '"')
+        choice = self.rng.randrange(8)
+        mark = f'"{self.pick(MARKS)}"'
+        if choice < 2:
+            x = self.expr(self.pick(["Nat", "Int", "U64", "Str"]), depth, scope)
+            if set('"{') & set(str(x)):
+                return None  # An interpolation cannot contain a string or a record.
+            bound = x.bound if x.ty == "Str" else len(str(x.bound)) + 20
+            return Node(ty, '"', self.pick(["", "<", "é "]), "${", x, "}", self.pick(["", ">"]),
+                        '"', bound=bound + 4)
+        if choice == 2:
+            return self.reduce(ty, depth, scope)
+        if choice == 3:
+            xs = self.small("List(Str)", depth, scope, LENGTH)
+            return Node(ty, xs, f".join({mark})", bound=xs.size * (xs.bound + 2))
+        x = self.expr(ty, depth, scope)
+        if choice == 4:
+            y = self.expr(ty, depth, scope)
+            return Node(ty, x, ".concat(", y, ")", bound=x.bound + y.bound)
+        if choice == 5:
+            cut = [f".keep({self.rng.randrange(9)})", f".drop({self.rng.randrange(5)})",
+                   f".drop_while(|byte| byte != {self.pick([32, 44, 97])})"]
+            return Node(ty, "Str.from_utf8(", x, f".to_utf8(){self.pick(cut)}).ok_or({mark})",
+                        bound=x.bound + 2)
+        if choice == 6:
+            before, after = self.variable(ty, x.bound), self.variable(ty, x.bound)
+            some = self.expr(ty, depth, [*scope, before, after])
+            none = self.expr(ty, depth, scope)
+            return self.join(ty, some, none, "(", x, f".split_once({mark}) is (\n",
+                             f"Ok({{before: {before}, after: {after}}}) then ", some,
+                             "\nError(_) then ", none, "\n))")
+        method = self.pick([".trim()"] * 3 + [f".drop_prefix({mark})", f".drop_suffix({mark})",
+                                               f".pad_start({self.rng.randrange(12)})"])
+        return Node(ty, x, method, bound=x.bound + 12)
 
     def shape(self, ty, depth, scope):
         fields = self.rng.sample(list(FIELDS), self.rng.randrange(1, 5))
@@ -378,7 +563,16 @@ class Generator:
 
     def list(self, ty, depth, scope):
         item = ty[5:-1]
-        choice = self.rng.randrange(14)
+        choice = self.rng.randrange(18)
+        if choice >= 15:
+            return self.pipeline(ty, depth, scope)
+        if choice == 14:
+            if item not in ("Str", "U8"):
+                return None
+            text = self.small("Str", depth, scope)
+            method = (".to_utf8()" if item == "U8" else
+                      self.pick([".lines()", ".words()"] + [f'.split("{m}")' for m in MARKS]))
+            return Node(ty, text, method, bound=LENGTH, size=LENGTH + 1)
         if choice == 0:
             count = self.rng.randrange(1, 4)
             return self.literal(ty, [self.expr(item, depth, scope) for _ in range(count)])
@@ -434,6 +628,76 @@ class Generator:
         return Node(ty, xs, ".set(", n, ", ", y, ")", bound=max(xs.bound, y.bound),
                     size=xs.size)
 
+    def using(self, x, ty, make, scope):
+        """An expression that reads `x`, so that the work before it matters."""
+        for _ in range(6):
+            y = make(ty, 1, scope)
+            if re.search(rf"\b{x}\b", str(y)):
+                return y
+        return self.converted(ty, [x], 0) or y
+
+    def combines(self, ty, chance):
+        return ty in SCALARS and ty != "Bool" and self.rng.random() < chance
+
+    def pipeline(self, ty, depth, scope):
+        """Several steps in a row, with little work in each."""
+        lists = [v for v in scope if str(v.ty).startswith("List")]
+        if self.plain and lists:
+            xs = self.limit(self.pick(lists), LARGE)
+            item = xs.ty[5:-1]
+        else:
+            item = self.pick(ITEMS)
+            xs = self.small(f"List({item})", depth - 1, scope)
+            if item in WORDS and self.rng.random() < 0.3:
+                # Passes over a short list are written out, each with its own constant.
+                xs = self.literal(xs.ty, [self.expr(item, 0, scope) for _ in range(3)])
+        target, steps = ty[5:-1], self.rng.randrange(1, 5)
+        for k in range(steps):
+            x = self.variable(item, xs.bound)
+            n = self.pick([0, 1, 2, 3, 7, 40])
+            to = target if k == steps - 1 else self.pick([item, item, self.pick(ITEMS)])
+            if to != item or self.rng.random() < 0.3:
+                xs = self.limit(xs, LARGE)
+                x = self.variable(item, xs.bound)
+                use = self.compared if self.combines(to, 0.4) else self.expr
+                y = self.limit(self.using(x, to, use, scope + [x]), LARGE)
+                xs = Node(f"List({to})", xs, f".map(|{x}| ", y, ")", bound=y.bound, size=xs.size)
+                item = to
+                continue
+            kind = self.rng.randrange(6)
+            if kind == 0:
+                method = self.pick(["keep_if", "drop_if", "keep_while", "drop_while"])
+                step = [f".{method}(|{x}| ", self.using(x, "Bool", self.expr, scope + [x]), ")"]
+            elif kind == 1:
+                step = [f".{self.pick(['keep', 'drop', 'rotate_left', 'rotate_right'])}({n})"]
+            elif kind == 2:
+                step = [self.pick([".reverse()", f".step_by({max(n, 1)})"])]
+            elif kind == 3:
+                # Each item with the one before it.
+                xs = self.limit(xs, LARGE)
+                all_, y = self.variable(xs.ty, xs.bound, xs.size), self.variable(item, xs.bound)
+                x = self.variable(item, xs.bound)
+                make = self.compared if self.combines(item, 0.7) else self.expr
+                z = self.limit(self.using(x, item, make, [x, y]), LARGE)
+                xs = Node(xs.ty, f"(\n{all_} = ", xs, f"\n{all_}.map2({all_}.drop({max(n % 4, 1)}),"
+                          f" |{x}, {y}| ", z, ")\n)", bound=z.bound, size=xs.size)
+                continue
+            elif kind == 4:
+                xs = self.limit(xs, LARGE)
+                state = self.variable(item)
+                init = self.small(item, 0, scope)
+                x = self.variable(item, xs.bound)
+                z = self.limit(self.using(state, item, self.expr, [state, x]), LARGE)
+                xs = Node(xs.ty, xs, ".running_fold(", init, f", |{state}, {x}| ", z, ")",
+                          bound=LARGE, size=xs.size)
+                continue
+            else:
+                y = self.expr(item, 1, scope)
+                step = [f".{self.pick(['append', 'prepend'])}(", y, ")"]
+                xs = Node(xs.ty, xs, bound=max(xs.bound, y.bound), size=xs.size + 1)
+            xs = Node(xs.ty, xs, *step, bound=xs.bound, size=xs.size)
+        return xs if xs.ty == ty else None
+
     def traversal(self, ty, item, depth, scope):
         source = self.pick(ITEMS)
         xs = self.small(f"List({source})", depth, scope)
@@ -460,7 +724,9 @@ class Generator:
 
     def definition(self):
         """A function, half of them recursive on a small first argument."""
-        name = f"f{len(self.functions)}"
+        name = f"f{len(self.items)}"
+        if self.plain and self.rng.random() < 0.8:
+            return self.pick([self.simple, self.simple, self.steps, self.reader])(name)
         result = self.type()
         types = [self.type() for _ in range(self.pick([1, 2, 2, 3, 3, 7]))]
         depth = self.pick([2, 3, 4])
@@ -485,8 +751,10 @@ class Generator:
             args = [f"{first} - 1"]
             for t in types[1:]:
                 # A node with the same child twice would double the work each time.
-                depth = 0 if t == "Tree" else 1
-                args += [", ", self.argument(t, depth, params)]
+                depth = 0 if "Tree" in t else 1
+                same = [p for p in params if p.ty == t]
+                keep = same and self.rng.random() < 0.3
+                args += [", ", self.pick(same) if keep else self.argument(t, depth, params)]
             again = Node(result, f"{name}(", *args, ")", bound=LARGE, size=LENGTH)
             if self.rng.random() < 0.4 and result in ("Nat", "Int", "U64", "F64"):
                 step = Node(result, "(", again, " + ", self.expr(result, 1, params), ")",
@@ -497,6 +765,125 @@ class Generator:
         # Without a signature the uses of a numeral decide its type.
         declared = signature(name, types, result) if self.rng.random() < 0.8 else ""
         self.items.append(Node("item", declared, head, base, "\n"))
+
+    def steps(self, name):
+        """A function that calls itself last with new numbers computed from the old ones."""
+        kinds = self.pick([["U64"], ["U32", "U64"], ["U8", "U64"], ["U64", "Nat", "Int", "Str"]])
+        types = ["Nat", *[self.pick(kinds) for _ in range(self.pick([1, 2, 3, 4, 6]))]]
+        params = [self.variable(t, 2**70) for t in types]
+        count, rest = params[0], params[1:]
+
+        def again():
+            parts = [f"{name}({count} - 1"]
+            for p in rest:
+                same = [q for q in rest if q.ty == p.ty]
+                kind = self.rng.random()
+                x = (self.pick(same) if kind < 0.3 else
+                     self.scaled(self.pick(same)) if p.ty in WORDS and kind < 0.45 else
+                     self.compared(p.ty, 1, rest) if p.ty != "Str" and kind < 0.6 else
+                     self.using(p, p.ty, self.expr, rest))
+                parts += [", ", self.limit(x, LARGE)]
+            return Node(result, *parts, ")")
+
+        result = "List(Str)"
+        final = Node("List(Str)", "[", *[y for p in rest for y in (*self.text(p), ", ")][:-1], "]",
+                     bound=LARGE, size=len(rest))
+        other = again()
+        if self.rng.random() < 0.5:
+            other = Node(result, "if (", self.expr("Bool", 1, rest), ") return ", again(), "\n  ",
+                         other)
+        self.functions.append((name, types, result))
+        head = f"{name}({', '.join(map(str, params))}) -> (\n  if {count} <= 0 return "
+        self.items.append(Node("item", signature(name, types, result), head, final, "\n  ",
+                               other, "\n)\n"))
+
+    def scaled(self, x):
+        """A word times one constant and divided by another."""
+        divisor = self.pick([d for d in DIVISORS if d < 2**WORDS[x.ty]])
+        return Node(x.ty, "(", x, f" * {self.pick([1, 3, 5, 9])}) / {divisor}")
+
+    def reader(self, name):
+        """A function that returns parts of a text in a union."""
+        x = self.variable("Str", LENGTH)
+        mark = self.pick([m for m in MARKS if m != "a"])
+
+        def part(v):
+            cut = self.pick([".trim()", ".trim()", "", ".drop_prefix(\"a\")", ".pad_start(4)"])
+            return Node("Str", v, cut, bound=LENGTH)
+
+        def made(parts):
+            if not parts or self.rng.random() < 0.1:
+                return "Missing"
+            v = self.pick(parts)
+            if self.rng.random() < 0.2:
+                return Node("Piece", "Bytes(", part(v), ".to_utf8())")
+            if self.rng.random() < 0.3:
+                return Node("Piece", "Counted(", part(v), f", {self.pick([0, 5])})")
+            return Node("Piece", "Text(", part(v), ")")
+
+        clauses = []
+        for count in self.rng.sample([1, 2, 3], self.pick([1, 2])):
+            parts = [self.variable("Str", LENGTH) for _ in range(count)]
+            clauses += [f"  [{', '.join(map(str, parts))}] then ", made(parts), "\n"]
+        clauses += ["  _ then ", made([x]), "\n"]
+        self.items.append(Node("item", signature(name, ["Str"], "Piece"), f"{name}({x}) -> ", x,
+                               f'.split("{mark}") is (\n', *clauses, ")\n"))
+        self.readers.append(name)
+
+    def readings(self, scope):
+        """A list of texts, each read by a function and shown."""
+        x, piece = self.variable("Str", LENGTH), self.variable("Piece")
+        pieces = self.variable("List(Piece)")
+        a, b, c = self.variable("Str"), self.variable("List(U8)"), self.variable("Str")
+        texts = self.literal("List(Str)", [self.leaf("Str") for _ in range(3)] + scope)
+        arms = self.rng.sample([f"Text({a}) then {a}", f'Bytes({b}) then "${{{b}}}"',
+                                f"Counted({c}, _) then {c}"], self.pick([1, 2, 3]))
+        arms = "\n".join([*arms, '_ then "-"'])
+        read = f".map(|{x}| {self.pick(self.readers)}({x}))\n"
+        show = f"{pieces}.map(|{piece}| {piece} is (\n{arms}\n))\n)"
+        return Node("List(Str)", f"(\n{pieces} = ", texts, read, show, bound=LENGTH * 6,
+                    size=LENGTH)
+
+    def text(self, x):
+        return [x] if x.ty == "Str" else ['"${', x, '}"']
+
+    def simple(self, name):
+        """A function that takes lists and does a few things in a row."""
+        types = [self.pick(LISTS) for _ in range(self.pick([1, 1, 2]))]
+        types += [self.pick(SCALARS + ["Str"]) for _ in range(self.pick([0, 1, 1, 2]))]
+        params = [self.variable(t, 2**70) for t in types]
+        body, scope = [], list(params)
+        for _ in range(self.pick([0, 0, 1, 2])):
+            ty = self.pick(LISTS)
+            x = self.limit(self.pipeline(ty, 1, scope) or self.leaf(ty), LARGE)
+            scope.append(self.variable(ty, x.bound, x.size))
+            body += [f"  {scope[-1]} = ", x, "\n"]
+        result = self.pick(LISTS + SCALARS + ["Str"])
+        if result.startswith("List"):
+            x = self.pipeline(result, 1, scope)
+        else:
+            # An item, a count or a fold of a list.
+            x = self.pick([self.reduce, self.fold, self.fold])(result, 1, scope)
+        x = self.limit(x or self.expr(result, 2, scope), LARGE)
+        self.functions.append((name, types, result))
+        head = f"{name}({', '.join(map(str, params))}) -> (\n"
+        self.items.append(Node("item", signature(name, types, result), head, *body, "  ", x,
+                               "\n)\n"))
+
+    def input(self, ty):
+        """An argument that depends on the input."""
+        n = Node("Nat", "n", bound=33)
+        if not ty.startswith("List"):
+            return self.converted(ty, [n]) or n if ty == "Nat" else (
+                self.converted(ty, [n]) or self.leaf(ty))
+        i, item = self.variable("Nat", 99), ty[5:-1]
+        count = self.pick(["n", "n", "n + 1", "n + 5", "n * 2 % 41"])
+        mixed = Node("Nat", "(", i, f" * {self.pick([1, 3, 7, 2**58 + 1])}",
+                     f" % {self.pick([2, 5, 10, 2**61, 2**64])})", bound=2**64)
+        v = self.variable("Nat", 2**64)
+        item = self.converted(item, [v]) or self.leaf(item)
+        return Node(ty, f"List.range({count}).map(|{i}| (\n{v} = ", mixed, "\n", item, "\n))",
+                    bound=item.bound, size=LENGTH + 5)
 
     def match(self, name, result, types, depth):
         # A clause on a Tree binds no pair.
@@ -529,12 +916,16 @@ class Generator:
             return ["${", x, "}"]
         if t == "F64":
             return ["${", x, ".to_fixed(3)}"]
+        if t == "Case":
+            return ["${case_text(", x, ")}"]
         if t in ("Bool", "U32", "U8"):
             return ["${", x, ".to_nat()}"]
         if t == "Shape":
             return [y for f, u in FIELDS.items()
                     for y in self.shown(Node(u, x, f".{f}"))]
         item = t[5:-1]
+        if item == "Str" or self.rng.random() < 0.5:
+            return [f"${{{item.lower()}_texts(", x, ")} "]
         last = Node(item, x, ".last().ok_or(", self.leaf(item), ")")
         return ["${", x, ".size()}:", *self.shown(last), " "]
 
@@ -542,12 +933,35 @@ class Generator:
         for _ in range(self.rng.randrange(1, 5)):
             self.definition()
         head = "Shape = {" + ", ".join(f"{f}: {t}" for f, t in FIELDS.items()) + "}\n"
+        cases = (f"{c}({', '.join(t)})" if t else c for c, t in CASES.items())
+        head += f"Case : [{', '.join(cases)}]\n"
+        if self.readers:
+            head += "Piece : [Text(Str), Counted(Str, Nat), Bytes(List(U8)), Missing]\n"
         n = Node("Nat", "n", bound=33)
         if self.trees:
             head = "Tree : [Empty, Node(Int, Tree, Tree)]\n"
             n = Node("Int", "n", bound=34)
         body, scope = [], [n]
-        for _ in range(self.rng.randrange(1, 5)):
+        if not self.trees:
+            scope.append(self.variable("Str"))
+            line = self.pick(["${n}, a ;b=${n} é ", "  ${n},x,,y= ", "${n}"])
+            body = [f'  {scope[1]} = "{line}"\n']
+        if self.plain:
+            for name, params, t in self.functions:
+                if any(isinstance(u, tuple) or u not in LISTS + SCALARS + ["Str"] for u in params):
+                    continue
+                args = [y for u in params for y in (self.limit(self.input(u), SMALL if
+                        u in ("Nat", "Int") else LARGE), ", ")]
+                x = Node(t, f"{name}(", *args[:-1], ")", bound=LARGE, size=LENGTH)
+                if isinstance(t, tuple):
+                    continue
+                scope.append(self.variable(t))
+                body += [f"  {scope[-1]} = ", x, "\n"]
+        if self.readers:
+            x = self.readings([scope[1]])
+            scope.append(self.variable("List(Str)", x.bound, x.size))
+            body += [f"  {scope[-1]} = ", x, "\n"]
+        for _ in range(self.rng.randrange(1, 3 if self.plain else 5)):
             t = self.type()
             x = self.expr(t, self.pick([2, 3, 5]), scope)
             v = ([self.variable(u, x.bound) for u in t] if isinstance(t, tuple)
@@ -565,6 +979,7 @@ class Generator:
                         f"  h.exit!(U8.wrap({total}))\n)\n")
         else:
             text = [y for v in scope[1:] for y in (*self.shown(v), "|")]
+            head += "".join(v for k, v in TEXT_OF.items() if any(k in str(t) for t in text))
             main = Node("item", "main!(host) -> host.run!(|{args}| (\n",
                         "  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)\n",
                         *body, '  "', *text, '"\n))\n')
