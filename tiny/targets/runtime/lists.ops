@@ -9,11 +9,15 @@ fn equal_part(a, start, count, b, stride) {
 }
 
 fn equal_bytes(a, b, bytes) {
-    while bytes >= 8 {
-        if load(a) != load(b) { return 0; }
-        a = a + 8;
-        b = b + 8;
-        bytes = bytes - 8;
+    if bytes >= 8 {
+        # The last word may overlap the one before.
+        last = bytes - 8;
+        at = 0;
+        while at < last {
+            if load(a + at) != load(b + at) { return 0; }
+            at = at + 8;
+        }
+        return load(a + last) == load(b + last);
     }
     while bytes {
         bytes = bytes - 1;

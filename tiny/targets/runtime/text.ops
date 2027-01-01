@@ -318,10 +318,12 @@ fn find(at, end, text) {
 # These two look at eight bytes at a time, and can read up to seven after the
 # end. Subtracting one borrows from the high bit of the first byte that is zero.
 fn find_byte(at, end, byte) {
-    bytes = byte * 0x0101010101010101;
+    ones = 0x0101010101010101;
+    high = ones << 7;
+    bytes = byte * ones;
     while at < end {
         word = load(at) ^ bytes;
-        found = (word - 0x0101010101010101) & ~word & 0x8080808080808080;
+        found = (word - ones) & ~word & high;
         if found {
             at = at + (ctz(found) >> 3);
             break;
@@ -333,8 +335,9 @@ fn find_byte(at, end, byte) {
 }
 
 fn skip_ascii(at, end) {
+    high = 0x0101010101010101 << 7;
     while at < end {
-        found = load(at) & 0x8080808080808080;
+        found = load(at) & high;
         if found {
             at = at + (ctz(found) >> 3);
             break;
@@ -402,7 +405,8 @@ fn read_all(input, mode) {
 fn read_line(input) {
     mode = load(input);
     bytes = input + 24;
-    line = array(0, 1);
+    line = heap + EMPTY;
+    store(line - 8, -1);
     while 1 {
         start = load(input + 8);
         limit = load(input + 16);
@@ -412,15 +416,12 @@ fn read_line(input) {
             if n == INTERRUPTED { continue; }
             if slt(n, 0) {
                 if !mode { exit 1; }
-                discard(line);
+                drop(line);
                 return -1;
             }
             if !n {
                 if mode < 2 { return line; }
-                if mode > 2 && !load(line) {
-                    discard(line);
-                    return 0;
-                }
+                if mode > 2 && !load(line) { return 0; }
                 break;
             }
             start = 0;
@@ -432,8 +433,10 @@ fn read_line(input) {
             end = find_byte(bytes + start, bytes + limit, 10) - bytes;
         }
         size = load(line);
-        line = move_items(line, end - start, 1);
-        copy(line + 8 + size, bytes + start, end - start);
+        if size {
+            line = move_items(line, end - start, 1);
+            copy(line + 8 + size, bytes + start, end - start);
+        } else if end > start { line = copy_range(bytes + start, end - start, 1); }
         store(input + 8, end + (end < limit));
         if end < limit {
             size = load(line);
