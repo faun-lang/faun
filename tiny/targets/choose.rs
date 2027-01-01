@@ -125,6 +125,15 @@ impl Code {
         self.give(result, r);
         let before = if let Some((cc, [x, y], before)) = self.fused(code, test) {
             self.pick(cc, r, a, b);
+            // An item that an arm also reads can't stay in memory.
+            let arms = [head + 1, head + 2].map(|arm| f.blocks[arm].range());
+            for &(_, inst) in arms.iter().flat_map(|arm| &f.code[arm.clone()]) {
+                inst.inputs(&f.operands, |v| {
+                    if v == x || v == y {
+                        self.homes.read(v, 0);
+                    }
+                });
+            }
             self.set_flags(before, x, y)
         } else {
             self.pick(EQUAL ^ 1, r, a, b);

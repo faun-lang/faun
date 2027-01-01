@@ -1,0 +1,27 @@
+# Each choice compares an item and also computes with it.
+steps : List(Nat) -> List(Nat)
+steps(list) -> list.map2(list.drop(1), |a, b| a.distance(b))
+
+raised : List(Nat) -> Result(List(Nat), [Large(Nat)])
+raised(list) -> list.try_map(|n| if n < 100 then Ok(n + 1) else Error(Large(n)))
+
+capped : (List(Int), Int) -> List(Int)
+capped(list, most) -> list.map(|n| if n > most then n - most else n + 1)
+
+same : (List(U32), List(U32)) -> List(U32)
+same(a, b) -> a.map2(b, |x, y| if x == y then y + 7 else x ^ y)
+
+shown : List(Nat) -> Str
+shown(list) -> list.map(|n| "${n}").join(" ")
+
+main!(host) -> (
+  n = host.args!().size()
+  list = List.range(6 * n + 6).map(|i| i * 7 % 10)
+  host.println!(shown(steps(list)))
+  host.println!("${steps(list).sum()} ${raised(list).ok_or([]).sum()}")
+  host.println!(raised(list.append(100 + n)) is (Ok(_) then "fits" Error(Large(m)) then "${m}"))
+  host.println!("${capped(list.map(Int.of_nat), 4).sum()}")
+  words = list.map(U32.wrap)
+  host.println!("${same(words, words.reverse()).map(.to_nat()).sum()}")
+  host.exit!(0)
+)
