@@ -570,7 +570,7 @@ impl Program {
                         let t = f.ty(args[0]);
                         crate::check::word_equality(payload(t).unwrap_or(t)) && is(args[1], t)
                     }
-                    Host::Flatten => element(args[0]).is_some_and(|t| is(v, t)),
+                    Host::Flatten => element(args[0]).is_some_and(|t| is(v, t) && is(args[1], t)),
                     _ => true,
                 };
                 related

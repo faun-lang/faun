@@ -344,7 +344,7 @@ impl Front<'_, '_> {
                 }
                 part
             };
-            result = Some(result.map_or(part, |v| self.ssa.host(Host::Concat, &[v, part], TEXT)));
+            result = Some(result.map_or(part, |v| self.ssa.join_text(v, part)));
         }
         Some(if direct {
             Val::NONE
