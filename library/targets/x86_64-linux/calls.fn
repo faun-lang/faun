@@ -32,6 +32,7 @@ import system {
   poller!,
   Poller.*,
   Socket.*,
+  Sent.*,
   signal_mask!,
   signal_fd!,
   sleep!,
@@ -92,6 +93,9 @@ export {
   polled!,
   receive_waiting!,
   receive_numbered!,
+  send_waiting!,
+  send_numbered!,
+  Sent.*,
   has_short_reads,
   register!,
   register_input!,
@@ -492,6 +496,21 @@ receive_waiting!(handle, count) -> handle.read!([], count)
 # The same by the number of the handle, without waiting.
 receive_numbered! : (Nat, Nat) => (List(U8), Nat)
 receive_numbered!(number, count) -> Socket(U32.wrap(number)).receive_now!([], count)
+
+# Writes to a stream of a connection, once there is room.
+send_waiting! : (Handle, Sent) => Nat
+send_waiting!(handle, Bytes(bytes)) -> handle.write!(bytes)
+send_waiting!(handle, Pieces(pieces)) -> handle.write_pieces!(pieces)
+
+# The same by the number of the handle, without waiting.
+send_numbered! : (Nat, Sent) => Nat
+send_numbered!(number, sent) -> (
+  socket = Socket(U32.wrap(number))
+  sent is (
+    Bytes(bytes) then socket.send_now!(bytes)
+    Pieces(pieces) then socket.send_pieces_now!(pieces)
+  )
+)
 
 # Whether a read of less than was asked for means that there is no more.
 has_short_reads : Bool

@@ -33,6 +33,9 @@ import calls {
   polled!,
   receive_waiting!,
   receive_numbered!,
+  send_waiting!,
+  send_numbered!,
+  Sent.*,
   has_short_reads,
   is_waiting,
   number,
@@ -68,6 +71,7 @@ export {
   wait_unread!,
   emptied!,
   receive!,
+  send!,
   wait_for_number!,
   forget_number!,
   forget_numbers!,
@@ -598,6 +602,10 @@ receive!(handle, count) -> (
   Did(bytes, result)
 )
 
+# Writes to a stream of a connection. Returns what the system returned, or else `Stop`.
+send! : (Handle, Sent) => Answer where Waits(Send)
+send!(handle, sent) -> Did([], send_waiting!(handle, sent))
+
 # Says that a read of a stream returned less than it asked for, so there was no more.
 emptied! : Handle => {}
 emptied!(handle) -> tell!(Emptied(number(handle)))
@@ -652,9 +660,9 @@ Place : [Away, Here(Task(Answer), Doing)]
 # What a task is paused for. One that takes a turn may take a state then.
 Doing : [Waits(Wait, Then), TakesAfterTurn(Nat), Joins, Wants(Nat), Gave, Goes(Then)]
 
-# What the loop does for a task once what it waited for is there: nothing more, or a read
-# from the number, of up to so many bytes.
-Then : [Resumes, Receives(Nat, Nat)]
+# What the loop does for a task once what it waited for is there: nothing more, a read from
+# the number of up to so many bytes, or a write to it.
+Then : [Resumes, Receives(Nat, Nat), Sends(Nat, Sent)]
 
 # The time limits that a task is in, the innermost first. `around` is whether it was told
 # to stop outside of it, `depth` how many there are up to it, and `states` how many states
@@ -829,6 +837,9 @@ running!(world, id, Writable(number, task)) ->
 running!(world, id, Receive(number, count, task)) -> awaiting!(
   world, id, task, Unread(number.to_nat()), True, Receives(number.to_nat(), count)
 )
+running!(world, id, Send(number, sent, task)) ->
+  if goes_on(world, id) then sent!(once_more(world, id), id, task, number.to_nat(), sent)
+  else heeding!(world, id, task, Waits(Turn, Sends(number.to_nat(), sent)))
 running!(world, id, GoOn(_, task)) ->
   heeding!(world, id, task, Waits(Turn, Resumes))
 running!(world, id, Paused(ask, task)) -> ask is (
@@ -914,8 +925,7 @@ gone_on!(world, id, answer) -> (
   (place, places) = world.places.replace(id, Away)
   next = {places, *world}
   place is (
-    Here(task, Goes(Receives(number, count))) then
-      received!(next, id, task, number, count)
+    Here(task, Goes(after)) then done!(next, id, task, after, answer)
     Here(task, _) then running!(next, id, resume_task!(task, answer))
     Away then system_exit!(249)
   )
@@ -950,6 +960,14 @@ awaiting!(world, id, task, wait, heeds, after)
     resumed!(waiting(next, id, task, Waits(awaited, after)))
   )
 
+# Does for a task what was to be done after it waited.
+done! : (World, Nat, Task(Answer), Then, Answer) => (Rest, World)
+done!(world, id, task, after, answer) -> after is (
+  Resumes then running!(world, id, resume_task!(task, answer))
+  Receives(number, count) then received!(world, id, task, number, count)
+  Sends(number, sent) then sent!(world, id, task, number, sent)
+)
+
 # Reads for a task that waited, or has it wait until there is something to read.
 received! : (World, Nat, Task(Answer), Nat, Nat) => (Rest, World)
 received!(world, id, task, number, count)
@@ -970,6 +988,24 @@ received!(world, id, task, number, count)
     )
   )
 
+# Writes for a task, or has it wait until there is room.
+sent! : (World, Nat, Task(Answer), Nat, Sent) => (Rest, World)
+sent!(world, id, task, number, sent)
+  if world.system.opened().is_tried then (
+    Calling(id, WriteCall(number, size_of(sent))),
+    parked(world, id, task, Goes(Resumes)),
+  )
+  else (
+    result = send_numbered!(number, sent)
+    if outcome(result) is Error(code) & is_waiting(code) then
+      awaiting!(world, id, task, Ready(number, 4), False, Sends(number, sent))
+    else running!(world, id, resume_task!(task, Did([], result)))
+  )
+
+size_of : Sent -> Nat
+size_of(Bytes(bytes)) -> bytes.size()
+size_of(Pieces(pieces)) -> pieces.map(.size()).sum()
+
 # Goes on with a task that was not told to stop, or lets the others go on first.
 heeding! : (World, Nat, Task(Answer), Doing) => (Rest, World)
 heeding!(world, id, task, doing)
@@ -980,15 +1016,26 @@ heeding!(world, id, task, doing)
   if checks_of(world, id) >= most_checks then
     resumed!(waiting(in_line(world, id), id, task, doing))
   else (
-    next = with_checks(world, id, checks_of(world, id) + 1)
+    next = once_more(world, id)
     doing is (
       TakesAfterTurn(at) then (
         (state, after) = state_out(next, at)
         running!(after, id, resume_task!(task, State(state)))
       )
+      Waits(_, after) then done!(next, id, task, after, Fine)
       _ then running!(next, id, resume_task!(task, Fine))
     )
   )
+
+# Whether a task need neither stop nor let the others go on first.
+goes_on : (World, Nat) -> Bool
+goes_on(world, id) -> (
+  {told, checks, *} = mark_of(world, id)
+  told is Going & checks < most_checks & !world.system.opened().is_tried
+)
+
+once_more : (World, Nat) -> World
+once_more(world, id) -> with_checks(world, id, checks_of(world, id) + 1)
 
 parked : (World, Nat, Task(Answer), Doing) -> World
 parked(world, id, task, doing) ->
@@ -1031,8 +1078,7 @@ fired!(world, id) -> (
       (state, after) = state_out(next, at)
       running!(after, id, resume_task!(task, State(state)))
     )
-    Here(task, Waits(_, Receives(number, count))) then
-      received!(next, id, task, number, count)
+    Here(task, Waits(_, after)) then done!(next, id, task, after, Go(Fired))
     Here(task, _) then running!(next, id, resume_task!(task, Go(Fired)))
     Away then system_exit!(249)
   )
@@ -1041,10 +1087,8 @@ fired!(world, id) -> (
 # The same, once those before it have gone on.
 fires_soon : (World, Nat) -> World
 fires_soon(world, id) -> doing_of(world, id) is (
-  Waits(_, Receives(number, count)) then (
-    next = with_doing(world, id, Goes(Receives(number, count)))
-    {soon: .append((id, Go(Fired))), *next}
-  )
+  Waits(_, after) then
+    {soon: .append((id, Go(Fired))), *with_doing(world, id, Goes(after))}
   _ then (
     (answer, next) = answer_now(world, id)
     going_soon(next, id, answer)

@@ -34,6 +34,7 @@ import tasks {
   within!,
   first_pretended,
   receive!,
+  send!,
   returned!,
   Answer.*,
   Call.*,
@@ -44,6 +45,7 @@ import shared.lines {
 import system {clock!}
 import calls {
   Handle,
+  Sent.*,
   Queue,
   WatchedStopRequests,
   number,
@@ -138,32 +140,10 @@ closing!(handle) -> (
   outcome(result).map(|_| {}).map_error(close_error)
 )
 
-# How a stream reads and writes. No operation of a socket waits here, so each is tried
-# first, and what would wait waits by `poll`, or in a task while others go on.
-
-send_in_turn! : (Handle, List(U8)) => Result(Nat, SendError)
-send_in_turn!(socket, bytes) -> (
-  result =
-    if is_pretended(socket) then returned!(WriteCall(number(socket), bytes.size()))
-    else socket.write!(bytes)
-  if outcome(result) is Error(code) & is_waiting(code) then (
-    wait_writable!(socket)?
-    may_go_on!({})?
-    send_in_turn!(socket, bytes)
-  ) else outcome(result).map_error(send_error)
-)
-
-send_pieces_in_turn! : (Handle, List(List(U8))) => Result(Nat, SendError)
-send_pieces_in_turn!(socket, pieces) -> (
-  result =
-    if is_pretended(socket) then
-      returned!(WriteCall(number(socket), pieces.map(.size()).sum()))
-    else socket.write_pieces!(pieces)
-  if outcome(result) is Error(code) & is_waiting(code) then (
-    wait_writable!(socket)?
-    may_go_on!({})?
-    send_pieces_in_turn!(socket, pieces)
-  ) else outcome(result).map_error(send_error)
+sent! : (Handle, Sent) => Result(Nat, SendError)
+sent!(socket, sent) -> send!(socket, sent) is (
+  Did(_, result) then outcome(result).map_error(send_error)
+  _ then Error(Stopped)
 )
 
 # Whether a test opened it.
@@ -470,10 +450,7 @@ TcpStream : [TcpStream(Handle)].(
 
   # Writes a prefix of the bytes and returns the number written.
   write_some! : (TcpStream, List(U8)) => Result(Nat, SendError)
-  write_some!(TcpStream(socket), bytes) -> (
-    may_go_on!({})?
-    send_in_turn!(socket, bytes)
-  )
+  write_some!(TcpStream(socket), bytes) -> sent!(socket, Bytes(bytes))
 
   # Writes all the bytes.
   write! : (TcpStream, List(U8)) => Result({}, SendError)
@@ -482,10 +459,7 @@ TcpStream : [TcpStream(Handle)].(
   # Writes a prefix of the pieces in order and returns the total number of
   # bytes written. The write may end partway through a piece.
   write_some_pieces! : (TcpStream, List(List(U8))) => Result(Nat, SendError)
-  write_some_pieces!(TcpStream(socket), pieces) -> (
-    may_go_on!({})?
-    send_pieces_in_turn!(socket, pieces)
-  )
+  write_some_pieces!(TcpStream(socket), pieces) -> sent!(socket, Pieces(pieces))
 
   # Writes all of the bytes of `pieces`, in order.
   write_pieces! : (TcpStream, List(List(U8))) => Result({}, SendError)

@@ -29,6 +29,7 @@ export {
   set_tried!,
   Task.*,
   Step.*,
+  Sent.*,
   Wrapped,
   start_task!,
   pause_task!,
@@ -161,6 +162,8 @@ set_tried! : Nat => {}
 # A call of a function that is `where Waits(Until)` returns `Until` from `start_task!` in
 # the same way, with what it was passed. Outside a task its own body runs.
 Task(answer) : [Task(answer)]
+# What a write is of: a list of bytes or several, in order.
+Sent : [Bytes(List(U8)), Pieces(List(List(U8)))]
 Step(ask, answer) : [
   Done(Bool, Wrapped),
   Paused(ask, Task(answer)),
@@ -171,6 +174,8 @@ Step(ask, answer) : [
   Writable(U32, Task(answer)),
   # Reads up to so many bytes from a stream of a connection.
   Receive(U32, Nat, Task(answer)),
+  # Writes to one.
+  Send(U32, Sent, Task(answer)),
 ]
 
 start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)

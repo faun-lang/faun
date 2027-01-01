@@ -37,6 +37,7 @@ export {
   start_worker!,
   Task.*,
   Step.*,
+  Sent.*,
   Wrapped,
   start_task!,
   pause_task!,
@@ -120,9 +121,6 @@ Handle : [Handle(U32)].(
   receive_from! : (Handle, Nat, List(U8), Nat) => (List(U8), Nat)
   # Ends one or both directions of the connection, as `shutdown` numbers them.
   shut! : (Handle, Nat) => Nat
-  # How a socket that waits reads and writes where it need not, or fails.
-  send_now! : (Handle, List(U8)) => Nat
-  send_pieces_now! : (Handle, List(List(U8))) => Nat
   # Waits until there may be something to read or room to write. The compiler rejects a
   # program that may call a routine that `Waits` twice at once with one
   # resource, since each of them is told of a change by itself.
@@ -181,9 +179,12 @@ accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
 
-# A socket by its number, for a loop that reads for the task that has the handle.
+# A socket by its number, for a loop that reads and writes for the task that has the
+# handle. These fail where they would wait.
 Socket : [Socket(U32)].(
   receive_now! : (Socket, List(U8), Nat) => (List(U8), Nat)
+  send_now! : (Socket, List(U8)) => Nat
+  send_pieces_now! : (Socket, List(List(U8))) => Nat
 )
 
 # An `epoll` by its number, for a loop that keeps the number and closes it, and for
@@ -274,6 +275,8 @@ unpack : (
 # A call of a function that is `where Waits(Until)` returns `Until` from `start_task!` in
 # the same way, with what it was passed. Outside a task its own body runs.
 Task(answer) : [Task(answer)]
+# What a write is of: a list of bytes or several, in order.
+Sent : [Bytes(List(U8)), Pieces(List(List(U8)))]
 Step(ask, answer) : [
   Done(Bool, Wrapped),
   Paused(ask, Task(answer)),
@@ -284,6 +287,8 @@ Step(ask, answer) : [
   Writable(U32, Task(answer)),
   # Reads up to so many bytes from a stream of a connection.
   Receive(U32, Nat, Task(answer)),
+  # Writes to one.
+  Send(U32, Sent, Task(answer)),
 ]
 
 start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
