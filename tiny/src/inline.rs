@@ -540,8 +540,8 @@ impl Function {
         self.recursive || self.sites[1] + self.spread != 0
     }
 
-    /// The work in a body and how many calls it makes to other functions.
-    fn cost(&mut self, f: Body<'_>, id: usize) -> (usize, usize) {
+    /// The work in a body, calls to other functions and edits of packed lists.
+    fn cost(&mut self, f: Body<'_>, id: usize) -> (usize, usize, usize) {
         // After substitution the arm that made a recursive call can be gone.
         self.recursive = false;
         // A call can spill registers, and a write can need a private copy.
@@ -576,15 +576,16 @@ impl Function {
             })
             .sum::<usize>()
             + f.blocks.len();
-        (size, calls)
+        (size, calls, edits)
     }
 
     /// The most work to copy to every caller. A copy removes a call, so it can
     /// be larger where calls repeat or where the function has no other caller.
-    fn most(&self, f: Body<'_>, calls: usize) -> usize {
+    fn most(&self, f: Body<'_>, calls: usize, edits: usize) -> usize {
         let [once, repeated] = self.sites;
         match once + repeated {
-            1 if repeated == 1 && calls > 1 => SINGLE,
+            // A chain of edits can share the caller's check for a private list.
+            1 if (repeated == 1 && calls > 1) || edits > 1 => SINGLE,
             1 => LARGE,
             0 => SMALL,
             _ if f.straight_line(repeated) => LARGE,
@@ -600,7 +601,7 @@ impl Function {
             return true;
         }
         let single = self.sites[0] + self.sites[1] == 1;
-        let (size, calls) = self.cost(f, id);
+        let (size, calls, edits) = self.cost(f, id);
         let called = fixed || self.recursive;
         if self.recursive
             && !fixed
@@ -613,7 +614,12 @@ impl Function {
             self.state = State::Inline(Some((index, ty)));
             return false;
         }
-        if size <= if called { SMALL } else { self.most(f, calls) } {
+        let limit = if called {
+            SMALL
+        } else {
+            self.most(f, calls, edits)
+        };
+        if size <= limit {
             self.state = State::Inline(None);
             return called;
         }
