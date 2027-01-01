@@ -125,6 +125,54 @@ fn round_digits(digits, n, first) {
     return n + 1;
 }
 
+# The nearest integer to significand * 10^places / 2^shift. Round a tie to an
+# even one. Return -1 if the product needs over two words or the result over 63 bits.
+fn scale(significand, shift, places) {
+    if (shift - 1 >= 1074) | (places >= 20) { return -1; }
+    power = 1;
+    while places {
+        power = power * 10;
+        places = places - 1;
+    }
+    low = significand * power;
+    high = mulhi(significand, power);
+    # The product is below 2^117, so this leaves less than half.
+    if shift >= 118 { return 0; }
+    if shift < 64 {
+        if high >> (shift - 1) { return -1; }
+        whole = (high << (64 - shift)) | (low >> shift);
+        rest = low << (64 - shift);
+    } else {
+        shift = shift - 64;
+        whole = high >> shift;
+        rest = low;
+        # The last bit tells whether anything is below the word.
+        if shift { rest = (high << (64 - shift)) | (low != 0); }
+    }
+    half = 1 << 63;
+    return whole + ((rest > half) | ((rest == half) & whole));
+}
+
+fn write_point(at, word, places, negative) {
+    i = 0;
+    while word | (i <= places) {
+        if i == places && i != 0 {
+            at = at - 1;
+            store8(at, 46);
+        }
+        q = word / 10;
+        at = at - 1;
+        store8(at, 48 + word - q * 10);
+        word = q;
+        i = i + 1;
+    }
+    if negative {
+        at = at - 1;
+        store8(at, 45);
+    }
+    return at;
+}
+
 # Multiply the significand by powers of 2, or by powers of 5 and
 # move the decimal point. Even 2^53 * 5^1074 fits in 768 digits.
 fn write_fixed(at, bits, places) {
@@ -141,6 +189,8 @@ fn write_fixed(at, bits, places) {
     } else {
         if exponent { significand = significand | 0x10000000000000; }
         else { exponent = 1; }
+        scaled = scale(significand, 1075 - exponent, places);
+        if scaled != -1 { return write_point(at, scaled, places, bits >> 63); }
         digits = stack(776);
         n = 0;
         while 1 {
