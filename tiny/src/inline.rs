@@ -208,6 +208,8 @@ struct Function {
     constant: bool,
     framed: bool,
     gives: Gives,
+    /// The number of the list that it walks and of the place where it starts.
+    walk: Option<[u8; 2]>,
 }
 
 /// What a function returns in place of its result.
@@ -444,7 +446,7 @@ impl Functions {
         self.out.whole_results(&mut self.spare);
         flat::flatten(&mut self.out.ssa);
         if self.parts {
-            self.out.read_rests(&mut self.spare);
+            self.read_rests(id);
         }
         let f = self.table[id];
         let mut windows = false;

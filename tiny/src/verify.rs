@@ -1144,6 +1144,34 @@ main!(h) -> (
 }
 
 #[test]
+fn parts_of_a_split_need_a_copy_only_if_something_keeps_them() {
+    let build = |second: &str| {
+        let text = format!(
+            "read : List(Str) -> List(Str)
+read(lines) -> lines.map(|line| line.split(\",\") is (
+  [n, _] if Nat.from_str(n) == Ok(7) then \"\"
+  [_, name] then {second}
+  _ then \"\"
+))
+main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\"))).size()))"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let counts = program.functions.values().map(|f| {
+            let count = |op| {
+                let is = |c: &&(Val, Inst)| matches!(c.1, Inst::Host(x, _) if x == op);
+                f.code.iter().filter(is).count()
+            };
+            [Host::SplitTogether, Host::CopyItem].map(count)
+        });
+        counts.max().unwrap()
+    };
+    let [splits, copies] = build("name");
+    assert!(splits > 0 && copies == splits);
+    let [splits, copies] = build("if name == \"b\" then \"x\" else \"y\"");
+    assert!(splits > 0 && copies == 0);
+}
+
+#[test]
 fn mutual_tail_calls_need_no_release_afterwards() {
     let text = "first : (List(Nat), Nat) -> Nat
 first(xs, 0) -> xs.size()

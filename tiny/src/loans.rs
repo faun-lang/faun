@@ -26,7 +26,17 @@ pub(crate) const fn takes(op: Host) -> u64 {
     }
 }
 
+/// Whether nothing that a routine returns or keeps can be one of its arguments.
+const fn looks(op: Host) -> bool {
+    use Host::{EqualPart, EqualWords, HexText, Output, SplitText, WriteBytes};
+    matches!(
+        op,
+        EqualPart | EqualWords | HexText | Output | SplitText | WriteBytes
+    )
+}
+
 #[derive(Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "each can be true alone")]
 struct Uses {
     /// The first place that takes the value, among those after the current one.
     taken: usize,
@@ -43,6 +53,8 @@ struct Uses {
     /// Whether a record or a later block gets it. The mask of a record leaves out
     /// borrowed fields, and a block can need a reference of its own.
     passed: bool,
+    /// Whether it's a part of a text from a split that can keep its parts.
+    part: bool,
     loan: Loan,
 }
 
@@ -74,6 +86,8 @@ pub(crate) struct Loans {
     next: usize,
     /// The first block that leads to each block after the first.
     sources: Vec<usize>,
+    /// The places of the splits whose lists do nothing but lend their parts.
+    splits: Vec<usize>,
     /// Whether something takes an item that a list lends, so that has to count it.
     pub(crate) given: bool,
 }
@@ -174,14 +188,74 @@ impl Loans {
             opened: false,
             updated: false,
             passed: false,
+            part: false,
             loan: Loan::Unseen,
             block: 0,
         };
         self.uses.resize(ssa.repr.len(), unused);
         self.sources.clear();
         self.sources.resize(ssa.blocks.len(), 0);
+        self.find_splits(ssa);
         for i in (0..ssa.blocks.len()).rev() {
             self.uses(ssa, i, borrowed);
+        }
+        self.keep_parts(ssa);
+    }
+
+    /// Find the splits whose lists the code only measures and reads.
+    fn find_splits(&mut self, ssa: &Ssa) {
+        self.splits.clear();
+        let split = |c: &(Val, Inst)| matches!(c.1, Inst::Host(Host::SplitText, _));
+        let Some(first) = ssa.code.iter().position(split) else {
+            return;
+        };
+        let code = &ssa.code[first..];
+        self.splits
+            .extend((first..).zip(code).filter(|c| split(c.1)).map(|c| c.0));
+        let mut escape = |x: Val| self.splits.retain(|&at| ssa.code[at].0 != x);
+        for &(_, inst) in code {
+            if !matches!(inst, Inst::Length(_) | Inst::Read(..)) {
+                inst.inputs(&ssa.operands, &mut escape);
+            }
+        }
+        for block in &ssa.blocks {
+            if let End::Jump(_, args) | End::Return(args) = block.end {
+                ssa.args(args).iter().copied().for_each(&mut escape);
+            }
+        }
+        for &(v, inst) in code {
+            if let Inst::Read(list, ..) = inst
+                && self.splits.iter().any(|&at| ssa.code[at].0 == list)
+            {
+                self.uses[v.index()].part = true;
+                // What takes a part needs a copy, not a reference.
+                self.uses[list.index()].updated = true;
+            }
+        }
+    }
+
+    /// Store the parts of a text with their list if the code only looks at some of
+    /// them. Copy the others.
+    fn keep_parts(&mut self, ssa: &mut Ssa) {
+        for split in std::mem::take(&mut self.splits) {
+            let list = ssa.code[split].0;
+            let part = |c: &(Val, Inst)| matches!(c.1, Inst::Read(x, ..) if x == list);
+            let taken = |c: &(Val, Inst)| self.uses[c.0.index()].taken != usize::MAX;
+            if ssa.code[split..].iter().filter(|c| part(c)).all(taken) {
+                continue;
+            }
+            if let Inst::Host(op, _) = &mut ssa.code[split].1 {
+                *op = Host::SplitTogether;
+            }
+            for at in split..ssa.code.len() {
+                let c = ssa.code[at];
+                if let Inst::Read(_, i, _) = c.1
+                    && part(&c)
+                    && taken(&c)
+                {
+                    ssa.code[at].1 = Inst::Host(Host::CopyItem, ssa.arguments([list, i]));
+                }
+            }
         }
     }
 
@@ -268,6 +342,13 @@ impl Loans {
             }
             Inst::Host(op, args) => {
                 self.arguments(ssa.args(args), at, takes(op));
+                if !looks(op) {
+                    for &x in ssa.args(args) {
+                        if self.uses[x.index()].part {
+                            self.take(x, at);
+                        }
+                    }
+                }
                 if matches!(op, Host::Private | Host::SetWord | Host::Swap) {
                     self.uses[ssa.args(args)[0].index()].updated = true;
                 }
@@ -296,7 +377,7 @@ impl Loans {
         }
         for (p, &x) in ssa.blocks[to].params().zip(args) {
             let uses = self.uses[p.index()];
-            if to > from && uses.taken == usize::MAX {
+            if to > from && uses.taken == usize::MAX && !self.uses[x.index()].part {
                 self.read(x, uses.last.max(at));
                 let passed = &mut self.uses[x.index()];
                 passed.opened |= uses.opened;
