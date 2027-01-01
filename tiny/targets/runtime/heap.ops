@@ -186,6 +186,27 @@ fn large_array(count, size) {
     return value;
 }
 
+# Move the pages of a list to a larger mapping, which copies nothing. Prefer
+# a free buffer of that size, or a program that grows one list after another
+# would never use those again.
+fn extend(value, need) {
+    if !MREMAP { return 0; }
+    size = load(value - 16);
+    if slt(size, SKEW) { return 0; }
+    bits = log(need - 1) + 1;
+    if bits <= KEEP_LOG && load(heap + LARGE + bits * 8) { return 0; }
+    slot = value - 16;
+    size = size + SKEW;
+    grown = (1 << bits) + SKEW;
+    p = call(MREMAP, slot & -PAGE, size, grown, 1);
+    if slt(p, 0) { exit 1; }
+    # The last huge page is in the new part, if there's room for one.
+    if grown - size >= 2 * HUGE { advise(p, grown, (p + grown - HUGE) & -HUGE); }
+    slot = p + (slot & (PAGE - 1));
+    store(slot, 1 << bits);
+    return slot + 16;
+}
+
 fn discard(value) {
     if STRESS { return discard_large(value); }
     size = load(value - 16);

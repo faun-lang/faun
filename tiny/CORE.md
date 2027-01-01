@@ -1253,9 +1253,13 @@ for 32, so that a tree built in one go doesn't have other sizes between its node
 An allocation of over 32 KiB has its own mapping. Above 1 KiB, sizes round up to a power of
 two so that a later list of a similar size can use it. Pages that nothing
 touches take no memory. Mappings above 32 MiB go back to the operating
-system. On Linux, `map_heap` asks for huge pages of 2 MiB, which avoid most page
+system. On Linux, `advise` asks for huge pages of 2 MiB, which avoid most page
 faults. If the first one of a mapping isn't there, the program stops asking,
 because Linux would look for room again each time.
+A list that outgrows its mapping keeps its pages on Linux. `extend` moves them to a
+mapping twice as large, which copies nothing and never has the items in memory twice.
+It leaves the copying to `move_items` if a freed list of the new size is there to use.
+Otherwise a program that grows one list after another would leave each of them behind.
 Each mapping has 64 KiB to spare, so that large lists don't all start at the same
 distance from a multiple of 1 MiB. Without that, Blur took twice as long.
 Building with `TINY_STRESS=1` overwrites discarded payloads.

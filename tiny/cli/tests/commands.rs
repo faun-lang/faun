@@ -399,6 +399,33 @@ fn large_numbers_give_their_memory_back() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn lists_that_grow_in_turn_use_the_same_memory() {
+    let folder = Folder::new("grow-in-turn");
+    folder.write(
+        "main.fn",
+        r#"fill : (Nat, List(Nat)) -> List(Nat)
+fill(count, items) if items.size() == count then items
+fill(count, items) -> fill(count, items.append(items.size()))
+
+main!(host) -> host.run!(|{args}| (
+  rounds = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${List.range(rounds).fold(0, |sum, i| sum + fill(100000 + i, []).size())}"
+))
+"#,
+    );
+    let result = folder.run(&["build", "main.fn", "-o", "program"]);
+    assert_eq!(result.0, 0, "{result:?}");
+    // The stack reserves 128 MiB. A hundred lists of 1 MiB would need more.
+    let result = Command::new("sh")
+        .args(["-c", "ulimit -v 170000; exec ./program 100"])
+        .current_dir(&folder.0)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
 fn check_files_in_uncalled_functions() {
     let folder = Folder::new("unused-file");
     let source = r#"import faun.host {Files, IoError}

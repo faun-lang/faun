@@ -1,0 +1,38 @@
+# A list keeps its items as it grows past the size that has a mapping of its own,
+# whatever they are and however many lists grew before it.
+
+Row = {name: Str, parts: List(Nat)}
+
+numbers : (Nat, Nat, List(Nat)) -> List(Nat)
+numbers(at, count, items) if at == count then items
+numbers(at, count, items) ->
+  numbers(at + 1, count, items.append(if at % 1000 == 7 then 1 << 70 else at))
+
+bytes : (Nat, Nat, List(U8)) -> List(U8)
+bytes(at, count, items) if at == count then items
+bytes(at, count, items) ->
+  bytes(at + 1, count, items.concat([U8.wrap(at), U8.wrap(at / 256)]))
+
+rows : (Nat, Nat, List(Row)) -> List(Row)
+rows(at, count, items) if at == count then items
+rows(at, count, items) ->
+  rows(at + 1, count, items.append({name: "row ${at}", parts: [at, at * 2]}))
+
+grown : Nat -> Nat
+grown(round) -> (
+  count = 20000 + round * 7000
+  items = numbers(0, count, [])
+  # `items` stays as it is while a copy of it grows.
+  more = numbers(count, count + 20000, items)
+  items.size() + more.sum() % 1000003 + items.sum() % 1000003
+)
+
+main!(host) -> (
+  host.print_lines!(List.range(6).map(|round| "${grown(round)}"))
+  text = bytes(0, 70000, [])
+  host.println!("${text.size()} ${text.map(.to_nat()).sum()}")
+  table = rows(0, 9000, [])
+  last = table.last().map(|row| "${row.name} ${row.parts.sum()}").ok_or("none")
+  host.println!("${last} ${table.map(|row| row.parts.sum()).sum()}")
+  host.exit!(0)
+)

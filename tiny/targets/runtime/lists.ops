@@ -216,9 +216,12 @@ fn move_items(list, more, stride) {
                 # Enough items are gone to pay for the move to their place.
                 copy(base + 8, list + 8, bytes);
             } else {
-                base = array(2 * n, stride);
-                copy(base + 8, list + 8, bytes);
-                discard(list);
+                base = extend(list, 2 * n * stride + 24);
+                if !base {
+                    base = array(2 * n, stride);
+                    copy(base + 8, list + 8, bytes);
+                    discard(list);
+                }
             }
             store(base - 8, head);
             list = base;
