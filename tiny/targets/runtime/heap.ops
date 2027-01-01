@@ -105,7 +105,10 @@ cold fn fresh_small(size) {
 }
 
 fn array(count, stride) {
-    if count >> 40 { exit 1; }
+    if count > SMALL_MAX {
+        if count >> 40 { exit 1; }
+        return large_array(count, count * stride + 24);
+    }
     size = count * stride + 24;
     if size > SMALL_MAX { return large_array(count, size); }
     size = size + 15 & -16;
