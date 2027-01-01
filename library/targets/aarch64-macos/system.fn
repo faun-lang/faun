@@ -23,8 +23,7 @@ export {
   accept_from!,
   control!,
   poller!,
-  watch!,
-  events!,
+  Poller.*,
   signal_action!,
   is_tried!,
   set_tried!,
@@ -136,9 +135,15 @@ option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
-watch! : (Handle, Nat, Nat, List(U8)) => Nat
-# Waits for events, up to a number of nanoseconds.
-events! : (Handle, Nat, Nat) => (List(U8), Nat)
+
+# A `kqueue` by its number, for a loop that keeps the number and closes it, and for
+# what has the handle of one.
+Poller : [Poller(U32)].(
+  watch! : (Poller, Nat, Nat, List(U8)) => Nat
+  # Waits for events, up to a number of nanoseconds.
+  events! : (Poller, Nat, Nat) => (List(U8), Nat)
+)
+
 signal_action! : (Nat, List(U8)) => Nat
 
 # A word that starts as zero, and says whether a test answers in the system's place.

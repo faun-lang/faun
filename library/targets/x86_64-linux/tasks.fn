@@ -26,13 +26,16 @@ import calls {
   Handle,
   Stream,
   Queue,
+  Poller,
+  poller_of,
+  open_poller!,
+  close_poller!,
+  polled!,
   number,
   input,
   errors,
   is_tried!,
   watch_number!,
-  open_watcher!,
-  changes!,
   watch_stop_number!,
   take_stop!,
   unwatch_stop_number!,
@@ -70,7 +73,6 @@ export {
   performed!,
   returned!,
   # For `orders`.
-  watcher!,
   packed!,
   unwrapped,
   Wait.*,
@@ -797,29 +799,29 @@ with_states(world, id, states) -> (
 Rest : [Finished(Wrapped), Waiting, Calling(Nat, Call)]
 
 # Runs a task until it waits or ends, and then what goes on after it.
-running! : (Queue, World, Nat, Asking) => (Rest, World)
-running!(queue, world, id, Done(ends, result)) ->
+running! : (World, Nat, Asking) => (Rest, World)
+running!(world, id, Done(ends, result)) ->
   if id == root then (Finished(result), world)
-  else resumed!(queue, ended!(world, id, ends, result))
-running!(queue, world, id, Until(time, task)) ->
-  awaiting!(queue, world, id, task, Time(time), True)
-running!(queue, world, id, Readable(number, task)) ->
-  awaiting!(queue, world, id, task, Ready(number.to_nat(), 1), False)
-running!(queue, world, id, Writable(number, task)) ->
-  awaiting!(queue, world, id, task, Ready(number.to_nat(), 4), False)
-running!(queue, world, id, GoOn(_, task)) ->
-  heeding!(queue, world, id, task, Waits(Turn))
-running!(queue, world, id, Paused(ask, task)) -> ask is (
-  Await(wait, heeds) then awaiting!(queue, world, id, task, wait, heeds)
-  TakeState(at, heeds) if heeds then heeding!(queue, world, id, task, TakesAfterTurn(at))
+  else resumed!(ended!(world, id, ends, result))
+running!(world, id, Until(time, task)) ->
+  awaiting!(world, id, task, Time(time), True)
+running!(world, id, Readable(number, task)) ->
+  awaiting!(world, id, task, Ready(number.to_nat(), 1), False)
+running!(world, id, Writable(number, task)) ->
+  awaiting!(world, id, task, Ready(number.to_nat(), 4), False)
+running!(world, id, GoOn(_, task)) ->
+  heeding!(world, id, task, Waits(Turn))
+running!(world, id, Paused(ask, task)) -> ask is (
+  Await(wait, heeds) then awaiting!(world, id, task, wait, heeds)
+  TakeState(at, heeds) if heeds then heeding!(world, id, task, TakesAfterTurn(at))
     else (
       (state, next) = state_out(world, at)
-      running!(queue, next, id, resume_task!(task, State(state)))
+      running!(next, id, resume_task!(task, State(state)))
     )
   PutState(at, state, is_changed) then (
     next = with_state(world, at, state)
     next = if is_changed then told_of_change(next, at) else next
-    running!(queue, next, id, resume_task!(task, Fine))
+    running!(next, id, resume_task!(task, Fine))
   )
   Retry(at, state) then (
     (common, commons) = world.commons.replace(at, no_common)
@@ -827,46 +829,45 @@ running!(queue, world, id, Paused(ask, task)) -> ask is (
     is_suspect = common.waiting.size() >= common.users
     next = {commons: commons.set(at, common), *world}
     next = if is_suspect then with_suspect(next, at) else next
-    resumed!(queue, waiting(next, id, task, Waits(Changed(at))))
+    resumed!(waiting(next, id, task, Waits(Changed(at))))
   )
-  TakeTurn then heeding!(queue, world, id, task, Waits(Turn))
-  Tell(note) then running!(queue, noted(world, note), id, resume_task!(task, Fine))
+  TakeTurn then heeding!(world, id, task, Waits(Turn))
+  Tell(note) then running!(noted(world, note), id, resume_task!(task, Fine))
   Limit(limit, is_deaf) then running!(
-    queue,
     limit_begun(world, id, clock_now!({}), limit, is_deaf),
     id,
     resume_task!(task, Fine),
   )
   Unlimit then (
     (is_late, next) = limit_ended(world, id)
-    running!(queue, next, id, resume_task!(task, Late(is_late)))
+    running!(next, id, resume_task!(task, Late(is_late)))
   )
   Check then (
     others_go_on = !world.system.opened().is_tried
-    running!(queue, world, id, resume_task!(task, Stands(others_go_on)))
+    running!(world, id, resume_task!(task, Stands(others_go_on)))
   )
   Keep(state) then (
     (at, next) = kept(world, id, state)
-    running!(queue, next, id, resume_task!(task, Kept(at)))
+    running!(next, id, resume_task!(task, Kept(at)))
   )
   GiveUp(at) then (
     (state, next) = given_up(world, id, at)
-    running!(queue, next, id, resume_task!(task, State(state)))
+    running!(next, id, resume_task!(task, State(state)))
   )
   Gather then
-    running!(queue, with_group(world, id, |_| no_group), id, resume_task!(task, Fine))
+    running!(with_group(world, id, |_| no_group), id, resume_task!(task, Fine))
   Start(role, step) then (
     (child, next) = started(world, id, role)
     next = parked(next, id, task, Goes)
-    running!(queue, {soon: .append((id, Fine)), *next}, child, step)
+    running!({soon: .append((id, Fine)), *next}, child, step)
   )
-  Join then resumed!(queue, tended(idle(waiting(world, id, task, Joins), id), id))
+  Join then resumed!(tended(idle(waiting(world, id, task, Joins), id), id))
   Next(limit) then
-    resumed!(queue, tended(idle(waiting(world, id, task, Wants(limit)), id), id))
+    resumed!(tended(idle(waiting(world, id, task, Wants(limit)), id), id))
   Hand(item) then (
     parent = kin_of(world, id).parent
     next = with_giver(idle(waiting(world, id, task, Gave), id), parent, Handing(id, item))
-    resumed!(queue, tended(next, parent))
+    resumed!(tended(next, parent))
   )
   Perform(call) if world.system.opened().is_tried then
     (Calling(id, call), parked(world, id, task, Goes))
@@ -874,26 +875,26 @@ running!(queue, world, id, Paused(ask, task)) -> ask is (
 )
 
 # Goes on with the next that need not wait, until there is none.
-resumed! : (Queue, World) => (Rest, World)
-resumed!(queue, world) -> world.soon is (
-  [*soon, (id, answer)] then gone_on!(queue, {soon, *world}, id, answer)
+resumed! : (World) => (Rest, World)
+resumed!(world) -> world.soon is (
+  [*soon, (id, answer)] then gone_on!({soon, *world}, id, answer)
   [] then world.family.opened().suspects is (
     [*suspects, at] then (
       family = world.family.opened()
-      resumed!(queue, deserted({family: FamilyCell({suspects, *family}), *world}, at))
+      resumed!(deserted({family: FamilyCell({suspects, *family}), *world}, at))
     )
     [] if world.system.opened().is_tried then (Waiting, world)
-    [] then event!(queue, world)
+    [] then event!(world)
   )
 )
 
 # Goes on with a paused task.
-gone_on! : (Queue, World, Nat, Answer) => (Rest, World)
-gone_on!(queue, world, id, answer) -> (
+gone_on! : (World, Nat, Answer) => (Rest, World)
+gone_on!(world, id, answer) -> (
   (place, places) = world.places.replace(id, Away)
   place is (
     Here(task, _) then
-      running!(queue, {places, *world}, id, resume_task!(task, answer))
+      running!({places, *world}, id, resume_task!(task, answer))
     Away then system_exit!(249)
   )
 )
@@ -918,32 +919,32 @@ counted!(world, id) -> (
 
 # Lets the others go on until what a task waits for has happened. If `heeds`, a task that
 # was told to stop goes on at once.
-awaiting! : (Queue, World, Nat, Task(Answer), Wait, Bool) => (Rest, World)
-awaiting!(queue, world, id, task, wait, heeds)
+awaiting! : (World, Nat, Task(Answer), Wait, Bool) => (Rest, World)
+awaiting!(world, id, task, wait, heeds)
   if heeds & is_told(world, id) then
-    running!(queue, counted!(world, id), id, resume_task!(task, Stop))
+    running!(counted!(world, id), id, resume_task!(task, Stop))
   else (
-    (awaited, next) = awaited!(queue, world, id, wait)
-    resumed!(queue, waiting(next, id, task, Waits(awaited)))
+    (awaited, next) = awaited!(world, id, wait)
+    resumed!(waiting(next, id, task, Waits(awaited)))
   )
 
 # Goes on with a task that was not told to stop, or lets the others go on first.
-heeding! : (Queue, World, Nat, Task(Answer), Doing) => (Rest, World)
-heeding!(queue, world, id, task, doing)
+heeding! : (World, Nat, Task(Answer), Doing) => (Rest, World)
+heeding!(world, id, task, doing)
   if is_told(world, id) then
-    running!(queue, counted!(world, id), id, resume_task!(task, Stop))
+    running!(counted!(world, id), id, resume_task!(task, Stop))
   if world.system.opened().is_tried then
     (Calling(id, TurnCall), waiting(world, id, task, doing))
   if checks_of(world, id) >= most_checks then
-    resumed!(queue, waiting(in_line(world, id), id, task, doing))
+    resumed!(waiting(in_line(world, id), id, task, doing))
   else (
     next = with_checks(world, id, checks_of(world, id) + 1)
     doing is (
       TakesAfterTurn(at) then (
         (state, after) = state_out(next, at)
-        running!(queue, after, id, resume_task!(task, State(state)))
+        running!(after, id, resume_task!(task, State(state)))
       )
-      _ then running!(queue, next, id, resume_task!(task, Fine))
+      _ then running!(next, id, resume_task!(task, Fine))
     )
   )
 
@@ -979,16 +980,16 @@ going_soon(world, id, answer) -> (
 )
 
 # The task that waited has its turn or what it waited for.
-fired! : (Queue, World, Nat) => (Rest, World)
-fired!(queue, world, id) -> (
+fired! : (World, Nat) => (Rest, World)
+fired!(world, id) -> (
   (place, places) = world.places.replace(id, Away)
   next = {places, *world}
   place is (
     Here(task, TakesAfterTurn(at)) then (
       (state, after) = state_out(next, at)
-      running!(queue, after, id, resume_task!(task, State(state)))
+      running!(after, id, resume_task!(task, State(state)))
     )
-    Here(task, _) then running!(queue, next, id, resume_task!(task, Go(Fired)))
+    Here(task, _) then running!(next, id, resume_task!(task, Go(Fired)))
     Away then system_exit!(249)
   )
 )
@@ -1474,7 +1475,11 @@ SystemCell : [SystemCell(System), NoSystem].(
   opened(NoSystem) -> new_system
 )
 
+# What the system says changes of.
+Opening : [Unopened, Opened(Poller)]
+
 System = {
+  queue: Opening,
   slots: List(Slot),
   # How often something went to another thread, and one.
   moves: Nat,
@@ -1494,6 +1499,7 @@ System = {
 
 new_system : System
 new_system = {
+  queue: Unopened,
   slots: [],
   moves: 1,
   stops: [],
@@ -1512,34 +1518,47 @@ most_turns = 64
 
 # Runs a task with the value, and those it starts, where none is running.
 run_all! : (v, v => a) => a
-run_all!(value, work!) -> run_watching!(watcher!({}), new_world(False), value, work!)
+run_all!(value, work!) -> (
+  (result, queue) = run_from!(new_world(False), value, work!)
+  if queue is Opened(poller) then close_poller!(poller) else {}
+  result
+)
 
-# The same, with the queue that says what the tasks wait for, which this closes.
-run_watching! : (Queue, World, v, v => a) => a
-run_watching!(queue, world, value, work!) -> (
+# The same, from a world where something may be waited for. Returns the queue as it is then.
+run_from! : (World, v, v => a) => (a, Opening)
+run_from!(world, value, work!) -> (
   step = start_task!(value, |given| packed!(given, work!, |_| False))
-  (rest, world) = running!(queue, world, root, step)
+  (rest, world) = running!(world, root, step)
   result = result_of!(rest)
-  unwatched!(world.system.opened().signals)
-  queue.close!()
-  unwrap(result)
+  system = world.system.opened()
+  unwatched!(system.signals)
+  (unwrap(result), system.queue)
 )
 
 result_of! : Rest => Wrapped
 result_of!(Finished(result)) -> result
 result_of!(_) -> system_exit!(249)
 
-watcher! : {} => Queue
-watcher!(_) -> open_watcher!({}) is (
-  Ok(queue) then queue
-  Error(_) then ended_by!("no room to watch what tasks wait for", 250)
+# The queue of the system, opened once something waits for more than a time.
+opened_queue! : System => (Poller, System)
+opened_queue!(system) -> system.queue is (
+  Opened(poller) then (poller, system)
+  Unopened then open_poller!({}) is (
+    Ok(poller) then (poller, {queue: Opened(poller), *system})
+    Error(_) then ended_by!("no room to watch what tasks wait for", 250)
+  )
 )
 
 # Runs a task with the value where none is running, which is told to stop once what has the
-# number can be read. The queue is what `run_watching!` is passed.
+# number can be read. The queue is for what its tasks wait for, and this closes it.
 run_until! : (Queue, Nat, v, v => a) => a
-run_until!(queue, number, value, work!) ->
-  run_watching!(queue, read_by!(queue, new_world(False), number, TheProgram), value, work!)
+run_until!(queue, number, value, work!) -> (
+  system = {queue: Opened(poller_of(queue)), *new_system}
+  world = {system: SystemCell(system), *new_world(False)}
+  (result, _) = run_from!(read_by!(world, number, TheProgram), value, work!)
+  queue.close!()
+  result
+)
 
 noted : (World, Note) -> World
 noted(world, _) if world.system.opened().is_tried then world
@@ -1568,18 +1587,18 @@ fresh = {
 }
 
 # Has the system say when what the task waits for is there. Returns what that is.
-awaited! : (Queue, World, Nat, Wait) => (Wait, World)
-awaited!(queue, world, id, wait)
+awaited! : (World, Nat, Wait) => (Wait, World)
+awaited!(world, id, wait)
   if world.system.opened().is_tried then (wait, world)
   else wait is (
-    Ready(number, 1) then (wait, read_by!(queue, world, number, Somebody(id)))
+    Ready(number, 1) then (wait, read_by!(world, number, Somebody(id)))
     Ready(number, _) then (
-      (slot, next) = slot_out!(queue, world, number)
+      (slot, next) = slot_out!(world, number)
       if slot.writer is Nobody then {} else ended_by!(two_wait, 247)
       (wait, with_slot(next, number, {writer: Somebody(id), *slot}))
     )
     Unread(number) if world.system.opened().slots.get(number) is Ok({is_empty: True, *}) then
-      (Ready(number, 1), read_by!(queue, world, number, Somebody(id)))
+      (Ready(number, 1), read_by!(world, number, Somebody(id)))
     Unread(_) then (Turn, in_line(world, id))
     # One that waits for times that have passed still lets the others go on.
     Time(time) then (
@@ -1590,7 +1609,7 @@ awaited!(queue, world, id, wait)
     )
     Turn then (wait, in_line(world, id))
     Stops then (
-      system = world.system.opened()
+      (queue, system) = opened_queue!(world.system.opened())
       stops = system.stops.append(id)
       signals = watching!(queue, system.signals)
       (wait, {system: SystemCell({stops, signals, *system}), *world})
@@ -1601,24 +1620,25 @@ awaited!(queue, world, id, wait)
 two_wait : Str
 two_wait = "two tasks wait for one resource"
 
-read_by! : (Queue, World, Nat, Spot) => World
-read_by!(queue, world, number, reader) -> (
-  (slot, world) = slot_out!(queue, world, number)
+read_by! : (World, Nat, Spot) => World
+read_by!(world, number, reader) -> (
+  (slot, world) = slot_out!(world, number)
   if slot.reader is Nobody then {} else ended_by!(two_wait, 247)
   with_slot(world, number, {reader, *slot})
 )
 
 # The slot of a number that the system watches.
-slot_out! : (Queue, World, Nat) => (Slot, World)
-slot_out!(queue, world, number) -> (
+slot_out! : (World, Nat) => (Slot, World)
+slot_out!(world, number) -> (
   system = world.system.opened()
   (slot, slots) = sized(system.slots, number).replace(number, fresh)
-  moves = system.moves
-  if slot.known != moves then (
+  system = {slots, *system}
+  if slot.known == system.moves then (slot, {system: SystemCell(system), *world})
+  else (
+    (queue, next) = opened_queue!(system)
     _ = watch_number!(queue, number)
-    {}
-  ) else {}
-  ({known: moves, *slot}, {system: SystemCell({slots, *system}), *world})
+    ({known: next.moves, *slot}, {system: SystemCell(next), *world})
+  )
 )
 
 with_slot : (World, Nat, Slot) -> World
@@ -1627,7 +1647,7 @@ with_slot(world, number, slot) -> (
   {system: SystemCell({slots: .set(number, slot), *system}), *world}
 )
 
-watching! : (Queue, Signals) => Signals
+watching! : (Poller, Signals) => Signals
 watching!(queue, Unwatched) -> watch_stop_number!(queue, stops_key) is (
   Ok(watched) then Watched(watched)
   Error(_) then Unwatched
@@ -1677,39 +1697,48 @@ forgotten(world, id, wait) -> wait is (
   Turn | Unread(_) then world
 )
 
+# Waits up to a number of nanoseconds for changes. Where nothing is watched there are
+# none, and only time passes.
+next_changes! : (Opening, Nat) => List(Change)
+next_changes!(Opened(queue), longest) -> every_change!(queue, [], longest)
+next_changes!(Unopened, 0) -> []
+next_changes!(Unopened, longest) -> (
+  _ = sleep!(1, clock!(1) + U64.wrap(longest))
+  []
+)
+
 # Everything the system has to say, which it says 64 at a time. What was ready longest is
 # in what is left out otherwise, behind the turns of those that are quick to be ready.
-every_change! : (Queue, List(Change), Nat) => List(Change)
+every_change! : (Poller, List(Change), Nat) => List(Change)
 every_change!(queue, known, longest) -> (
-  more = changes!(queue, longest)
+  more = polled!(queue, longest)
   if more.size() < 64 then known.concat(more)
   else every_change!(queue, known.concat(more), 0)
 )
 
 # Has the next task go on: one that the system reports something for, one whose time has
 # come, or the first in the line.
-event! : (Queue, World) => (Rest, World)
-event!(queue, world) -> (
+event! : (World) => (Rest, World)
+event!(world) -> (
   system = world.system.opened()
   system.changes.get(system.told / 2) is (
     Ok(change) then change_told!(
-      queue,
       {system: SystemCell({told: .add(1), *system}), *world},
       change,
       system.told % 2 == 0,
     )
-    Error(_) then timed!(queue, world)
+    Error(_) then timed!(world)
   )
 )
 
 # Tells of a change to what waits to read, or to what waits to write. Each is told once,
 # as it may wait again before anything else has changed.
-change_told! : (Queue, World, Change, Bool) => (Rest, World)
-change_told!(queue, world, change, is_read)
+change_told! : (World, Change, Bool) => (Rest, World)
+change_told!(world, change, is_read)
   if change.key == stops_key then
-    (if is_read then resumed!(queue, stop_told!(world)) else event!(queue, world))
+    (if is_read then resumed!(stop_told!(world)) else event!(world))
   if !(if is_read then change.is_readable else change.is_writable) then
-    event!(queue, world)
+    event!(world)
   else (
     number = change.key.to_nat()
     system = world.system.opened()
@@ -1721,9 +1750,9 @@ change_told!(queue, world, change, is_read)
       else (slot.writer, {writer: Nobody, *slot})
     next = {system: SystemCell({slots: slots.set(number, slot), *system}), *world}
     spot is (
-      Somebody(id) then fired!(queue, next, id)
-      TheProgram then resumed!(queue, tell_task(next, root, 0, clock_now!({})))
-      Nobody then event!(queue, next)
+      Somebody(id) then fired!(next, id)
+      TheProgram then resumed!(tell_task(next, root, 0, clock_now!({})))
+      Nobody then event!(next)
     )
   )
 
@@ -1735,22 +1764,22 @@ stop_told!(world) -> (
   system.stops.reverse().fold({system: SystemCell({stops: [], *system}), *world}, fires_soon)
 )
 
-timed! : (Queue, World) => (Rest, World)
-timed!(queue, world) -> (
+timed! : (World) => (Rest, World)
+timed!(world) -> (
   system = world.system.opened()
   system.timers.first() is (
     Ok(((time, id, depth), _)) if time <= system.time then (
       timers = system.timers.remove((time, id, depth))
       next = {system: SystemCell({timers, *system}), *world}
-      if depth == 0 then fired!(queue, next, id)
-      else resumed!(queue, limit_passed(next, id, depth, time))
+      if depth == 0 then fired!(next, id)
+      else resumed!(limit_passed(next, id, depth, time))
     )
     _ if world.first != 0 & system.turns < most_turns then (
       (id, next) = first_out({system: SystemCell({turns: .add(1), *system}), *world})
       # It may have been told to stop meanwhile.
       doing_of(next, id) is (
-        Waits(Turn) | TakesAfterTurn(_) then fired!(queue, next, id)
-        _ then event!(queue, next)
+        Waits(Turn) | TakesAfterTurn(_) then fired!(next, id)
+        _ then event!(next)
       )
     )
     first then (
@@ -1764,9 +1793,8 @@ timed!(queue, world) -> (
           Error(_) then longest_wait
         )
       asked = unneeded_unwatched!(system)
-      changes = every_change!(queue, [], longest)
+      changes = next_changes!(asked.queue, longest)
       event!(
-        queue,
         {system: SystemCell({changes, told: 0, turns: 0, time: clock!(1), *asked}), *world},
       )
     )

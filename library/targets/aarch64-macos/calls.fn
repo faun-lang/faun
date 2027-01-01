@@ -30,8 +30,7 @@ import system {
   accept_from!,
   control!,
   poller!,
-  watch!,
-  events!,
+  Poller.*,
   signal_action!,
   clock!,
   wait!,
@@ -69,6 +68,11 @@ export {
   address_in,
   accept_next!,
   open_watcher!,
+  Poller,
+  poller_of,
+  open_poller!,
+  close_poller!,
+  polled!,
   register!,
   register_input!,
   changes!,
@@ -449,10 +453,39 @@ Queue : [Alone(Handle), BesideWindows(Handle, Waker, List(U64))].(
 open_watcher! : {} => Result(Queue, Nat)
 open_watcher!(_) -> opened!(poller!(0)).map(Alone)
 
-add! : (Queue, List(U8)) => Result({}, Nat)
-add!(Alone(kqueue), changes) -> outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
-add!(BesideWindows(kqueue, _, _), changes) ->
-  outcome(watch!(kqueue, 0, 0, changes)).map(|_| {})
+# The same, by its number, for a loop that keeps it beside its data. Close it with
+# `close_poller!`.
+open_poller! : {} => Result(Poller, Nat)
+open_poller!(_) -> outcome(poller!(0)) is (
+  Ok(number) if number > 2 then Ok(Poller(U32.wrap(number)))
+  Ok(number) then released!(handle_of(number)).map(|moved| Poller(U32.wrap(moved)))
+  Error(code) then Error(code)
+)
+
+close_poller! : Poller => {}
+close_poller!(Poller(number)) -> (
+  kqueue = Handle(number)
+  kqueue.close!()
+  {}
+)
+
+poller_of : Queue -> Poller
+poller_of(Alone(kqueue)) -> handle_poller(kqueue)
+poller_of(BesideWindows(kqueue, _, _)) -> handle_poller(kqueue)
+
+handle_poller : Handle -> Poller
+handle_poller(Handle(number)) -> Poller(number)
+
+# The number of another descriptor of what the handle is one of, and none for the handle.
+released! : Handle => Result(Nat, Nat)
+released!(handle) -> (
+  copied = outcome(control!(handle, 67, 3))
+  handle.close!()
+  copied
+)
+
+add! : (Poller, List(U8)) => Result({}, Nat)
+add!(poller, changes) -> outcome(poller.watch!(0, 0, changes)).map(|_| {})
 
 # Returns the queue, which now also waits for AppKit's events and reports a
 # window's under `key`. Also returns another descriptor of its `kqueue`, which
@@ -470,13 +503,13 @@ watch_window!(BesideWindows(kqueue, waker, keys), key) -> (
 # Makes `watcher` report each change to a descriptor under `key`.
 register! : (Queue, Handle, U64) => Result({}, Nat)
 register!(watcher, handle, key) -> add!(
-  watcher,
+  poller_of(watcher),
   kevent(number(handle), reading, key).concat(kevent(number(handle), writing, key)),
 )
 
 # Has `watcher` report each change to the descriptor of a number under the number. Some
 # files are only ever ready one way, so what may be read is registered first.
-watch_number! : (Queue, Nat) => Result({}, Nat)
+watch_number! : (Poller, Nat) => Result({}, Nat)
 watch_number!(watcher, number) -> (
   key = U64.wrap(number)
   add!(watcher, kevent(number, reading, key).concat(kevent(number, writing, key)))
@@ -486,7 +519,7 @@ watch_number!(watcher, number) -> (
 # `EINVAL` or `EPERM`, which counts as success here, because those are always
 # ready and have no changes to report.
 register_input! : (Queue, U64) => Result({}, Nat)
-register_input!(watcher, key) -> add!(watcher, kevent(0, reading, key)) is (
+register_input!(watcher, key) -> add!(poller_of(watcher), kevent(0, reading, key)) is (
   Error(1) | Error(22) then Ok({})
   result then result
 )
@@ -494,10 +527,10 @@ register_input!(watcher, key) -> add!(watcher, kevent(0, reading, key)) is (
 # Waits for changes, up to a number of nanoseconds, and returns them. There is
 # room for 64 events at once, and the target counts on 32 bytes for each.
 changes! : (Queue, Nat) => List(Change)
-changes!(Alone(kqueue), nanoseconds) -> kqueue_changes!(kqueue, nanoseconds)
+changes!(Alone(kqueue), nanoseconds) -> polled!(handle_poller(kqueue), nanoseconds)
 changes!(BesideWindows(kqueue, waker, keys), nanoseconds) -> (
   has_events = waker.wait!(nanoseconds)
-  changes = kqueue_changes!(kqueue, 0)
+  changes = polled!(handle_poller(kqueue), 0)
   if has_events then changes.concat(keys.map(window_change)) else changes
 )
 
@@ -505,9 +538,9 @@ window_change : U64 -> Change
 window_change(key) ->
   {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
 
-kqueue_changes! : (Handle, Nat) => List(Change)
-kqueue_changes!(kqueue, nanoseconds) -> (
-  (events, _) = events!(kqueue, nanoseconds, 2048)
+polled! : (Poller, Nat) => List(Change)
+polled!(poller, nanoseconds) -> (
+  (events, _) = poller.events!(nanoseconds, 2048)
   changes_from(events, 0, [])
 )
 
@@ -595,7 +628,7 @@ timer = 65529
 # replaces an earlier timer for the same key.
 tick! : (Handle, U64, Nat) => {}
 tick!(kqueue, key, nanoseconds) -> (
-  watch!(kqueue, 0, 0, timer_kevent(key, nanoseconds))
+  handle_poller(kqueue).watch!(0, 0, timer_kevent(key, nanoseconds))
   {}
 )
 
@@ -614,7 +647,7 @@ expect timer_kevent(1, 5).size() == 32
 # Makes `watcher` report `SIGINT` and `SIGTERM`, which then no longer stop the
 # program. A kqueue reports a signal even when it is ignored, and needs no
 # descriptor for it.
-watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
+watch_stops! : (Poller, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
   signal_action!(2, ignored)
   signal_action!(15, ignored)
@@ -641,7 +674,7 @@ WatchedStopRequests : [WatchedStopRequests].(
 )
 
 # The same, for a loop that knows it only by a number, which says nothing here.
-watch_stop_number! : (Queue, U64) => Result(Nat, Nat)
+watch_stop_number! : (Poller, U64) => Result(Nat, Nat)
 watch_stop_number!(watcher, key) ->
   watch_stops!(watcher, key).map(|WatchedStopRequests| 0)
 
@@ -659,7 +692,7 @@ unwatch_stop_number!(_) -> (
 wait_for_stop_alone! : {} => Result({}, Nat)
 wait_for_stop_alone!(_) -> (
   watcher = open_watcher!({})?
-  watched = watch_stops!(watcher, 0)
+  watched = watch_stops!(poller_of(watcher), 0)
   watched is (
     Ok(requests) then (
       until_changed!(watcher)
