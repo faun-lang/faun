@@ -1,0 +1,41 @@
+# run: 1, 4
+# A test bounds a number only in the code that depends on its answer.
+child : (List(Nat), Nat) -> Nat
+child(xs, i) -> (
+  left = 2 * i + 1
+  left < xs.size() else return left * left + i
+  right = left + 1
+  if right < xs.size() then right * 10 + i * 3 else left * 10 + i
+)
+
+join : (List(Nat), Nat) -> Nat
+join(xs, n) -> (
+  near = if n < xs.size() then n * 4 + 1 else 7
+  near + n * 4
+)
+
+equal : (Int, Int) -> Int
+equal(a, b) -> (
+  near = if b == -3 & a == b then a * a + b else a - b
+  near * 2 + a * b
+)
+
+climb : (List(Nat), Nat, Nat) -> Nat
+climb(xs, n, sum) -> (
+  n > 0 else return sum
+  next = if n <= 8 then n - 1 else n / 8
+  climb(xs, next, sum + n * xs.get(n).ok_or(n))
+)
+
+main!(host) -> (
+  size = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  xs = List.range(size)
+  top = 2305843009213693952
+  numbers = [0, 1, 3, top / 2 - 1, top / 2, top - 1, top, 4 * top, 8 * top, top * top]
+  numbers.each!(|n| (
+    host.println!("${child(xs, n)} ${join(xs, n)} ${climb(xs, n, 0)}")
+    i = Int.of_nat(n)
+    host.println!("${equal(i, -3)} ${equal(0 - i, -3)} ${equal(i, i)}")
+  ))
+  host.exit!(0)
+)

@@ -568,7 +568,7 @@ fn reciprocals_divide_exactly() {
             for x in [0, 1, n - 1, n, last.saturating_sub(1), last, most] {
                 let high = (u128::from(x) * u128::from(factor)) >> 64;
                 let quotient = if wide {
-                    (high + u128::from(x)) >> 1
+                    u128::midpoint(high, u128::from(x))
                 } else {
                     high
                 } >> shift;

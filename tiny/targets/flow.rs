@@ -4,7 +4,7 @@ use super::{
     ARGS, Code, DOUBLES, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS, argument,
 };
 use crate::runtime::{Callee, Op};
-use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val, wide};
+use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val, narrow, wide};
 
 /// A loop, from its last block until its header is written.
 pub(super) struct Loop {
@@ -259,6 +259,7 @@ impl Code {
             }
             End::Jump(to, _) => self.needs[destination(f, to).index()],
         };
+        self.homes.bound(narrow(index));
         let code = match block.end {
             End::Return(args) => self.leave(f, block.range().start, code, f.args(args)),
             End::Branch(test, yes, no) => self.branch(code, test, yes, destination(f, no)),

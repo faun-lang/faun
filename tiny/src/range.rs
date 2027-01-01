@@ -1,6 +1,6 @@
 //! The least and the greatest value that a number can have.
 use crate::check::{ERRORS, FAILED, NATS, NUMS, TRY, Ty, payload};
-use crate::ssa::{Args, Bin, End, Host, Inst, RESULTS, Repr, Ssa, Val, wide};
+use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, RESULTS, Repr, Ssa, Val, narrow, wide};
 
 pub(crate) type Results = [Range; RESULTS];
 
@@ -37,6 +37,132 @@ impl Contents {
 pub struct Range {
     pub min: i64,
     pub max: i64,
+}
+
+/// The bounds of a number in the blocks that only one arm of a test reaches. These
+/// blocks are next to each other, and two such ranges are apart or one is in the other.
+#[derive(Clone, Debug)]
+pub struct Tested {
+    pub v: Val,
+    pub range: Range,
+    pub blocks: std::ops::Range<u32>,
+}
+
+impl Ssa {
+    /// Whether a test rules out that `v` is large in a block.
+    pub(crate) fn small_in(&self, block: usize, v: Val) -> bool {
+        let block = narrow(block);
+        let reached = self.tested.partition_point(|t| t.blocks.start <= block);
+        self.tested[..reached]
+            .iter()
+            .any(|t| t.v == v && block < t.blocks.end)
+    }
+}
+
+/// The tests that lead to the block that `bound` has reached.
+#[derive(Default)]
+pub(crate) struct Tests {
+    /// The first and the last block that jumps forward to each block.
+    from: Vec<(u32, u32)>,
+    /// The bounds in use, by their place in `Ssa::tested`, and the wider ones
+    /// that they replace.
+    open: Vec<(usize, Range)>,
+}
+
+impl Tests {
+    fn begin(&mut self, f: &mut Ssa) {
+        f.tested.clear();
+        self.from.clear();
+        self.from.resize(f.blocks.len(), (u32::MAX, 0));
+    }
+
+    fn jump(&mut self, from: usize, to: BlockId) {
+        let (first, last) = &mut self.from[to.index()];
+        *first = narrow(from).min(*first);
+        *last = narrow(from);
+    }
+
+    /// Go to the arms of a test, which are of no use without a large number.
+    fn branch(&mut self, f: &Ssa, all: &[Range], from: usize, arms: [BlockId; 2]) {
+        let large = |v: Val| f.repr[v.index()].number() && !all[v.index()].small();
+        let test = f.blocks[from].test(&f.code);
+        let useful = test.is_some_and(|(_, a, b, ..)| large(a) || large(b));
+        for to in arms {
+            self.jump(from, to);
+            if !useful {
+                self.from[to.index()].1 = u32::MAX;
+            }
+        }
+    }
+
+    /// Go back to the wider bounds before a block, unless the test is at or before
+    /// block `first`, which reaches it.
+    fn close(&mut self, f: &mut Ssa, all: &mut [Range], block: usize, first: u32) {
+        while let Some((i, range)) = self.open.pop_if(|t| f.tested[t.0].blocks.start > first) {
+            f.tested[i].blocks.end = narrow(block);
+            all[f.tested[i].v.index()] = range;
+        }
+    }
+
+    /// Start a block with the bounds that the test before it gives.
+    fn enter(&mut self, f: &mut Ssa, all: &mut [Range], block: usize) {
+        let (first, last) = self.from[block];
+        self.close(f, all, block, first);
+        if first != last {
+            return;
+        }
+        let Some((op, a, b, yes, no)) = f.blocks[wide(first)].test(&f.code) else {
+            return;
+        };
+        let taken = yes.index() == block;
+        let (v, by) = match op {
+            _ if yes == no => return,
+            Bin::Lt | Bin::Le if taken => (a, b),
+            Bin::Ge | Bin::Gt if !taken => (a, b),
+            Bin::Lt | Bin::Le | Bin::Ge | Bin::Gt => (b, a),
+            Bin::Eq | Bin::Ne if taken == (op == Bin::Eq) => {
+                for (v, by) in [(a, b), (b, a)] {
+                    self.narrow(f, all, block, v, operand(f, all, by));
+                }
+                return;
+            }
+            _ => return,
+        };
+        // Below a small number an integer can still be large.
+        let most = operand(f, all, by);
+        if most.small() && f.repr[v.index()].unborrowed() == Repr::NAT {
+            self.narrow(f, all, block, v, Range::new(0, most.max.max(0)));
+        }
+    }
+
+    /// Use the bounds of `v` from a test at the start of this block on.
+    fn narrow(&mut self, f: &mut Ssa, all: &mut [Range], block: usize, v: Val, range: Range) {
+        let repr = f.repr[v.index()];
+        if !repr.number() || all[v.index()].small() || !range.small() {
+            return;
+        }
+        self.open.push((f.tested.len(), all[v.index()]));
+        all[v.index()] = range;
+        f.tested.push(Tested {
+            v,
+            range,
+            blocks: narrow(block)..0,
+        });
+        // No part of a natural sum is greater than it.
+        let natural = |v: Val| f.repr[v.index()].unborrowed() == Repr::NAT;
+        if natural(v)
+            && let Some(Inst::Binary(op @ (Bin::Add | Bin::Mul), a, b)) = f.earlier(v)
+        {
+            let whole = |y: Val| match op {
+                Bin::Add => natural(y) || operand(f, all, y).min >= 0,
+                _ => all[y.index()].min > 0,
+            };
+            let parts = [(a, b), (b, a)].map(|(x, y)| natural(x) && whole(y));
+            for (x, _) in [a, b].into_iter().zip(parts).filter(|p| p.1) {
+                self.narrow(f, all, block, x, Range::new(0, range.max));
+            }
+        }
+    }
 }
 
 /// Integers from `-LIMIT` to `LIMIT - 1` aren't pointers to large numbers.
@@ -164,31 +290,28 @@ pub(crate) fn bound(
     globals: &mut Vec<Range>,
     stored: &Contents,
     forwarded: &mut Vec<(Val, Val)>,
+    tests: &mut Tests,
 ) -> Results {
     let mut all = parameters(f);
-    for (i, block) in f.blocks.iter().enumerate() {
-        let code = &f.code[block.range()];
-        let mut callee = None;
-        for (j, &(v, inst)) in code.iter().enumerate() {
-            if let Inst::Call(to, _) = inst {
-                callee = results.get(to.index());
-            } else if let Inst::Numeral(..) = inst {
-                f.repr[v.index()] = f.repr[v.index()].borrowed();
-            } else if let Inst::Host(Host::Array, args) = inst {
-                size(f, &mut all, i, &code[..j], f.args(args)[0]);
+    tests.begin(f);
+    for i in 0..f.blocks.len() {
+        tests.enter(f, &mut all, i);
+        follow(f, &mut all, i, results, globals, stored);
+        let (to, args) = match f.blocks[i].end {
+            End::Jump(to, args) => (to, args),
+            End::Branch(_, yes, no) => {
+                tests.branch(f, &all, i, [yes, no]);
+                continue;
             }
-            if let Some(range) = computed(f, &all, v, inst, callee, globals, stored) {
-                all[v.index()] = range;
-            }
-        }
-        let End::Jump(to, args) = block.end else {
-            continue;
+            End::Return(_) => continue,
         };
         if to.index() > i {
+            tests.jump(i, to);
             let target = &f.blocks[to.index()];
             let passed = target.params().zip(f.args(args).iter().copied());
             if matches!(target.end, End::Return(_))
                 && f.forwards(target)
+                && let code = &f.code[f.blocks[i].range()]
                 && let Some(call) = crate::ssa::returned_call(code, f.args(args))
                 && matches!(code[call].1, Inst::Call(to, _) if to.index() == id)
             {
@@ -196,15 +319,45 @@ pub(crate) fn bound(
             } else {
                 passed.for_each(|(p, v)| pass(f, &mut all, p, v));
             }
-        } else if repeated(f, &mut all, to.index(), i, args) {
-            again(f, &mut all, to.index()..i + 1, globals, stored);
+        } else {
+            // What follows looks at other blocks of the loop too.
+            tests.close(f, &mut all, i + 1, narrow(to.index()));
+            if repeated(f, &mut all, to.index(), i, args) {
+                again(f, &mut all, to.index()..i + 1, globals, stored);
+            }
         }
     }
+    tests.close(f, &mut all, f.blocks.len(), 0);
     if f.constant {
         globals.push(contents(f));
     }
     f.ranges = all;
     returned(f)
+}
+
+/// Find the bounds of what block `i` computes.
+fn follow(
+    f: &mut Ssa,
+    all: &mut [Range],
+    i: usize,
+    results: &[Results],
+    globals: &[Range],
+    stored: &Contents,
+) {
+    let code = &f.code[f.blocks[i].range()];
+    let mut callee = None;
+    for (j, &(v, inst)) in code.iter().enumerate() {
+        if let Inst::Call(to, _) = inst {
+            callee = results.get(to.index());
+        } else if let Inst::Numeral(..) = inst {
+            f.repr[v.index()] = f.repr[v.index()].borrowed();
+        } else if let Inst::Host(Host::Array, args) = inst {
+            size(f, all, i, &code[..j], f.args(args)[0]);
+        }
+        if let Some(range) = computed(f, all, v, inst, callee, globals, stored) {
+            all[v.index()] = range;
+        }
+    }
 }
 
 /// The code of a loop came before the bounds of its variables. Use them in its

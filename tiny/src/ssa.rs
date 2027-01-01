@@ -307,6 +307,8 @@ pub struct Ssa {
     pub absent: Vec<(Val, Val)>,
     /// The bounds of each value, by its number, once the function is finished.
     pub ranges: Vec<crate::range::Range>,
+    /// The tighter bounds that tests give, in the order of their first blocks.
+    pub tested: Vec<crate::range::Tested>,
     /// Run once at startup and keep the result.
     pub constant: bool,
     /// Whether it has vectors.
@@ -340,6 +342,9 @@ impl Ssa {
         }
         for (status, field) in &mut self.absent {
             (*status, *field) = (moved(*status), moved(*field));
+        }
+        for t in &mut self.tested {
+            t.v = moved(t.v);
         }
         for (v, inst) in &mut self.code {
             *v = moved(*v);
