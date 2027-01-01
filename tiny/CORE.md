@@ -1375,6 +1375,13 @@ as their last argument. To append or prepend an item, the helper makes
 room and the ordinary SSA store writes the item. A scalar update with a known
 type uses the same bounds check and store as a flat record update.
 
+If a loop fills a list with a choice of names such as `"red"` and `"forest"`,
+`names.count(|s| s == "red")` can compare their numbers instead. After inlining,
+[literals.rs](src/inline/literals.rs) follows the choices back to the literals.
+The list needs one byte per item for the number if it compares names, and one
+for the length if it measures them. If either would overflow or anything else
+needs a name or the list, it keeps the ordinary pointers.
+
 In `xs.concat(ys)`, the caller gives up one reference to `xs` and keeps
 `ys` live through the call. A private `xs` keeps its claims on the old
 items even if it needs a larger allocation. When the items are pointers,

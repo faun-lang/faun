@@ -2602,6 +2602,37 @@ fn check_compilable_programs() {
 }
 
 #[test]
+fn store_only_the_length_or_number_of_a_name() {
+    let count = r#"names.count(|s| s == "red")"#;
+    let total = "names.map(.size()).sum()";
+    let both = format!("{total} + {count}");
+    for (read, length, slot) in [
+        (total, 7, BYTES),
+        (count, 256, BYTES),
+        (&both, 255, crate::check::SHORTS),
+        (&both, 256, TEXTS),
+    ] {
+        let other = "a".repeat(length);
+        let text = format!(
+            r#"main!(host) -> host.run!(|{{args}}| (
+  names = List.range(args.size()).map(|i| if i % 2 == 0 then "red" else "{other}")
+  n = {read}
+  "${{n}}"
+))"#
+        );
+        let program = build("main.fn", &text).unwrap();
+        let f = &program.functions[&0];
+        let arrays: Vec<_> = f
+            .code
+            .iter()
+            .filter(|(_, op)| matches!(op, Inst::Host(Host::Array, _)))
+            .map(|&(v, _)| f.ty(v))
+            .collect();
+        assert!(arrays.contains(&slot), "{arrays:?} {read} {length}");
+    }
+}
+
+#[test]
 fn read_adjacent_bytes_at_once() {
     for (bytes, size) in [
         ("U64.of_le_bytes(a, b, c, d, e, f, g, h)", Some(8)),

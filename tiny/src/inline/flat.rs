@@ -30,10 +30,15 @@ struct Flat {
 
 pub(super) fn flatten(ssa: &mut Ssa) {
     let mut end = ssa.code.len();
-    let grows = |c: &(Val, Inst)| matches!(c.1, Inst::Host(Host::Flatten | Host::Append, _));
-    while let Some(at) = ssa.code[..end].iter().rposition(grows) {
+    while let Some(at) = ssa.code[..end].iter().rposition(|&(v, op)| match op {
+        Inst::Host(Host::Array, _) => ssa.repr[v.index()].ty() == crate::check::TEXTS,
+        Inst::Host(Host::Flatten | Host::Append, _) => true,
+        _ => false,
+    }) {
         let before = ssa.code.len();
-        if matches!(ssa.code[at].1, Inst::Host(Host::Append, _)) {
+        if let (list, Inst::Host(Host::Array, _)) = ssa.code[at] {
+            super::literals::pack(ssa, list);
+        } else if matches!(ssa.code[at].1, Inst::Host(Host::Append, _)) {
             grow(ssa, at);
         } else if let Some(flat) = Flat::find(ssa, at) {
             // The ranges are those of the last function.

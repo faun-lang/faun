@@ -1,0 +1,17 @@
+# count: 0, 1, 2, 4, 19
+main!(host) -> host.run!(|{args}| (
+  n = args.size() - 1
+  names = List.range(n).map(|i|
+    if i % 4 == 0 then "in transit"
+    if i % 4 == 1 then "in storage"
+    if i % 4 == 2 then "café"
+    else ""
+  )
+  total = names.map(.size()).sum()
+  moving = names.count(|name| name == "in transit")
+  missing = names.count(|name| name == "")
+  notes = List.range(n).map(|i| if i % 2 == 0 then "café" else "cafe")
+  text = notes.get(n - 1).ok_or("none")
+  accents = notes.count(|note| note == "café")
+  "${total} ${moving} ${missing} ${text} ${accents}"
+))
