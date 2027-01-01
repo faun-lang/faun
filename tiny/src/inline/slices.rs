@@ -448,6 +448,13 @@ impl Source<'_> {
         }
     }
 
+    fn literal(&self, flow: &mut Flow, v: Val, words: std::ops::Range<usize>) {
+        let words = (0..).zip(&self.f.literals[words]);
+        for (i, _) in words.skip(1).filter(|w| *w.1 != 0) {
+            flow.uses.push((self.at(v).0, i, Use::Other));
+        }
+    }
+
     /// Add what an instruction does with lists.
     fn flow(&self, flow: &mut Flow, v: Val, inst: Inst) {
         let f = self.f;
@@ -474,15 +481,13 @@ impl Source<'_> {
                     .push((self.at(f.args(args)[0]).0, self.at(v).0, needs));
             }
             Inst::Host(Host::EqualWords, args) if self.list(f.args(args)[0]) => {}
+            Inst::Host(Host::Concat, args) => self.need(flow, f.args(args)[0]),
             Inst::Host(Host::EqualPart, args) => {
                 f.args(args)[1..].iter().for_each(|&x| self.need(flow, x));
             }
             Inst::Record(args) if self.record(v) => self.make(flow, v, f.args(args)),
             Inst::Literal(from, to) if self.record(v) => {
-                let words = (0..).zip(&f.literals[wide(from)..wide(to)]);
-                for (i, _) in words.skip(1).filter(|w| *w.1 != 0) {
-                    flow.uses.push((self.at(v).0, i, Use::Other));
-                }
+                self.literal(flow, v, wide(from)..wide(to));
             }
             Inst::Field(x, i) if self.record(x) => self.field(flow, v, (x, i)),
             _ => {

@@ -2097,13 +2097,19 @@ main!(h) -> (
 
 #[test]
 fn a_recursive_step_keeps_a_length_through_slices_and_a_join() {
-    for (end, known) in [(9, true), (1, false)] {
+    for (end, more, known) in [
+        (9, "[1, 2, 3]", true),
+        (1, "[1, 2, 3]", false),
+        (9, "xs.keep(3)", true),
+        (9, "xs.keep(4)", false),
+        (9, "List.repeat(n, 3)", true),
+    ] {
         let text = format!(
             "step : (List(Nat), Nat) -> List(Nat)
 step(xs, 0) -> xs
 step(xs, n) -> (
   halves = xs.keep(3).map2(xs.drop(3), |x, y| x + y)
-  step(halves.concat([1, 2, 3]), n - 1)
+  step(halves.concat({more}), n - 1)
 )
 main!(h) -> (
   xs = [1, 2, 3, 4, 5, 6].slice(0, {end})
@@ -2114,7 +2120,7 @@ main!(h) -> (
         let program = build("main.fn", &text).unwrap();
         let main = &program.functions[&0];
         let dynamic = code(main).iter().any(|i| matches!(i, Inst::Length(_)));
-        assert_eq!(dynamic, !known);
+        assert_eq!(dynamic, !known, "{text}");
     }
 }
 

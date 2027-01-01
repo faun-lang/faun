@@ -412,7 +412,8 @@ where the part starts. Both inputs to `zip` and `map2` can start partway
 through a list. Even if a part has a name, the compiler can remove the
 copy when the last use is gone. Sorting and `keep_while` still use a copy.
 
-Comparing part of a list, as in `xs.keep(n) == word`, also reads it in place.
+Comparing part of a list, as in `xs.keep(n) == word`, or joining it to another list also
+reads it in place.
 If both sides are parts, the compiler copies only one.
 
 [literals.rs](src/inline/literals.rs) compares a text with a constant of up to eight
@@ -1355,6 +1356,12 @@ In `xs.concat(ys)`, the caller gives up one reference to `xs` and keeps
 items even if it needs a larger allocation. When the items are pointers,
 only the ones copied from `ys` need new claims. A shared `xs` needs a
 copy and new claims for its items too.
+
+A list that goes after another often has no other use, so the compiler doesn't build it.
+`xs.concat([a, b])` and `[*xs, a, b]` append up to four items one at a time. In
+`xs.concat(List.repeat(0, n))` a loop stores the items at the end of `xs`. In
+`[a, b, *xs, c]` the first list starts with room for `xs`. And in `xs.concat(ys.slice(i, n))`
+the items come straight from `ys`.
 
 A record, a tuple or a value of a tagged union takes a word per field in a list, side
 by side, if a tag and the fields need up to seven words. Fields can be strings and other lists. In

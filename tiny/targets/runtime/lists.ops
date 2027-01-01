@@ -349,6 +349,17 @@ fn concat(a, b, stride) {
     return list;
 }
 
+# Add `count` items of another list, which has them all.
+fn concat_part(list, other, start, count, stride) {
+    if !count { return list; }
+    n = load(list);
+    longer = move_items(list, count, stride);
+    if list == other { other = longer; }
+    copy(longer + 8 + n * stride, other + 8 + start * stride, count * stride);
+    if slt(0xffffffff, load(other - 8)) { share_copy(other, longer, n, n + count); }
+    return longer;
+}
+
 # Slide a private suffix back by one item.
 fn cons(list, mode, stride) {
     if load32(list - 8) == 1 {

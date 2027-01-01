@@ -324,6 +324,16 @@ impl<'a> Rewriter<'a> {
         Inst::Host(Host::EqualPart, args)
     }
 
+    /// Compare a part of what can be a part itself.
+    fn equal_later(&mut self, args: Args) -> Inst {
+        let &[x, at, n, y] = self.args(args) else {
+            unreachable!()
+        };
+        let at = self.after(x, self.name(at));
+        let args = [self.name(x), at, self.name(n), self.name(y)];
+        Inst::Host(Host::EqualPart, self.ssa.arguments(args))
+    }
+
     /// An instruction that has one result either way.
     fn renamed(&mut self, mut inst: Inst, v: Val) -> Inst {
         let record = || record(self.f.repr[v.index()]).is_some();
@@ -342,15 +352,15 @@ impl<'a> Rewriter<'a> {
                     self.equal(b, a)
                 };
             }
-            Inst::Host(Host::EqualPart, args) => {
-                let &[x, at, n, y] = self.args(args) else {
-                    unreachable!()
-                };
-                let at = self.after(x, self.name(at));
-                let args = [x, n, y].map(|v| self.name(v));
-                let args = self.ssa.arguments([args[0], at, args[1], args[2]]);
-                return Inst::Host(Host::EqualPart, args);
+            Inst::Host(Host::Concat, args)
+                if let &[a, b] = self.args(args)
+                    && self.part(b) =>
+            {
+                let [list, start, size] = self.take(b, START | SIZE);
+                let args = [self.name(a), list, start, size];
+                return Inst::Host(Host::ConcatPart, self.ssa.arguments(args));
             }
+            Inst::Host(Host::EqualPart, args) => return self.equal_later(args),
             Inst::Record(args) if record() => {
                 return Inst::Record(self.record(v, args));
             }

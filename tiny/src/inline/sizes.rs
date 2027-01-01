@@ -125,6 +125,7 @@ impl Size {
 enum Source {
     Value(Val),
     Add(Val, Val),
+    Next(Val),
     Width(Bin, Val, Val),
     Length(Val),
     Limit(Val),
@@ -141,7 +142,9 @@ impl Source {
             Host::Private | Host::Swap | Host::SetWord | Host::Reverse | Host::Rotate => {
                 Self::Value(arg(0))
             }
-            Host::Concat => Self::Add(arg(0), arg(1)),
+            Host::Concat | Host::Grow => Self::Add(arg(0), arg(1)),
+            Host::ConcatPart => Self::Add(arg(0), arg(3)),
+            Host::Append => Self::Next(arg(0)),
             Host::Prefix => Self::Value(arg(1)),
             Host::Sublist => Self::Slice(arg(0), arg(1), arg(2)),
             _ => return None,
@@ -167,6 +170,7 @@ impl Source {
                 (a, b) => a.result(op, b),
             },
             Self::Add(a, b) => get(a).combine(get(b), u32::checked_add),
+            Self::Next(x) => get(x).combine(Known(1), u32::checked_add),
             Self::Sub(a, b) => get(a).combine(get(b), u32::checked_sub),
             Self::Min(a, b) => match get(a).combine(get(b), min) {
                 Unknown => Size::one(get(a).most().min(get(b).most())),
@@ -336,6 +340,7 @@ impl Lengths {
             )),
             (Bin::Rem, Repr::WORD, _) => Some(Source::Width(op, a + base, b + base)),
             (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
+            (Bin::Min, Repr::WORD, _) => Some(Source::Min(a + base, b + base)),
             // The bound leaves out the sign.
             (Bin::Add | Bin::Sub | Bin::Mul | Bin::Rem | Bin::Min | Bin::Max, Repr::INT, _) => {
                 let op = match op {
@@ -610,6 +615,7 @@ const fn copies(host: Host) -> bool {
             | Host::Append
             | Host::Cons
             | Host::Concat
+            | Host::ConcatPart
             | Host::Reverse
             | Host::Rotate
             | Host::Swap

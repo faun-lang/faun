@@ -12,8 +12,8 @@ use crate::standard::Op::*;
 use crate::standard::{Length, Op, ty};
 use faun_syntax::ast::Arrow;
 use faun_syntax::lex::Kind::{
-    Bar, CallParen, Comma, Dot, EffectIdent, EqEq, Ge, Gt, Ident, KwIs, LBrace, LParen, Le, Lt, Ne,
-    RParen, TypeIdent,
+    Bar, CallParen, Comma, Dot, EffectIdent, EqEq, Ge, Gt, Ident, KwIs, LBrace, LBracket, LParen,
+    Le, Lt, Ne, RBracket, RParen, TypeIdent,
 };
 
 impl Front<'_, '_> {
@@ -339,6 +339,14 @@ impl Front<'_, '_> {
     fn sublist(&mut self, xs: Value, op: Op, next: u16) -> Option<Value> {
         let (v, t) = self.materialize(xs);
         if op == Concat {
+            if self.only_items() {
+                self.eat(LBracket)?;
+                let expected = self.item_of(t);
+                let list = self.list_items(Some((v, t)), expected, next)?;
+                self.eat(RBracket)?;
+                self.end_args()?;
+                return Some(list);
+            }
             let other = self.written(Some(t), next)?;
             let other = self.materialize(other);
             let list = self.concat((v, t), other)?;
@@ -371,6 +379,13 @@ impl Front<'_, '_> {
         Some((front, t))
     }
 
+    /// Whether the argument is just a list of items.
+    fn only_items(&self) -> bool {
+        let tokens = &self.frame.tokens[self.frame.at..];
+        tokens[0].kind == LBracket
+            && super::pairs::closing(tokens).is_some_and(|end| tokens[end + 1].kind == RParen)
+    }
+
     /// A list without its first `n` items, or an empty list if it has fewer.
     fn without(&mut self, (v, t): Value, n: Val) -> Value {
         let size = self.bound(v);
@@ -393,7 +408,7 @@ impl Front<'_, '_> {
         self.append((v, t), x)
     }
 
-    fn append(&mut self, (v, t): Value, x: Value) -> Option<Value> {
+    pub(super) fn append(&mut self, (v, t): Value, x: Value) -> Option<Value> {
         let item = self.with(t, x)?;
         let t = self.types.list(item)?;
         let end = self.bound(v);

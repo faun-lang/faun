@@ -370,7 +370,7 @@ const fn moves(inst: Inst) -> bool {
             | Inst::Binary(..)
             | Inst::Length(_)
             | Inst::Store(..)
-            | Inst::Host(Host::Array, _)
+            | Inst::Host(Host::Array | Host::Append | Host::Concat, _)
             | Inst::Read(..)
             | Inst::Field(..)
             | Inst::Record(_)

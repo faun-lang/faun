@@ -550,16 +550,29 @@ impl Builder {
         self.bind(Inst::Call(FunId::new(fun), args), ty)
     }
     pub(crate) fn host(&mut self, routine: Host, values: &[Val], ty: Ty) -> Val {
-        if routine == Host::Concat
-            && let Some(inst) = self.ssa.rejoin(values[0], values[1])
-        {
-            return self.bind(inst, ty);
-        }
         self.splits |= routine == Host::Cons;
         self.ssa.framed |= matches!(routine, Host::Frame | Host::Enter | Host::Leave);
         let args = self.arguments(values.iter().copied());
+        if routine == Host::Concat
+            && let Some(inst) = self.ssa.rejoin(args)
+        {
+            return self.bind(inst, ty);
+        }
         self.bind(Inst::Host(routine, args), ty)
     }
+    /// The item and count of a list of repeated items, if that was just made. It's gone then.
+    pub(crate) fn repeated(&mut self, list: Val) -> Option<(Val, Val)> {
+        let (v, Inst::Host(Host::RepeatWord, args)) = *self.ssa.code.last()? else {
+            return None;
+        };
+        (v == list).then_some(())?;
+        let &[x, count] = self.ssa.args(args) else {
+            return None;
+        };
+        self.ssa.code.pop();
+        Some((x, count))
+    }
+
     /// Add to a text. The digits of a number go straight to the end of it.
     pub(crate) fn join_text(&mut self, text: Val, part: Val) -> Val {
         let (values, routine) = match self.ssa.code.last() {

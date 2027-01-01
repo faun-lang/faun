@@ -538,7 +538,7 @@ impl<'a> Front<'a, '_> {
             return self.result_as(tag == ty::OK, expected, next);
         }
         let item = self.item_of(expected);
-        let list = self.list_items(item, next)?;
+        let list = self.list_items(None, item, next)?;
         self.eat(RBracket)?;
         Some(list)
     }

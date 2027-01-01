@@ -13,6 +13,8 @@ use std::cell::OnceCell;
 
 // An ordinary program calls only a few of the library's definitions.
 const GROUP: usize = 64;
+// The most items that go to the end of a list one at a time.
+const APPENDS: usize = 4;
 const FLOATS: [&str; 6] = [
     "float_exp32",
     "float_log32",
@@ -111,8 +113,22 @@ impl Front<'_, '_> {
 
     pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {
         let t = self.types.common(b.1, a.1)?;
-        let v = self.ssa.host(Host::Concat, &[a.0, b.0], t);
+        let v = if let Some((x, count)) = self.ssa.repeated(b.0) {
+            self.repeat_onto((a.0, t), x, count)
+        } else {
+            self.ssa.host(Host::Concat, &[a.0, b.0], t)
+        };
         Some((v, t))
+    }
+
+    fn repeat_onto(&mut self, (list, t): Value, x: Val, count: Val) -> Val {
+        let first = self.ssa.length(list);
+        let list = self.ssa.host(Host::Grow, &[list, count], t);
+        let end = self.ssa.length(list);
+        let (header, i) = self.ssa.loop_start(end, first, []);
+        self.ssa.store(list, i, x);
+        self.ssa.loop_end(header, i, []);
+        list
     }
 
     pub(super) fn materialize(&mut self, v: Value) -> Value {
@@ -130,12 +146,35 @@ impl Front<'_, '_> {
 
     pub(super) fn literal_list(&mut self, next: u16) -> Option<Value> {
         self.eat(LBracket)?;
-        let list = self.list_items(None, next)?;
+        let list = self.list_items(None, None, next)?;
         self.eat(RBracket)?;
         Some(list)
     }
 
-    pub(super) fn list_items(&mut self, expected: Option<Ty>, next: u16) -> Option<Value> {
+    /// The items between brackets, after those of `list`.
+    pub(super) fn list_items(
+        &mut self,
+        mut list: Option<Value>,
+        mut expected: Option<Ty>,
+        next: u16,
+    ) -> Option<Value> {
+        loop {
+            let (made, spread) = self.items_and_spread(list, expected, next)?;
+            if !spread || self.eat(Comma).is_none() || self.kind() == RBracket {
+                return Some(made);
+            }
+            expected = self.item_of(made.1).or(expected);
+            list = Some(made);
+        }
+    }
+
+    /// Items up to the end or to a list after `*`, and whether there is one.
+    fn items_and_spread(
+        &mut self,
+        list: Option<Value>,
+        expected: Option<Ty>,
+        next: u16,
+    ) -> Option<(Value, bool)> {
         let mark = self.ssa.mark();
         let base = self.inputs.len();
         // A later item can say how to store the results before it.
@@ -152,10 +191,9 @@ impl Front<'_, '_> {
                 break;
             }
         }
-        let tail = if self.eat(Star).is_some() {
-            Some(self.rest(expected, next)?)
-        } else {
-            None
+        let tail = match self.eat(Star) {
+            Some(()) => Some(self.spread(next)?),
+            None => None,
         };
         if !results.is_empty() {
             let expected = expected.or_else(|| self.item_of(tail?.1));
@@ -166,13 +204,41 @@ impl Front<'_, '_> {
         } else {
             self.types.list(item)?
         };
-        if let Some(tail) = tail {
-            t = self.types.common(t, tail.1)?;
+        for (_, other) in list.into_iter().chain(tail) {
+            t = self.types.common(t, other)?;
         }
-        let errors = self.inner_errors(base).filter(|_| tail.is_none());
-        let dst = self.finish_list(mark, base, t, tail.map(|v| v.0))?;
-        self.set_inner(dst, errors);
-        Some((dst, t))
+        let made = if let Some((v, _)) = list {
+            self.extend(v, base, t, tail.map(|v| v.0))?
+        } else {
+            let errors = self.inner_errors(base).filter(|_| tail.is_none());
+            let dst = self.finish_list(mark, base, t, tail.map(|v| v.0))?;
+            self.set_inner(dst, errors);
+            dst
+        };
+        Some(((made, t), tail.is_some()))
+    }
+
+    /// The list after `*`.
+    fn spread(&mut self, next: u16) -> Option<Value> {
+        let v = self.expr(next)?;
+        Some(self.materialize(v))
+    }
+
+    /// Put items at the end of a list, and then those of another.
+    fn extend(&mut self, mut list: Val, base: usize, t: Ty, tail: Option<Val>) -> Option<Val> {
+        if self.inputs.len() - base > APPENDS {
+            let items = self.array(base, t, None)?;
+            list = self.ssa.host(Host::Concat, &[list, items], t);
+        } else if self.inputs.len() > base {
+            let item = self.types.item(t)?;
+            for x in self.inputs.split_off(base) {
+                list = self.append((list, t), (x, item))?.0;
+            }
+        }
+        Some(match tail {
+            Some(tail) => self.ssa.host(Host::Concat, &[list, tail], t),
+            None => list,
+        })
     }
 
     /// Store an item, and return the type of the items.
@@ -216,18 +282,6 @@ impl Front<'_, '_> {
         Some(item)
     }
 
-    /// The list after `*`, and any items after it.
-    fn rest(&mut self, expected: Option<Ty>, next: u16) -> Option<Value> {
-        let v = self.expr(next)?;
-        let tail = self.materialize(v);
-        if self.eat(Comma).is_some() && self.kind() != RBracket {
-            let expected = self.item_of(tail.1).or(expected);
-            let rest = self.list_items(expected, next.checked_sub(1)?)?;
-            return self.concat(tail, rest);
-        }
-        Some(tail)
-    }
-
     fn finish_list(&mut self, mark: usize, base: usize, t: Ty, tail: Option<Val>) -> Option<Val> {
         let values = &self.inputs[base..];
         let dst = match (tail, values) {
@@ -237,12 +291,12 @@ impl Front<'_, '_> {
                 self.cons((x, item), rest, t)?
             }
             (Some(rest), _) => {
-                let dst = self.array(base, t)?;
+                let dst = self.array(base, t, Some(rest))?;
                 return Some(self.ssa.host(Host::Concat, &[dst, rest], t));
             }
             (None, _) => {
                 let Some(dst) = self.ssa.literals(mark, values, t) else {
-                    return self.array(base, t);
+                    return self.array(base, t, None);
                 };
                 self.set_length(dst, Length::Exact(crate::ssa::narrow(values.len())));
                 dst
@@ -252,12 +306,24 @@ impl Front<'_, '_> {
         Some(dst)
     }
 
-    pub(super) fn array(&mut self, base: usize, t: Ty) -> Option<Val> {
+    /// A list with the values from `base`, and with room for those of `rest`.
+    pub(super) fn array(&mut self, base: usize, t: Ty, rest: Option<Val>) -> Option<Val> {
         let values = self.inputs.split_off(base);
         let len = values.len();
         let item = self.types.item(t).unwrap_or(t);
         let n = self.ssa.int(len.try_into().ok()?);
-        let dst = self.ssa.host(Host::Array, &[n], t);
+        let size = match rest {
+            Some(rest) => {
+                let more = self.bound(rest);
+                self.ssa.binary(Bin::Add, n, more, U64)
+            }
+            None => n,
+        };
+        let dst = self.ssa.host(Host::Array, &[size], t);
+        if rest.is_some() {
+            let length = self.ssa.int(-1);
+            self.ssa.store(dst, length, n);
+        }
         for (i, &x) in values.iter().enumerate() {
             let at = self.ssa.int(i.try_into().ok()?);
             self.store(dst, at, (x, item))?;
