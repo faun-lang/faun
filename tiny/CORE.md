@@ -1186,7 +1186,7 @@ what it refers to counts as shared, so an update of a part that
 the program kept can copy it once.
 
 A small allocation takes an object of the same size from a free list. Lists
-have a free list for each power of two bytes, and records for each number of words.
+have a free list for each multiple of 16 bytes, and records for each number of words.
 When the list is empty, the allocator takes a batch of whole objects from
 the arena. It returns the first and links the rest through their count words.
 The batch holds a power of two objects and takes at least 1 KiB and less than
