@@ -152,6 +152,16 @@ fn array(count, stride) {
     return value;
 }
 
+# The same for a loop that reads `old` only at the index it fills next, and then drops it.
+# If nothing else refers to `old` and it has this length, the loop can fill that.
+fn array_over(count, old, stride) {
+    if load(old) == count && load32(old - 8) == 1 {
+        store32(old - 8, 2);
+        return old;
+    }
+    return array(count, stride);
+}
+
 cold fn fresh_array(count, size) {
     value = fresh_small(size);
     store(value - 8, 1);

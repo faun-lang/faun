@@ -490,6 +490,7 @@ impl Ssa {
             Host::Cons | Host::RepeatWord => (result, Some(crate::share::mode(self, result))),
             Host::Flatten
             | Host::Array
+            | Host::ArrayOver
             | Host::Swap
             | Host::Reverse
             | Host::Rotate
@@ -899,6 +900,7 @@ routines! {
     Flush() -> U64,
     Output(BYTES, INDEX) -> U64,
     Array(INDEX) -> LIST,
+    ArrayOver(INDEX, LIST) -> LIST,
     Cons(LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
     Prefix(LIST, INDEX, INDEX) -> LIST,

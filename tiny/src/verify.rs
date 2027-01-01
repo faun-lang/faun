@@ -2631,6 +2631,50 @@ fn loop_over_short_new_lists_without_making_them() {
 }
 
 #[test]
+fn write_over_a_list_that_only_the_loop_needs() {
+    for (body, over) in [
+        ("xs.map2(ys, |x, y| x + y)", true),
+        ("List.range(n).map(|i| xs.get(i).ok_or(1))", true),
+        (
+            "List.range(n).map(|i| if i > 9 then xs.get(i).ok_or(1) else ys.get(i + 1).ok_or(2))",
+            true,
+        ),
+        (
+            "List.range(n).map(|i| xs.get(i).ok_or(1) + xs.get(i + 1).ok_or(1))",
+            false,
+        ),
+        ("List.range(n).map(|i| xs.get(n - i).ok_or(1))", false),
+        // Something still needs the old list.
+        (
+            "(zs = List.range(n).map(|i| xs.get(i).ok_or(1))
+  if zs.get(3).ok_or(0) > 5 then xs else zs)",
+            false,
+        ),
+        (
+            "List.range(n).flat_map(|k| List.range(n).map(|i| xs.get(i).ok_or(1) + U64.wrap(k)))",
+            false,
+        ),
+    ] {
+        let text = format!(
+            "main!(host) -> (
+  n = host.args!().size() + 9
+  xs = List.range(n).map(|i| U64.wrap(i * i))
+  ys = List.repeat(U64.wrap(n), n).append(3)
+  out = {body}
+  host.exit!(U8.wrap(out.fold(ys.get(4).ok_or(1), |h, x| h * 31 + x + out.get(2).ok_or(0))))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let found = program.functions.values().any(|f| {
+            program.function(f).unwrap();
+            let over = |i: &Inst| matches!(i, Inst::Host(Host::ArrayOver, _));
+            code(f).iter().any(over)
+        });
+        assert_eq!(found, over, "{body}");
+    }
+}
+
+#[test]
 fn store_fixed_rows_directly() {
     for (width, shift, whole, flat) in [
         ("8", "8 * i", true, true),
