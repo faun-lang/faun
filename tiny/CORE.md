@@ -851,6 +851,14 @@ record, a function takes the `Space` for a record of the same type if every path
 that slot. Both moves end borrows. A borrowed parent can have a count of one even when its
 owner still needs every child.
 
+If one arm of a test replaces an item and the other returns the old list, neither can take the
+item before the test. In the arm that replaces it, `Vacate` clears the item's place and drops
+its reference when the list has one owner. The item is then private again if nothing else
+holds it.
+
+`tasks.update(i, |task| {runs: task.runs + 1, *task})` writes only `runs`. The other words
+are already there, so the compiler leaves out their writes and counts.
+
 In `rows.get(i) is Ok(row) else return rows`, the bounds check can
 branch straight to the failure path. The successful path reads the
 item directly, so a subsequent `rows.set(i, ...)` can take the row
@@ -1278,8 +1286,9 @@ a list that stores it. A function can take just the fields that it reads,
 usually up to seven parameters in all.
 A recursive call passing a fresh record can use stack slots for the extra fields.
 It can then reuse those slots on every step. If the base case returns the original
-record, the compiler can still pass its fields. It checks that the function reads
-every field of the layout built in the recursive call. It passes them in
+record, the compiler can still pass its fields. It takes the types of the fields that
+nothing reads from a record of that type that the function makes, unless the first field
+is a tag that could select another layout. It passes them in
 declaration order, so they can meet the fields of another record or go
 straight to the caller. [Rotating a triple](tests/programs/records/rotate_fields.fn)
 then needs no allocation. A result with more than eight fields still needs

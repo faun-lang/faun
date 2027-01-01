@@ -118,6 +118,32 @@ fn index(ssa: &Ssa, list: Val, at: Val) -> (Val, i64) {
     }
 }
 
+/// Whether the code at `j` writes back a word of an item that the function read from
+/// there, as in `tasks.update(i, |task| {runs: task.runs + 1, *task})`.
+fn unchanged(ssa: &Ssa, j: usize, place: (Val, Val, u8), x: Val) -> bool {
+    let (to, at, field) = place;
+    let Some(Inst::Read(list, from, old)) = ssa.earlier(x) else {
+        return false;
+    };
+    let Ok(made) = ssa.code.binary_search_by_key(&to, |c| c.0) else {
+        return false;
+    };
+    let Inst::Host(Host::Private, args) = ssa.code[made].1 else {
+        return false;
+    };
+    let place = index(ssa, to, at);
+    // Until then, the update may only write other words of the same item.
+    let other = |&(_, inst): &(Val, Inst)| match inst {
+        Inst::Store(y, other, _, k) | Inst::Replace(y, other, _, k) => {
+            y != to || k != field && index(ssa, to, other) == place
+        }
+        Inst::Read(..) | Inst::Field(..) | Inst::Num(_) | Inst::Binary(..) => true,
+        _ => false,
+    };
+    (ssa.args(args)[0], index(ssa, list, from), old) == (list, place, field)
+        && ssa.code[made + 1..j].iter().all(other)
+}
+
 /// Whether an instruction counts a number that can't be large in this block.
 fn idle(ssa: &Ssa, block: usize, inst: Inst) -> bool {
     matches!(inst, Inst::Effect(Host::Hold | Host::Drop, v) if ssa.small_in(block, v))
@@ -787,6 +813,9 @@ impl Program {
                     }
                 }
             }
+        }
+        if !self.plan[i].header {
+            self.vacate(ssa, [yes, no]);
             self.sink(ssa, [yes, no], at);
         }
         self.live.slot = self.plan[yes].slot.and_then(|a| match self.plan[no].slot {
@@ -796,6 +825,25 @@ impl Program {
             }),
             _ => None,
         });
+    }
+
+    /// One arm replaces an item that it also keeps a reference to, and the other needs
+    /// the old list. So only the first can empty the item's place before it changes the item.
+    fn vacate(&mut self, ssa: &Ssa, arms: [usize; 2]) {
+        for (a, b) in [(0, 1), (1, 0)] {
+            let [Some(slot), None] = [a, b].map(|k| self.plan[arms[k]].slot) else {
+                continue;
+            };
+            for &(v, _) in &self.saved[self.plan[arms[a]].live.range()] {
+                if let Some(Inst::Read(list, at, i)) = ssa.earlier(v)
+                    && (list, index(ssa, list, at)) == (slot.list, slot.index)
+                    && slot.words >> i & 1 != 0
+                    && owns(ssa, v)
+                {
+                    self.first[a].push(Inst::Vacate(list, at, i));
+                }
+            }
+        }
     }
 
     /// Let the other arm release what only this one needs, unless that arm has
@@ -1024,23 +1072,7 @@ impl Program {
         match op {
             Inst::Field(base, i) => self.field(ssa, j, base, i, used),
             Inst::Read(base, at, i) => self.item(ssa, (j, after), (base, at, i), used),
-            Inst::Replace(to, at, x, i) if ssa.repr[to.index()].pointers() != 0 => {
-                let index = index(ssa, to, at);
-                let same = |s: &Slot| (s.list, s.index) == (to, index);
-                let words = 1 << i | self.live.slot.filter(same).map_or(0, |s| s.words);
-                self.use_value(ssa, to, j, false);
-                self.use_value(ssa, x, j, true);
-                self.live.slot = Some(Slot::new(to, index, words));
-            }
-            Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) | Inst::StoreBytes(to, _, x) => {
-                // An update also writes the words that hold no pointer.
-                if ssa.repr[to.index()].packed() {
-                    self.pass(ssa, to, j);
-                } else {
-                    self.use_value(ssa, to, j, false);
-                }
-                self.use_value(ssa, x, j, true);
-            }
+            Inst::Store(..) | Inst::Replace(..) | Inst::StoreBytes(..) => self.write(ssa, j),
             Inst::Record(args) => self.give_all(ssa, j, args),
             Inst::Call(f, args) => {
                 let taken = !*self.mask(f.index()).get_or_insert(0);
@@ -1057,6 +1089,37 @@ impl Program {
             Inst::Binary(_, a, b) => {
                 self.use_value(ssa, a, j, false);
                 self.use_value(ssa, b, j, false);
+            }
+            _ => {}
+        }
+    }
+
+    /// Write a word of an item, unless it's already there.
+    fn write(&mut self, ssa: &mut Ssa, j: usize) {
+        let (v, op) = ssa.code[j];
+        match op {
+            Inst::Store(to, at, x, i) | Inst::Replace(to, at, x, i)
+                if unchanged(ssa, j, (to, at, i), x) =>
+            {
+                ssa.code[j].1 = Inst::Num(0);
+                ssa.repr[v.index()] = Repr::NUMERAL;
+            }
+            Inst::Replace(to, at, x, i) if ssa.repr[to.index()].pointers() != 0 => {
+                let index = index(ssa, to, at);
+                let same = |s: &Slot| (s.list, s.index) == (to, index);
+                let words = 1 << i | self.live.slot.filter(same).map_or(0, |s| s.words);
+                self.use_value(ssa, to, j, false);
+                self.use_value(ssa, x, j, true);
+                self.live.slot = Some(Slot::new(to, index, words));
+            }
+            Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) | Inst::StoreBytes(to, _, x) => {
+                // An update also writes the words that hold no pointer.
+                if ssa.repr[to.index()].packed() {
+                    self.pass(ssa, to, j);
+                } else {
+                    self.use_value(ssa, to, j, false);
+                }
+                self.use_value(ssa, x, j, true);
             }
             _ => {}
         }

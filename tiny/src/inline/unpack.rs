@@ -512,12 +512,41 @@ impl Shapes {
             && reads.all(|r| fields.get(wide(r.1)).is_some_and(|t| replaces(t.1, r.2)))
     }
 
+    /// Take the types of the fields that nothing reads of a parameter from a record
+    /// that the function makes.
+    fn fill(&mut self, f: Body<'_>, x: Val) {
+        let ty = f.repr[x.index()].ty();
+        if self.values[x.index()] == Shape::Whole {
+            return;
+        }
+        let made = f.code.iter().find_map(|&(v, inst)| match inst {
+            Inst::Record(args) if f.repr[v.index()].ty() == ty => Some((v, args)),
+            _ => None,
+        });
+        if let Some((v, args)) = made
+            && let shape @ Shape::Fields(fields) = self.values[v.index()]
+            // A tag can select a different layout.
+            && !matches!(self.fields[fields.range()], [(_, Repr::NUMERAL | Repr::HALF), ..] | [])
+        {
+            self.values[x.index()] = shape;
+            for (i, &y) in f.args(args).iter().enumerate() {
+                let i = narrow(i);
+                if !self.reads.iter().any(|r| (r.0, r.1) == (x, i)) {
+                    self.reads.push((x, i, f.repr[y.index()].owned()));
+                }
+            }
+        }
+    }
+
     /// Decide which of the parameters to take apart.
     fn arguments(&mut self, f: Body<'_>) -> bool {
         let arity = f.arity();
         for block in f.blocks {
             if let End::Jump(_, args) | End::Return(args) = block.end {
                 for &x in f.args(args) {
+                    if x.index() < arity {
+                        self.fill(f, x);
+                    }
                     if x.index() < arity && !self.complete(x) {
                         self.values[x.index()] = Shape::Whole;
                     }

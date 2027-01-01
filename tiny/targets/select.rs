@@ -97,17 +97,17 @@ impl Code {
             | Inst::ReleaseRest(..)
             | Inst::Renew(..)
             | Inst::TakeField(..)
-            | Inst::TakeItem(..) => self.references(&code[..index], value, inst),
+            | Inst::TakeItem(..)
+            | Inst::Vacate(..) => self.references(&code[..index], value, inst),
             Inst::Host(Host::Demand, _) if home == Loc::None => (),
             Inst::Host(op, args) => {
                 self.host_call(op, value, f.args(args), f.constants(code[index]));
             }
-            Inst::Num(_) => (),
-            _ if home == Loc::None => (),
+            _ if home == Loc::None || matches!(inst, Inst::Num(_)) => (),
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
             Inst::Result(i) => self.result(home, wide(i)),
             Inst::Global(slot) => self.global(value, slot),
-            Inst::Words(..) => unreachable!(),
+            Inst::Num(_) | Inst::Words(..) => unreachable!(),
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, self.place(base, value, i)),
             Inst::Move(x) => self.pass(x, home),
@@ -169,6 +169,9 @@ impl Code {
             }
             Inst::TakeItem(x, at, i) if !self.take_item(x, (at, i), value) => {
                 self.host(Host::TakeItem, value, &[x, at], [Some(i.into()), None]);
+            }
+            Inst::Vacate(x, at, i) => {
+                self.host(Host::Vacate, value, &[x, at], [Some(i.into()), None]);
             }
             _ => (),
         }
