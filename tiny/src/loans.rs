@@ -36,6 +36,7 @@ const fn looks(op: Host) -> bool {
 }
 
 #[derive(Clone, Copy)]
+#[expect(clippy::struct_excessive_bools, reason = "each can be true alone")]
 struct Uses {
     /// The first place that takes the value, among those after the current one.
     taken: usize,

@@ -76,7 +76,7 @@ impl Body<'_> {
     /// The list that a function walks and the parameter that says where it starts. It
     /// can only compare places with each other and with the end, so a call for the rest
     /// of a list can pass the list and a later place. `known` has those of others.
-    fn walk(self, id: usize, known: impl Fn(FunId) -> Option<[u8; 2]>) -> Option<[u8; 2]> {
+    fn walk(self, id: usize, known: impl Walks) -> Option<[u8; 2]> {
         let params = || self.blocks[0].params().take(usize::from(u8::MAX));
         let mut starts = params().filter(|&p| self.repr[p.index()] == Repr::WORD);
         let list = params().find(|&p| self.repr[p.index()].pointer())?;
@@ -84,50 +84,27 @@ impl Body<'_> {
         Some([list, start].map(|v| v.index().to_le_bytes()[0]))
     }
 
-    fn walks(self, id: usize, walk: [Val; 2], known: &impl Fn(FunId) -> Option<[u8; 2]>) -> bool {
-        let [list, start] = walk;
-        // The places come from `start`, and each size is that of the list.
-        let (mut places, mut sizes) = (vec![start], vec![]);
+    fn walks(self, id: usize, [list, start]: [Val; 2], known: &impl Walks) -> bool {
+        let mut walk = Walk {
+            list,
+            places: vec![start],
+            sizes: vec![],
+        };
         let mut code = self.blocks.iter().flat_map(|b| &self.code[b.range()]);
-        let code = code.all(|&(v, inst)| {
-            let place = |x: Val| places.contains(&x);
-            let size = |x: Val| sizes.contains(&x);
-            match inst {
-                Inst::Length(x) if x == list => sizes.push(v),
-                Inst::Read(x, at, _) if x == list => return place(at),
-                Inst::Binary(Bin::Add, a, b) if place(a) && !place(b) && !size(b) => {
-                    places.push(v);
-                }
-                Inst::Binary(Bin::Sub | Bin::Lt | Bin::Ge | Bin::Eq | Bin::Ne, a, b)
-                    if (size(a) || place(a)) && place(b) || place(a) && size(b) => {}
-                Inst::Call(to, args)
-                    if let Some(walk) = if to.index() == id {
-                        Some(walk.map(Val::index))
-                    } else {
-                        known(to).map(|walk| walk.map(usize::from))
-                    } =>
-                {
-                    return (0..).zip(self.args(args)).all(|(i, &x)| {
-                        (x != list || i == walk[0]) && (!place(x) || i == walk[1]) && !size(x)
-                    }) && (self.args(args)[walk[0]] == list)
-                        == place(self.args(args)[walk[1]]);
-                }
-                _ => {
-                    let mut other = true;
-                    inst.inputs(self.operands, |x| {
-                        other &= x != list && !place(x) && !size(x);
-                    });
-                    return other;
-                }
+        code.all(|&(v, inst)| {
+            if let Inst::Call(to, args) = inst {
+                let itself = [list, start].map(Val::index);
+                let others = || known(to).map(|walk| walk.map(usize::from));
+                let to = (to.index() == id).then_some(itself).or_else(others);
+                walk.passes(self.args(args), to)
+            } else {
+                walk.allows(self, v, inst)
             }
-            true
-        });
-        code && self.blocks.iter().all(|b| {
+        }) && self.blocks.iter().all(|b| {
             let (End::Jump(_, args) | End::Return(args)) = b.end else {
                 return true;
             };
-            let other = |x: &Val| *x != list && !places.contains(x) && !sizes.contains(x);
-            self.args(args).iter().all(other)
+            walk.passes(self.args(args), None)
         })
     }
 
@@ -193,6 +170,58 @@ impl Functions {
                 }
             }
         }
+    }
+}
+
+/// The result of `Body::walk` for other functions.
+trait Walks: Fn(FunId) -> Option<[u8; 2]> {}
+impl<T: Fn(FunId) -> Option<[u8; 2]>> Walks for T {}
+
+/// The values of a function that depend on where the list starts.
+struct Walk {
+    list: Val,
+    places: Vec<Val>,
+    /// Each is the size of the list.
+    sizes: Vec<Val>,
+}
+
+impl Walk {
+    /// Whether an instruction gives the same for the rest of the list, or another place.
+    fn allows(&mut self, f: Body<'_>, v: Val, inst: Inst) -> bool {
+        let place = |x: Val| self.places.contains(&x);
+        let size = |x: Val| self.sizes.contains(&x);
+        match inst {
+            Inst::Length(x) if x == self.list => self.sizes.push(v),
+            Inst::Read(x, at, _) if x == self.list => return place(at),
+            Inst::Binary(Bin::Add, a, b) if place(a) && !place(b) && !size(b) => {
+                self.places.push(v);
+            }
+            Inst::Binary(Bin::Sub | Bin::Lt | Bin::Ge | Bin::Eq | Bin::Ne, a, b)
+                if (size(a) || place(a)) && place(b) || place(a) && size(b) => {}
+            _ => {
+                let mut other = true;
+                inst.inputs(f.operands, |x| other &= self.other(x));
+                return other;
+            }
+        }
+        true
+    }
+
+    fn other(&self, x: Val) -> bool {
+        x != self.list && !self.places.contains(&x) && !self.sizes.contains(&x)
+    }
+
+    /// Whether these arguments have the list and a place only where the function that
+    /// takes them walks a list, and then both.
+    fn passes(&self, args: &[Val], to: Option<[usize; 2]>) -> bool {
+        let Some([list, start]) = to else {
+            return args.iter().all(|&x| self.other(x));
+        };
+        let place = self.places.contains(&args[start]);
+        let mut others = (0..).zip(args).filter(|&(i, _)| i != list && i != start);
+        others.all(|(_, &x)| self.other(x))
+            && (args[list] == self.list) == place
+            && (place || self.other(args[list]) && self.other(args[start]))
     }
 }
 
@@ -264,7 +293,7 @@ impl Rest {
 
 impl Rests {
     /// Find the lists that the code doesn't need. Return whether there are any.
-    fn find(&mut self, ssa: &Ssa, known: impl Fn(FunId) -> Option<[u8; 2]>) -> bool {
+    fn find(&mut self, ssa: &Ssa, known: impl Walks) -> bool {
         self.lazy.clear();
         self.walks.clear();
         let suffix = |c: &(Val, Inst)| matches!(c.1, Inst::Host(Host::Suffix, _));
@@ -284,12 +313,7 @@ impl Rests {
     }
 
     /// Every rest of a list, and how the code uses it. The first is at `first`.
-    fn all(
-        &mut self,
-        ssa: &Ssa,
-        first: usize,
-        known: impl Fn(FunId) -> Option<[u8; 2]>,
-    ) -> Vec<Rest> {
+    fn all(&mut self, ssa: &Ssa, first: usize, known: impl Walks) -> Vec<Rest> {
         let mut rests: Vec<Rest> = vec![];
         for (b, block) in ssa.blocks.iter().enumerate() {
             let code = block.range();
@@ -299,15 +323,13 @@ impl Rests {
             for &(v, inst) in &ssa.code[code] {
                 inst.inputs(&ssa.operands, |x| {
                     if let Some(rest) = rests.iter_mut().find(|r| r.v == x) {
-                        let mut usage = usage(ssa, inst, x);
-                        if let Inst::Call(to, args) = inst
-                            && let Some(i) = only(ssa.args(args), x)
-                            && let Some([list, start]) = known(to)
-                            && usize::from(list) == i
-                        {
-                            self.walks.push((v, [list, start]));
-                            usage = Use::Part;
-                        }
+                        let walk = match inst {
+                            Inst::Call(to, args) => known(to)
+                                .filter(|walk| only(ssa.args(args), x) == Some(walk[0].into())),
+                            _ => None,
+                        };
+                        self.walks.extend(walk.map(|walk| (v, walk)));
+                        let usage = walk.map_or_else(|| usage(ssa, inst, x), |_| Use::Part);
                         rest.read(b, &usage);
                     }
                 });
@@ -371,7 +393,7 @@ impl Functions {
 }
 
 impl Writer {
-    fn read_rests(&mut self, spare: &mut Ssa, known: impl Fn(FunId) -> Option<[u8; 2]>) {
+    fn read_rests(&mut self, spare: &mut Ssa, known: impl Walks) {
         let mut rests = std::mem::take(&mut self.rests);
         if rests.find(&self.ssa, known) {
             std::mem::swap(&mut self.ssa, spare);
@@ -443,28 +465,30 @@ impl Writer {
             {
                 self.part_of_rest(f, v, op, args)
             }
-            _ => {
-                let mut lists = vec![];
-                inst.inputs(f.operands, |x| lists.push(x));
-                if let Inst::Call(to, args) = inst
-                    && let Some(&(_, walk)) = self.rests.walks.iter().find(|w| w.0 == v)
-                    && let [list, start] = walk.map(usize::from)
-                    && self.rests.lazy(lists[list])
-                {
-                    return Some(Inst::Call(to, self.walk(f, args, [list, start])));
-                }
-                for x in lists {
-                    self.make_rest(f, x);
-                }
-                let mut inst = inst;
-                if let Some(args) = inst.args() {
-                    *args = self.renamed(f, 0, *args);
-                } else {
-                    inst.rename(|x| self.names[x.index()]);
-                }
-                Some(inst)
-            }
+            _ => Some(self.with_lists(f, v, inst)),
         }
+    }
+
+    /// Make the lists that an instruction needs.
+    fn with_lists(&mut self, f: Body<'_>, v: Val, mut inst: Inst) -> Inst {
+        let mut lists = vec![];
+        inst.inputs(f.operands, |x| lists.push(x));
+        if let Inst::Call(to, args) = inst
+            && let Some(&(_, walk)) = self.rests.walks.iter().find(|w| w.0 == v)
+            && let [list, start] = walk.map(usize::from)
+            && self.rests.lazy(lists[list])
+        {
+            return Inst::Call(to, self.walk(f, args, [list, start]));
+        }
+        for x in lists {
+            self.make_rest(f, x);
+        }
+        if let Some(args) = inst.args() {
+            *args = self.renamed(f, 0, *args);
+        } else {
+            inst.rename(|x| self.names[x.index()]);
+        }
+        inst
     }
 
     /// Pass the whole list and a later place to a call.

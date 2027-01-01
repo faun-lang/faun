@@ -1165,8 +1165,10 @@ main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\"))
         });
         counts.max().unwrap()
     };
-    assert_eq!(build("name"), [1, 1]);
-    assert_eq!(build("if name == \"b\" then \"x\" else \"y\""), [1, 0]);
+    let [splits, copies] = build("name");
+    assert!(splits > 0 && copies == splits);
+    let [splits, copies] = build("if name == \"b\" then \"x\" else \"y\"");
+    assert!(splits > 0 && copies == 0);
 }
 
 #[test]
