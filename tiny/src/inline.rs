@@ -275,6 +275,17 @@ impl Ssa {
         })
     }
 
+    /// A tree fold can follow other work. A list fold must follow its builder.
+    fn may_fold(&self, block: &Block, i: usize, result: Val, args: Args) -> bool {
+        let &[x] = self.args(args) else { return false };
+        let ty = self.repr[x.index()];
+        result != Val::NONE
+            && ((ty.is_record() && self.repr[result.index()].exact())
+                || (i > block.range().start
+                    && matches!(self.code[i - 1], (y, Inst::Call(..)) if x == y)
+                    && ty.streamable()))
+    }
+
     /// Whether this splits a text or makes a part of a list that can start after it does.
     fn cuts(&self, inst: Inst) -> bool {
         match inst {
@@ -311,13 +322,7 @@ impl Functions {
                     }
                     self.call(id, to.index(), looping);
                     self.table[to.index()].literals += u32::from(f.passes_text(args));
-                    if let &[x] = f.args(args)
-                        && v != Val::NONE
-                        && ((f.repr[x.index()].is_record() && f.repr[v.index()].exact())
-                            || (i > block.range().start
-                                && matches!(f.code[i - 1],(y, Inst::Call(..)) if x == y)
-                                && f.repr[x.index()].streamable()))
-                    {
+                    if f.may_fold(block, i, v, args) {
                         self.folds.push((id, i));
                     }
                 }
