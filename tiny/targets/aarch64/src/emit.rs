@@ -178,7 +178,12 @@ impl Code {
     }
 
     // Read memory into a value's home.
-    fn load(&mut self, to: Loc, (from, offset): (u8, i32), size: u8) {
+    fn load(&mut self, to: Loc, from: (u8, i32), size: u8) {
+        self.load_number(to, from, size, false);
+    }
+
+    /// Load a number of this size, which can have a sign.
+    fn load_number(&mut self, to: Loc, (from, offset): (u8, i32), size: u8, signed: bool) {
         if let Loc::Double(x) = to {
             return self.memory(LOAD_DOUBLE, x, from, offset);
         }
@@ -190,6 +195,7 @@ impl Code {
             4 => LOAD_HALF,
             _ => LOAD,
         };
+        let op = if signed && size < 8 { op ^ 3 << 22 } else { op };
         self.memory(op, r, from, offset);
     }
 

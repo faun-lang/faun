@@ -1,7 +1,7 @@
 //! List lengths, indices and natural items before inlining. A function can
 //! have a bound on a parameter even when its callers pass different values.
 use super::{Args, Bin, Body, End, Functions, Host, Inst, Repr, Val, narrow, wide};
-use crate::check::{FAILED, NATS, NUMS, payload};
+use crate::check::{FAILED, KINDS, NATS, NUMS, payload};
 use crate::range::{Contents, FIELDS, Range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -186,9 +186,11 @@ impl Source {
 #[derive(Default)]
 struct Lengths {
     contents: Contents,
-    // All lists of the same shape have to agree, across calls and joins.
-    widths: [u8; 8],
+    /// The kind of each list of records that code changes, and a number that the new
+    /// one is at most.
     stores: Vec<(usize, Val)>,
+    /// The kinds with a field that code reads as an integer, which can have a sign.
+    signed: u128,
     sizes: Vec<Size>,
     fields: Vec<(u32, Val)>,
     sources: Vec<(Val, Source)>,
@@ -282,6 +284,12 @@ impl Lengths {
     fn define(&mut self, f: Body<'_>, base: usize, at: usize) {
         let (v, inst) = f.code[at];
         let ty = f.repr[v.index()];
+        if let Inst::Read(list, ..) = inst
+            && ty.unborrowed() == Repr::INT
+            && let Some(kind) = f.repr[list.index()].kind()
+        {
+            self.signed |= 1 << kind;
+        }
         let source = match inst {
             Inst::Record(args) if !args.is_empty() => return self.record(f, base, v, args),
             Inst::Field(r, i) if ty.is_record() => {
@@ -446,41 +454,48 @@ impl Lengths {
         }
     }
 
-    /// A list of plain records can use smaller fields if every write fits.
-    /// Let a copy keep its source's layout. Other producers need a whole word.
+    /// Note what code stores in lists of records that are only numbers. Let a copy
+    /// keep its source's layout. Other producers need a whole word.
     fn layout(&mut self, f: Body<'_>, base: usize, list: Repr, op: Inst) {
-        if !list.packed() || list.pointers() != 0 {
-            return;
-        }
-        let fields = usize::from(list.stride() / 8);
+        let Some(kind) = list.kind() else { return };
+        let mut most = Val::new(self.sizes.len() - 1);
         match op {
             Inst::Host(host, _) if copies(host) => return,
             Inst::Literal(start, end) if start == end => return,
-            Inst::Store(_, _, x, _) => {
-                let ty = f.repr[x.index()];
-                let n = self.sizes[base + x.index()];
-                if ty.wraps() || ty == Repr::NAT || ty == Repr::NUMERAL && matches!(n, Known(_)) {
-                    self.stores.push((fields, x + base));
+            Inst::Store(_, _, x, i) | Inst::Replace(_, _, x, i) => {
+                let ty = f.repr[x.index()].unborrowed();
+                if matches!(ty, Repr::BOOL | Repr::MISSING) {
                     return;
+                }
+                if ty.wraps() || ty.exact() || ty == Repr::NUMERAL {
+                    most = x + base;
+                }
+                // The old number can be large unless every number that this joins is small.
+                if let Inst::Replace(..) = op {
+                    self.stores.push((kind, self.field(list, i.into())));
                 }
             }
             _ => {}
         }
-        self.widths[fields] = 8;
+        self.stores.push((kind, most));
     }
 
-    fn field_widths(&self) -> [u8; 8] {
-        let mut widths = self.widths;
-        for &(fields, x) in &self.stores {
-            let bytes = match self.sizes[x.index()].most() {
-                0..=0xff => 1,
-                0x100..=0xffff => 2,
-                0x1_0000..=0xffff_ffff => 4,
-                _ => 8,
-            };
-            widths[fields] = widths[fields].max(bytes);
+    /// Every list with the same kind of records has to agree, across calls and joins.
+    fn widths(&self) -> Vec<u8> {
+        let mut bits = vec![1; KINDS];
+        for &(kind, x) in &self.stores {
+            bits[kind] = bits[kind].max(self.sizes[x.index()].most().bit_width());
         }
-        widths
+        bits.iter()
+            .enumerate()
+            .map(|(kind, n)| {
+                (n + u32::from(self.signed >> kind & 1 != 0))
+                    .div_ceil(8)
+                    .next_power_of_two()
+                    .min(8)
+                    .to_le_bytes()[0]
+            })
+            .collect()
     }
 
     fn write(&mut self, f: Body<'_>, base: usize, code: usize, at: usize) {
@@ -788,7 +803,7 @@ impl Functions {
                 .contents
                 .most
                 .extend(fields.iter().copied().map(Size::most));
-            self.share.width = lengths.field_widths();
+            self.share.widths = lengths.widths();
             self.share.contents = lengths.contents;
             self.out.fields = lengths.fields;
             self.out.bounds = lengths.sizes;
