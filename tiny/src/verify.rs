@@ -166,7 +166,7 @@ impl Ssa {
         self.code.iter().all(|&(_, inst)| {
             let mut read = false;
             inst.inputs(&self.operands, |x| read |= x == v);
-            !read || matches!(inst, Inst::Record(_))
+            !read || matches!(inst, Inst::Record(_) | Inst::Refill(..))
         })
     }
 
@@ -238,6 +238,7 @@ impl Program {
                 require!(all.insert(v), "{v:?} is defined twice");
             }
         }
+        Self::renewals(f)?;
         let open = |v: &Val| *v != Val::NONE && numerals(f.ty(*v));
         require!(!all.iter().any(open), "a list of numerals of any size");
         let mut starts = vec![None; f.blocks.len()];
@@ -354,13 +355,53 @@ impl Program {
         Ok(())
     }
 
+    /// Only a new record in its memory can use a record after `Renew`.
+    fn renewals(f: &Ssa) -> Check {
+        for (i, block) in f.blocks.iter().enumerate() {
+            for at in block.range() {
+                let Inst::Renew(x, ..) = f.code[at].1 else {
+                    continue;
+                };
+                let mut seen = HashSet::from([i]);
+                let mut pending = vec![(i, at + 1)];
+                while let Some((b, from)) = pending.pop() {
+                    let code = &f.code[from..f.blocks[b].range().end];
+                    let fill = code
+                        .iter()
+                        .position(|c| matches!(c.1, Inst::Refill(args, _) if f.args(args)[0] == x));
+                    for &(_, inst) in &code[..fill.unwrap_or(code.len())] {
+                        inst.inputs(&f.operands, |y| assert_ne!(x, y, "{inst:?}"));
+                    }
+                    if let Some(fill) = fill {
+                        let Inst::Refill(args, _) = code[fill].1 else {
+                            unreachable!()
+                        };
+                        require!(!f.args(args)[1..].contains(&x), "{x:?} holds itself");
+                        continue;
+                    }
+                    let mut end = f.blocks[b].end;
+                    require!(!matches!(end, End::Return(_)), "lost the memory of {x:?}");
+                    end.each_target(|to| {
+                        if seen.insert(to.index()) {
+                            pending.push((to.index(), f.blocks[to.index()].range().start));
+                        }
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn instructions(&self, f: &Ssa, code: &[(Val, Inst)], known: &mut HashSet<Val>) -> Check {
         let mut pending: Vec<(u32, Ty)> = vec![];
         for &(v, inst) in code {
             let mut valid = true;
             inst.inputs(&f.operands, |x| valid &= known.contains(&x));
             require!(valid, "operand used before its definition in {inst:?}");
-            let effect = matches!(inst, Inst::Effect(..) | Inst::ReleaseRest(..));
+            let effect = matches!(
+                inst,
+                Inst::Effect(..) | Inst::ReleaseRest(..) | Inst::Renew(..)
+            );
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
             match (inst, pending.pop()) {
                 (Inst::Result(i), Some((k, t))) if i == k => {
@@ -442,7 +483,8 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
-            Inst::Field(x, _) | Inst::ReleaseRest(x, ..) => record(f.ty(x)),
+            Inst::Field(x, _) | Inst::ReleaseRest(x, ..) | Inst::Renew(x, ..) => record(f.ty(x)),
+            Inst::Refill(args, _) => record(f.ty(v)) && record(f.ty(f.args(args)[0])),
             Inst::Record(args) => record(f.ty(v)) && args.len() <= 64,
             Inst::Effect(op, x) => {
                 matches!(op, Host::Drop | Host::Hold | Host::Manage | Host::Pin)
@@ -1730,7 +1772,7 @@ fn release_a_record_and_take_its_fields_at_once() {
         let code = code(insert);
         assert!(
             code.iter()
-                .any(|i| matches!(i, Inst::ReleaseRest(_, bits, _) if *bits == fields))
+                .any(|i| matches!(i, Inst::Renew(_, bits, ..) if *bits == fields))
         );
         assert!(
             !code

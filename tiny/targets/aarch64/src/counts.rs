@@ -3,7 +3,7 @@ use crate::emit::Code;
 use crate::emit::{COUNT, KIND, RECORD_WORDS, SIZE};
 use crate::encode::{
     ADD, ADDS, AND, ANDS, EQUAL, HEAP, LOAD, LOAD_BYTE, LOAD_HALF, STORE, STORE_HALF, SUBS, WIDE,
-    X0, X17, ZERO, shifted_left,
+    X0, X16, X17, ZERO, shifted_left,
 };
 use crate::homes::Loc;
 use crate::runtime::{RECORDS, SLOTS};
@@ -25,6 +25,15 @@ impl Code {
     pub(super) fn test_kind(&mut self, base: u8, bits: i32) {
         self.apply(ANDS, ZERO, X0, Loc::Num(bits));
         self.memory(LOAD_HALF, X0, base, KIND);
+    }
+
+    /// Jump away unless these bits of a kind have this value.
+    pub(super) fn unless_kind(&mut self, base: u8, bits: i32, value: i32) -> usize {
+        let test = self.back(Some(EQUAL ^ 1));
+        self.apply(SUBS, ZERO, X16, Loc::Num(value));
+        self.apply(ANDS, X16, X16, Loc::Num(bits));
+        self.memory(LOAD_HALF, X16, base, KIND);
+        test
     }
 
     /// Exclude a moved field from the record's next release.

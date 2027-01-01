@@ -538,6 +538,14 @@ pub enum Inst {
     /// Release a record whose fields with these bits have been read. This
     /// function now owns those. The second mask has the ones that are numbers.
     ReleaseRest(Val, u16, u16),
+    /// Release a record without the fields in two masks, like `ReleaseRest`. The
+    /// value then is the memory for a new record with this many words. It's the same
+    /// memory if nothing else referred to it. The third mask has the fields that stay
+    /// the same.
+    Renew(Val, u16, u16, u16, u8),
+    /// Make a record in the memory that comes first. The rest are its fields. Those
+    /// with these bits are there already.
+    Refill(Args, u16),
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
     TakeItem(Val, Val),
@@ -565,7 +573,10 @@ impl Inst {
                 mark(a);
                 mark(b);
             }
-            Self::Record(args) | Self::Call(_, args) | Self::Host(_, args) => {
+            Self::Record(args)
+            | Self::Refill(args, _)
+            | Self::Call(_, args)
+            | Self::Host(_, args) => {
                 operands[args.range()].iter().copied().for_each(mark);
             }
             Self::Length(v)
@@ -573,6 +584,7 @@ impl Inst {
             | Self::Field(v, _)
             | Self::TakeField(v, _)
             | Self::Effect(_, v)
+            | Self::Renew(v, ..)
             | Self::ReleaseRest(v, ..) => {
                 mark(v);
             }
@@ -605,6 +617,7 @@ impl Inst {
             | Self::Field(v, _)
             | Self::TakeField(v, _)
             | Self::Effect(_, v)
+            | Self::Renew(v, ..)
             | Self::ReleaseRest(v, ..) => {
                 *v = to(*v);
             }
@@ -614,7 +627,10 @@ impl Inst {
 
     pub(crate) const fn args(&mut self) -> Option<&mut Args> {
         match self {
-            Self::Record(args) | Self::Call(_, args) | Self::Host(_, args) => Some(args),
+            Self::Record(args)
+            | Self::Refill(args, _)
+            | Self::Call(_, args)
+            | Self::Host(_, args) => Some(args),
             _ => None,
         }
     }
@@ -746,6 +762,7 @@ routines! {
     Drop(ANY) -> U64,
     Manage(ANY) -> U64,
     ReleaseRest,
+    Renew,
     TakeItem(ANY, INDEX) -> ANY,
     TakeField(ANY, INDEX) -> ANY,
     Private(LIST) -> LIST,

@@ -1,7 +1,9 @@
 //! Reference counts and allocation without a call, for the common case. What
 //! remains is after the function, like the slow paths of arithmetic, and saves
 //! every register that it changes.
-use super::{BELOW_EQUAL, Code, EQUAL, LESS, LESS_EQUAL, Loc, Mask, Memory, REGS, RESULT, WORDS};
+use super::{
+    BELOW_EQUAL, Code, EQUAL, LESS, LESS_EQUAL, Loc, Mask, Memory, REGS, RESULT, SCRATCH, WORDS,
+};
 use crate::runtime::{Own, RECORDS, SMALL_MAX, STRESS};
 use faun_tiny::ssa::{Host, Val, narrow, wide};
 
@@ -37,7 +39,19 @@ enum Rest {
     Drop { list: bool },
     /// Count a reference for each field in a mask, and one less for the record.
     /// If the record has large numbers among `numbers`, take this slow path.
-    Share { taken: u16, numbers: u16, path: u32 },
+    Share {
+        taken: u16,
+        numbers: u16,
+        path: u32,
+        new: Option<Shape>,
+    },
+}
+
+/// A new record in place of one that others refer to: its words and the fields to copy.
+#[derive(Clone, Copy)]
+struct Shape {
+    words: u8,
+    kept: u16,
 }
 
 impl Code {
@@ -113,6 +127,7 @@ impl Code {
                 taken,
                 numbers,
                 path: narrow(self.slow.len()),
+                new: None,
             },
             test,
             end: narrow(end),
@@ -122,6 +137,50 @@ impl Code {
         self.leave_with(Host::ReleaseRest, operands, Loc::None, end, &[others], 0);
         self.bring(home, value);
         true
+    }
+
+    /// Release a record without the fields in `taken`, and use its memory for one with
+    /// so many words. If something else refers to it, they get their own, with a copy
+    /// of the fields in `kept`.
+    pub(super) fn renew(&mut self, v: Val, [taken, numbers, kept]: [u16; 3], words: u8) {
+        let home = self.homes.read(v, 0);
+        let end = self.position();
+        let value = home.register().unwrap_or(RESULT);
+        let tests = if STRESS {
+            [self.back(None), 0]
+        } else {
+            let children = 0xff_ffff & !i32::from(taken);
+            let other = self.unless_kind(value, !0x40ff_ffff | children, i32::from(words) << 24);
+            let shared = self.check_private(value);
+            if home == Loc::Reg(value) {
+                self.dead.push(Dead {
+                    value,
+                    rest: Rest::Share {
+                        taken,
+                        numbers,
+                        path: narrow(self.slow.len()),
+                        new: Some(Shape { words, kept }),
+                    },
+                    test: narrow(shared),
+                    end: narrow(end),
+                    live: self.homes.live,
+                });
+                [other, 0]
+            } else {
+                [other, shared]
+            }
+        };
+        self.bring(home, value);
+        let operands = [Loc::Reg(value), Loc::Num(taken.into()), Loc::None];
+        let more = i32::from(words) << 16 | i32::from(kept);
+        self.leave_with(Host::Renew, operands, home, end, &tests, more);
+    }
+
+    /// Write the kind of a private record with at most 24 fields.
+    pub(super) fn describe(&mut self, record: u8, mask: usize, fields: usize) {
+        let kind = u32::try_from((RECORD | fields) << 24 | mask).unwrap();
+        let kind = Loc::Num(kind.cast_signed());
+        self.write_item(kind, Self::memory_at(record, KIND), 4);
     }
 
     /// Take a field out of a record that nothing else refers to, or count another
@@ -181,11 +240,27 @@ impl Code {
         let header = kind << 32 | 1;
         let header = self.homes.number(i64::from_ne_bytes(header.to_ne_bytes()));
         self.write_item(header, Self::memory_at(RESULT, COUNT), 8);
+        self.take_memory(i32::try_from(words).unwrap());
+    }
+
+    fn take_memory(&mut self, words: i32) {
         let end = self.position();
-        let words = i32::try_from(words).unwrap();
         let empty = self.pop(RECORDS + 8 * words);
         let operands = [Loc::Num(words), Loc::None, Loc::None];
         self.leave_with(Host::Fresh, operands, RETURNED, end, &[empty], 0);
+    }
+
+    /// Replace a record that others refer to with a new one.
+    fn copy_kept(&mut self, record: u8, Shape { words, mut kept }: Shape) {
+        self.copy(Loc::Reg(record), RETURNED);
+        while kept != 0 {
+            let at = 8 * i32::try_from(kept.trailing_zeros()).unwrap();
+            self.write_item(Loc::Reg(SCRATCH), Self::memory_at(RESULT, at), 8);
+            self.load(Loc::Reg(SCRATCH), Self::memory_at(record, at), 8);
+            kept &= kept - 1;
+        }
+        self.write_item(Loc::Num(1), Self::memory_at(RESULT, COUNT), 4);
+        self.take_memory(words.into());
     }
 
     /// Jump away if a record has any of the counted fields in `bits`, or may have them.
@@ -199,14 +274,22 @@ impl Code {
     pub(super) fn last_drops(&mut self) {
         let mut dead = std::mem::take(&mut self.dead);
         for x in &dead {
-            let (end, first) = (wide(x.end), Loc::Reg(REGS[0]));
+            let (mut end, first) = (wide(x.end), Loc::Reg(REGS[0]));
             let list = match x.rest {
                 Rest::Drop { list } => list,
                 Rest::Share {
                     taken,
                     numbers,
                     path,
+                    new,
                 } => {
+                    self.jump(None, end);
+                    if let Some(shape) = new {
+                        let live = std::mem::replace(&mut self.homes.live, x.live);
+                        self.copy_kept(x.value, shape);
+                        self.homes.live = live;
+                        end = self.position();
+                    }
                     self.share_fields(x.value, taken & !numbers, end);
                     if numbers != 0 {
                         let large = self.unless_without(x.value, numbers.into());
@@ -251,7 +334,6 @@ impl Code {
 
     /// Release a record that others refer to, but keep a reference to some fields.
     fn share_fields(&mut self, record: u8, mut fields: u16, end: usize) {
-        self.jump(None, end);
         while fields != 0 {
             let i = i32::try_from(fields.trailing_zeros()).unwrap();
             let next = self.position();

@@ -232,6 +232,7 @@ pub(crate) struct Program {
     first: [Vec<Inst>; 2],
     /// The same for all arms, for `Plan::sunk`.
     sunk: Vec<Inst>,
+    renewal: crate::renew::Renewal,
 }
 
 impl Program {
@@ -254,6 +255,7 @@ impl Program {
             }
             self.reuse(ssa);
             self.rebuild(ssa);
+            self.renewal.run(ssa);
         }
         emitter.function(FunId::new(id), ssa);
     }
