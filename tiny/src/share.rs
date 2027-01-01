@@ -264,7 +264,7 @@ impl Program {
     fn bound(&mut self, id: usize, ssa: &mut Ssa) {
         if self.results.len() <= id {
             self.results
-                .resize(id + 1, [Range::ANY; crate::ssa::REGISTER_RESULTS]);
+                .resize(id + 1, [Range::ANY; crate::ssa::RESULTS]);
         }
         self.results[id] = bound(
             ssa,

@@ -1,8 +1,8 @@
 //! The least and the greatest value that a number can have.
 use crate::check::{ERRORS, FAILED, TRY, Ty, payload};
-use crate::ssa::{Bin, End, Host, Inst, REGISTER_RESULTS, Repr, Ssa, Val, wide};
+use crate::ssa::{Bin, End, Host, Inst, RESULTS, Repr, Ssa, Val, wide};
 
-pub(crate) type Results = [Range; REGISTER_RESULTS];
+pub(crate) type Results = [Range; RESULTS];
 
 pub(crate) const FIELDS: usize = 128;
 
@@ -204,7 +204,7 @@ fn returned(f: &Ssa) -> Results {
     let End::Return(args) = f.blocks.last().unwrap().end else {
         unreachable!("a function returns from its last block")
     };
-    let mut results = [Range::ANY; REGISTER_RESULTS];
+    let mut results = [Range::ANY; RESULTS];
     for (slot, &v) in results.iter_mut().zip(f.args(args)) {
         let r = operand(f, &f.ranges, v);
         if r != Range::NONE {

@@ -10,8 +10,8 @@ use super::{Body, Writer, replaces, results_after};
 use crate::check::{BOOL, END_RECORD, FAILED, INT, RECORD, Ty, payload};
 use crate::range::Range;
 use crate::ssa::{
-    Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, Repr, Ssa,
-    Val, narrow, wide,
+    Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, RESULTS,
+    Repr, Ssa, Val, narrow, wide,
 };
 
 /// The number of the status among the fields of a result.
@@ -30,6 +30,18 @@ fn record(repr: Repr) -> bool {
 /// Whether a value is a record, or a result that holds one.
 fn parts(f: Body<'_>, v: Val) -> bool {
     f.repr[v.index()].is_record()
+}
+
+/// How many values a function can return. It can often write a new version of a
+/// record that it takes over the old one, so that needs registers.
+fn limit(f: Body<'_>, results: &[Val]) -> usize {
+    let ty = |v: Val| payload(f.repr[v.index()].ty()).unwrap_or_else(|| f.repr[v.index()].ty());
+    let takes = |v: Val| parts(f, v) && f.blocks[0].params().any(|p| ty(p) == ty(v));
+    if results.iter().any(|&v| takes(v)) {
+        REGISTER_RESULTS
+    } else {
+        RESULTS
+    }
 }
 
 /// How a value becomes another one.
@@ -91,6 +103,8 @@ pub(super) struct Shapes {
     /// A fresh record passed to a recursive call, and the parameter taking it.
     rebuilt: Vec<(Val, usize)>,
     looping: bool,
+    /// How many values the function can return.
+    limit: usize,
     /// Whether some shape changed since the last look at `moves`.
     changed: bool,
     /// Whether each value is a parameter of a block, which needs its shape only
@@ -150,6 +164,7 @@ impl Shapes {
             return None;
         }
         self.reset(f, results.len());
+        self.limit = limit(f, results);
         let first = Val::new(f.repr.len());
         if returns {
             for (i, &v) in results.iter().enumerate().filter(|r| parts(f, *r.1)) {
@@ -691,7 +706,7 @@ impl Shapes {
             _ => 1,
         };
         let results = &mut self.values[first.index()..];
-        if results.iter().map(count).sum::<usize>() > REGISTER_RESULTS {
+        if results.iter().map(count).sum::<usize>() > self.limit {
             self.changed |= results.iter().any(|s| *s != Shape::Whole);
             results.fill(Shape::Whole);
         }

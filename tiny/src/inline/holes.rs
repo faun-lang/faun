@@ -7,8 +7,7 @@ use super::{Body, Function, Functions, State, Writer, results_after};
 use crate::{
     Emitter,
     ssa::{
-        Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, Repr,
-        Val, narrow,
+        Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, RESULTS, Repr, Val, narrow,
     },
 };
 
@@ -29,14 +28,14 @@ struct Filler {
 
 impl Body<'_> {
     /// What a jump makes the function return, if nothing else happens on the way.
-    fn returned(self, mut end: End) -> Option<[Val; REGISTER_RESULTS]> {
-        let mut values = [Val::NONE; REGISTER_RESULTS];
+    fn returned(self, mut end: End) -> Option<[Val; RESULTS]> {
+        let mut values = [Val::NONE; RESULTS];
         let mut last = None::<BlockId>;
         loop {
             let (End::Jump(_, args) | End::Return(args)) = end else {
                 return None;
             };
-            let mut next = [Val::NONE; REGISTER_RESULTS];
+            let mut next = [Val::NONE; RESULTS];
             for (i, &x) in self.args(args).iter().enumerate() {
                 *next.get_mut(i)? = match last {
                     None => x,
