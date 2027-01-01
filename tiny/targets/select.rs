@@ -1,5 +1,6 @@
 //! Select instructions for one SSA function. Each target encodes them
 //! backwards, starting with the uses of a result.
+use super::memory::TAG;
 use super::{
     ARGS, BELOW, BELOW_EQUAL, BITS, Code, DOUBLES, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, Miss,
     REGS, RESULT, RESULTS, WORDS, argument,
@@ -7,7 +8,9 @@ use super::{
 use super::{Mask, SPARE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
-use faun_tiny::ssa::{Bin, Constants, FunId, Host, Inst, Repr, Ssa, Val, literal, narrow, wide};
+use faun_tiny::ssa::{
+    Bin, Constants, FunId, Host, Inst, Repr, Ssa, Tagged, Val, literal, narrow, wide,
+};
 
 /// A function with more values than this often keeps some in a frame.
 const LARGE: usize = 64;
@@ -46,6 +49,10 @@ impl Emitter for Code {
         self.functions[id].1 = self.homes.written;
         self.last_drops();
         self.slow_paths();
+    }
+
+    fn tagged(&mut self, types: &Tagged) {
+        self.tagged = *types;
     }
 
     fn vectors(&self) -> bool {
@@ -98,9 +105,9 @@ impl Code {
             Inst::Result(i) => self.result(home, wide(i)),
             Inst::Global(slot) => self.global(value, slot),
             Inst::Argc => self.global(value, 0),
-            Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
+            Inst::Field(base, i) => self.load_field(value, base, self.place(base, value, i)),
             Inst::Move(x) => self.pass(x, home),
-            Inst::Length(base) => self.load_field(value, base, 0),
+            Inst::Length(base) => self.load_field(value, base, (0, 8)),
             Inst::Record(_) | Inst::Refill(..) => self.record(f, inst, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
@@ -138,14 +145,22 @@ impl Code {
         match inst {
             Inst::Effect(op, x) if self.homes.ty(x).number() => self.count_number(before, op, x),
             Inst::Effect(op, x) if !self.count(op, x) => self.host(op, value, &[x], [None; 2]),
-            Inst::ReleaseRest(x, taken, numbers) if !self.release_rest(x, taken, numbers) => {
-                self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
+            Inst::ReleaseRest(x, taken, numbers) => {
+                let [taken, numbers] = [taken, numbers].map(|bits| bits >> self.tags(x));
+                if !self.release_rest(x, taken, numbers) {
+                    self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
+                }
             }
             Inst::Renew(x, taken, numbers, kept, words) => {
-                self.renew(x, [taken, numbers, kept], words);
+                let tags = self.tags(x);
+                let words = words - u8::from(tags != 0);
+                self.renew(x, [taken, numbers, kept].map(|bits| bits >> tags), words);
             }
-            Inst::TakeField(x, i) if !self.take_field(x, i, value) => {
-                self.host(Host::TakeField, value, &[x], [Some(i.into()), None]);
+            Inst::TakeField(x, i) => {
+                let i = i - u8::from(self.tags(x) != 0);
+                if !self.take_field(x, i, value) {
+                    self.host(Host::TakeField, value, &[x], [Some(i.into()), None]);
+                }
             }
             Inst::TakeItem(x, i) if !self.take_item(x, i, value) => {
                 self.host(Host::TakeItem, value, &[x, i], [None; 2]);
@@ -289,9 +304,17 @@ impl Code {
         self.give(value, reg);
         if self.homes.ty(value).is_record() {
             // A constructor without fields, or one that nothing reads.
-            self.data.extend((-1i64).to_le_bytes());
+            let tagged = self.tags(value) != 0;
+            let header = if tagged {
+                words[0] << 48 | i64::from(u32::MAX)
+            } else {
+                -1
+            };
+            self.data.extend(header.to_le_bytes());
             self.address(reg, self.data.len());
-            self.data.extend(words[0].to_le_bytes());
+            if !tagged {
+                self.data.extend(words[0].to_le_bytes());
+            }
             return;
         }
         if matches!(inst, Inst::Literal(..)) {
@@ -363,10 +386,21 @@ impl Code {
         self.load(self.homes.loc(value), Self::memory_at(HEAP, offset), 8);
     }
 
-    fn load_field(&mut self, value: Val, base: Val, offset: i32) {
+    /// How many of the fields of a record are in its header: its tag or none.
+    fn tags(&self, record: Val) -> usize {
+        usize::from(self.tagged.has(self.homes.ty(record)))
+    }
+
+    /// The offset of a field and its size.
+    pub(super) fn place(&self, record: Val, value: Val, i: u32) -> (i32, u8) {
+        let i = wide(i).checked_sub(self.tags(record));
+        i.map_or((TAG, 1), |i| (field(i), self.width(value)))
+    }
+
+    fn load_field(&mut self, value: Val, base: Val, (offset, size): (i32, u8)) {
         self.homes.read(base, 0);
         let from = Self::memory_at(self.input(base, RESULT), offset);
-        self.load(self.homes.loc(value), from, self.width(value));
+        self.load(self.homes.loc(value), from, size);
         self.fetch(base, RESULT);
     }
 
@@ -387,6 +421,8 @@ impl Code {
             Inst::Refill(args, kept) => (Some(f.args(args)[0]), &f.args(args)[1..], kept),
             _ => unreachable!(),
         };
+        let (tag, fields) = fields.split_at(self.tags(v));
+        let kept = kept >> tag.len();
         // A large number needs its bit in the mask.
         let new = |homes: &crate::emit::Homes, i: usize| {
             kept >> i.min(15) & 1 == 0 || !homes.small(fields[i])
@@ -396,18 +432,14 @@ impl Code {
                 self.homes.read(x, 0);
             }
         }
+        for &x in tag {
+            self.homes.read(x, 0);
+        }
         let wanted = self.homes.loc(v).register().unwrap_or(0);
         let old = old.map(|x| self.homes.read(x, wanted));
         let to = old.and_then(Loc::register).unwrap_or(RESULT);
         self.give(v, to);
-        for (i, &x) in (0..).zip(fields) {
-            if !self.homes.small(x) {
-                let end = self.position();
-                let test = self.check(x);
-                let operands = [Loc::Reg(to), Loc::None, Loc::None];
-                self.leave_with(Exact::MarkField, operands, operands[0], end, &[test], i);
-            }
-        }
+        self.mark_large(to, fields);
         let mut mask = 0;
         for (i, &x) in fields.iter().enumerate().rev() {
             mask =
@@ -416,12 +448,34 @@ impl Code {
                 self.write_item(self.homes.loc(x), Self::memory_at(to, field(i)), 8);
             }
         }
+        let tag = tag.first().map_or(0, |&x| self.known_tag(to, x));
         if let Some(old) = old {
-            self.describe(to, mask, fields.len());
+            self.describe(to, mask, fields.len(), tag);
             self.bring(old, RESULT);
         } else {
-            self.allocate(mask, fields.len());
+            self.allocate(mask, fields.len(), tag);
         }
+    }
+
+    /// Note which fields of a new record have a large number.
+    fn mark_large(&mut self, record: u8, fields: &[Val]) {
+        for (i, &x) in (0..).zip(fields) {
+            if !self.homes.small(x) {
+                let end = self.position();
+                let test = self.check(x);
+                let operands = [Loc::Reg(record), Loc::None, Loc::None];
+                self.leave_with(Exact::MarkField, operands, operands[0], end, &[test], i);
+            }
+        }
+    }
+
+    /// The tag to put in a new header. Write one that isn't constant after that.
+    fn known_tag(&mut self, record: u8, tag: Val) -> usize {
+        if let Loc::Num(n) = self.homes.loc(tag) {
+            return usize::try_from(n).unwrap();
+        }
+        self.write_item(self.homes.loc(tag), Self::memory_at(record, TAG), 1);
+        0
     }
 
     pub(super) fn start_program(&mut self) {

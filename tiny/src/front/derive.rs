@@ -357,7 +357,7 @@ impl<'a> Front<'a, '_> {
             let (v, t) = self.invoke_values(own, &[a, b])?;
             let order = self.order_type()?;
             self.types.unify(t, order)?;
-            let code = self.field_of(v, 0, U64);
+            let code = self.field_of(v, 0, U32);
             if derived == Derived::Compare {
                 return Some((code, U64));
             }

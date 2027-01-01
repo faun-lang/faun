@@ -250,7 +250,14 @@ impl Functions {
     }
 
     /// Pass on every function that a constant or `main!` still calls.
-    pub(crate) fn finish(&mut self, emitter: &mut dyn Emitter, types: &crate::check::Types) {
+    pub(crate) fn finish(
+        &mut self,
+        emitter: &mut dyn Emitter,
+        types: &crate::check::Types,
+        tagged: crate::ssa::Tagged,
+    ) {
+        self.out.tagged = tagged;
+        emitter.tagged(&tagged);
         let first_worker = self.table.len();
         self.fuse();
         if self.arrays || self.table.len() > 1 {
@@ -514,6 +521,7 @@ fn replaces(value: Repr, other: Repr) -> bool {
 /// Writes one function, with others copied into it.
 #[derive(Default)]
 struct Writer {
+    tagged: crate::ssa::Tagged,
     ssa: Ssa,
     /// Every record that this makes, in order, with its fields.
     records: Vec<(Val, Args)>,

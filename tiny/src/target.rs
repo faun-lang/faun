@@ -1,4 +1,4 @@
-use crate::ssa::{FunId, Ssa};
+use crate::ssa::{FunId, Ssa, Tagged};
 
 /// A kind of machine to compile for.
 pub trait Target: Sync {
@@ -25,6 +25,9 @@ pub trait Emitter {
     /// is the first.
     fn function(&mut self, id: FunId, function: &Ssa);
 
+    /// Comes before the first function.
+    fn tagged(&mut self, _: &Tagged) {}
+
     /// Whether functions may use vectors, such as [`Repr::DOUBLES`](crate::ssa::Repr::DOUBLES).
     fn vectors(&self) -> bool {
         false
@@ -37,6 +40,10 @@ pub trait Emitter {
 impl Emitter for Box<dyn Emitter> {
     fn function(&mut self, id: FunId, function: &Ssa) {
         (**self).function(id, function);
+    }
+
+    fn tagged(&mut self, types: &Tagged) {
+        (**self).tagged(types);
     }
 
     fn vectors(&self) -> bool {

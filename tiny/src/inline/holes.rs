@@ -258,7 +258,8 @@ impl Writer {
             self.names[empty] = self.push(Inst::Num(0), f.repr[empty].owned());
             self.code(f, 0, 0, rest, None);
             // Items follow a length, but fields start at the pointer.
-            let offset = self.push(Inst::Num(8 * i64::from(field) - 8), Repr::WORD);
+            let before = 1 + i64::from(self.tagged.has(f.repr[record.index()]));
+            let offset = self.push(Inst::Num(8 * (i64::from(field) - before)), Repr::WORD);
             let at = Inst::Binary(Bin::Add, self.names[record.index()], offset);
             self.push(at, Repr::WORD)
         });

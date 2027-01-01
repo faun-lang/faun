@@ -1,4 +1,4 @@
-# A record with more than 24 fields keeps its mask after the fields.
+# A record with more than 16 fields keeps its mask after the fields.
 
 Wide = {
   f00: Str, f01: Nat, f02: Nat, f03: List(Str), f04: Nat,

@@ -16,12 +16,13 @@ const KEEP_LOG = 25;
 const LIST = 1;
 const NUMBERS = 275;
 # A record is one word after another from the value on. The word before the count
-# has a mask of the fields to count in its low 24 bits, then six bits that say how
-# many words there are, then a bit that no list has. With more than 24 fields, it
-# has WIDE instead and the mask in one more word after the fields.
+# has a mask of the fields to count in its low 16 bits, then a byte that says which
+# constructor it has, then six bits that say how many words there are, then a bit
+# that no list has. With more than 16 fields, it has WIDE instead and the mask in
+# one more word after the fields.
 const RECORD = 0x40000000;
 const WIDE = 0x80000000;
-const FIELDS = 0xffffff;
+const FIELDS = 0xffff;
 # The first free record with no words. One word more is the next list.
 const RECORDS = 2416;
 # How many structures wait to be freed, then two words for each.
@@ -290,8 +291,8 @@ fn keep(value, left) {
 }
 
 fn discard_kind(value, kind) {
+    if kind < RECORD { return discard(value); }
     words = kind >> 24 & 63;
-    if !words { return discard(value); }
     if STRESS { fill(value, 0xdead, words); }
     words = heap + words * 8;
     store(value - 8, load(words + RECORDS));
@@ -506,7 +507,7 @@ fn pin(value) {
                 left = left & (left - 1);
             }
         }
-        store(value - 8, -1);
+        if kind < RECORD { store(value - 8, -1); }
         value = next;
     }
 }

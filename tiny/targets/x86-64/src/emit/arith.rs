@@ -1,12 +1,12 @@
 //! Arithmetic on values in their homes. rax, r14, xmm0 and xmm1 are scratch.
 //! Each function writes its last instruction first.
-use super::select::{Insts, field};
+use super::select::Insts;
 use super::x86::{HALF, LEA, LOAD, LOAD_BYTE, LOAD_SHORT, QUAD, R14, RAX, RCX, RDX, Rm};
 use super::{
     BITS, Bin, Code, EQUAL, Exact, Host, Val,
     homes::{Homes, Loc},
 };
-use faun_tiny::ssa::{Inst, Repr, wide};
+use faun_tiny::ssa::{Inst, Repr};
 
 impl Homes {
     /// Whether a value is between zero and `most`.
@@ -91,7 +91,8 @@ impl Code {
         let i = code.iter().rposition(|c| !matches!(c.1, Inst::Num(_)))?;
         let (loaded, load) = code[i];
         let (base, index, size) = match load {
-            Inst::Length(base) | Inst::Field(base, _) => (base, None, self.width(loaded)),
+            Inst::Length(base) => (base, None, self.width(loaded)),
+            Inst::Field(base, i) => (base, None, self.place(base, loaded, i).1),
             Inst::Read(list, index, _) => (list, Some(index), self.stride(list)),
             _ => return None,
         };
@@ -101,7 +102,7 @@ impl Code {
             self.homes.read(index, 0);
         }
         let from = match load {
-            Inst::Field(_, i) => Rm::Mem(self.input(base, RAX), field(wide(i))),
+            Inst::Field(_, i) => Rm::Mem(self.input(base, RAX), self.place(base, loaded, i).0),
             Inst::Read(list, index, i) => self.item(list, index, i).0,
             _ => Rm::Mem(self.input(base, RAX), 0),
         };

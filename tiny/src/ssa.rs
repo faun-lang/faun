@@ -4,8 +4,8 @@
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
-    BOOL, BYTES, END_PACKED, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, PACKED, RECORD, RESULT,
-    SHORTS, TEXT, Ty, U8, U16, U32, U64, payload,
+    BOOL, BYTES, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, PACKED, RECORD,
+    RESULT, SHORTS, TEXT, Ty, U8, U16, U32, U64, payload,
 };
 use std::ops::{Add, Range};
 
@@ -457,6 +457,33 @@ pub fn literal(data: &mut Vec<u8>, items: &[i64], stride: u8) -> usize {
     }
     data.resize(data.len().next_multiple_of(8), 0);
     start
+}
+
+/// The record types with more than one constructor. Field 0 of such a record says
+/// which constructor it has. A target can keep that in the header, as it fits a byte.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tagged([u64; 32]);
+
+impl Tagged {
+    pub(crate) fn set(&mut self, ty: Ty, tagged: bool) {
+        let (word, bit) = Self::place(ty);
+        self.0[word] = self.0[word] & !(1 << bit) | u64::from(tagged) << bit;
+    }
+
+    #[must_use]
+    pub fn has(&self, record: Repr) -> bool {
+        let ty = record.ty();
+        let ty = payload(ty).unwrap_or(ty);
+        (RECORD..=END_RECORD).contains(&ty) && {
+            let (word, bit) = Self::place(ty);
+            self.0[word] >> bit & 1 != 0
+        }
+    }
+
+    fn place(ty: Ty) -> (usize, u32) {
+        let i = ty - RECORD;
+        (wide(i / 64), i % 64)
+    }
 }
 
 /// A run of the function's operands.
