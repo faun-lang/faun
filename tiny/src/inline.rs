@@ -13,6 +13,7 @@ mod flat;
 mod guards;
 mod holes;
 mod literals;
+mod recurrence;
 mod sizes;
 mod slices;
 mod trees;
@@ -480,6 +481,11 @@ impl Functions {
         let f = self.table[id];
         let mut windows = false;
         if f.recursive && !f.framed {
+            if self.out.recurrence(id, &mut self.spare) {
+                self.table[id].state = State::Done;
+                self.pass_on(id, body, false, emitter);
+                return;
+            }
             // Keep the original as the fallback. Only the guard and counted
             // loop go into the caller, with the same unpacked arguments.
             let inline = open && f.sites == [0, 1] && self.shapes.whole_result(f.signature);
