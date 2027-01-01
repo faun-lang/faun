@@ -42,7 +42,7 @@ impl Functions {
             };
             let tree = f.args(operands)[0];
             if f.repr[tree.index()].streamable() {
-                self.stream(body, read, fold, tree);
+                self.stream(body, read, tree);
                 continue;
             }
             if !self.table[fold.index()].recursive {

@@ -2,7 +2,7 @@
 //! instead. The loop also counts the items if its caller reads the length.
 use super::{Args, Bin, BlockId, Body, End, Functions, Host, Inst, LARGE, Repr, Val, Writer, wide};
 use crate::check::{FLAGS, INTS, MOST_WORDS};
-use crate::ssa::FunId;
+use crate::ssa::{FunId, REGISTER_RESULTS, narrow};
 
 impl Repr {
     pub(super) fn streamable(self) -> bool {
@@ -11,53 +11,73 @@ impl Repr {
 }
 
 impl Functions {
-    pub(super) fn stream(&mut self, body: usize, at: usize, fold: FunId, list: Val) -> Option<()> {
+    pub(super) fn stream(&mut self, body: usize, at: usize, list: Val) -> Option<()> {
         let f = self.all.get(body);
         let (v, Inst::Call(build, args)) = f.code[at - 1] else {
             return None;
         };
-        let (result, _) = f.code[at];
         let arg = *f.args(args).last()?;
-        if v != list || result != v + 1 || !matches!(f.op(arg)?, Inst::Literal(a,b) if a==b) {
-            return None;
-        }
-        let (make, read) = (self.table[build.index()], self.table[fold.index()]);
-        if !make.recursive || make.framed || read.framed || read.recursive {
+        let make = self.table[build.index()];
+        if v != list
+            || !make.recursive
+            || make.framed
+            || !matches!(f.op(arg)?, Inst::Literal(a,b) if a==b)
+        {
             return None;
         }
         let make = self.all.get(wide(make.body));
-        let read = self.all.get(wide(read.body));
-        if make.code.len() + read.code.len() > LARGE || make.result()? != read.repr[0].owned() {
+        if make.code.len() > LARGE {
             return None;
         }
         let producer = make.producer(build)?;
-        let reader = read.reader()?;
-        let lengths = f
-            .code
-            .iter()
-            .filter(|c| matches!(c.1, Inst::Length(x) if x==list))
-            .count();
-        if wide(f.read_counts()[list.index()]) != 1 + lengths {
-            return None;
-        }
+        let (calls, count) = f.fold_calls(at, list)?;
         let mut worker = Writer::default();
-        worker.stream(&producer, &[reader], lengths != 0)?;
+        worker.stream(&producer, &self.stream_readers(make, calls)?, count)?;
+        let results = calls.len() + usize::from(count);
         let id = FunId::new(self.table.len());
         self.add(id.index(), &worker.ssa);
         let args = Args::new(args.range().start..args.range().end - 1);
-        self.stream_call(body, at, list, Inst::Call(id, args), lengths != 0);
+        self.stream_call(body, at, list, Inst::Call(id, args), count, results);
         Some(())
     }
 
-    fn stream_call(&mut self, body: usize, at: usize, list: Val, call: Inst, count: bool) {
+    fn stream_readers(&self, make: Body<'_>, calls: &[(Val, Inst)]) -> Option<Vec<Reader<'_>>> {
+        let mut readers = Vec::with_capacity(calls.len());
+        let mut cost = make.code.len();
+        let list = make.result()?;
+        for &(_, inst) in calls {
+            let Inst::Call(fold, _) = inst else {
+                return None;
+            };
+            let read = self.table[fold.index()];
+            if read.framed || read.recursive {
+                return None;
+            }
+            let read = self.all.get(wide(read.body));
+            cost += read.code.len();
+            if cost > LARGE || list != read.repr[0].owned() {
+                return None;
+            }
+            readers.push(read.reader()?);
+        }
+        Some(readers)
+    }
+
+    fn stream_call(
+        &mut self,
+        body: usize,
+        at: usize,
+        list: Val,
+        call: Inst,
+        count: bool,
+        results: usize,
+    ) {
         let [values, _, code, ..] = self.all.start(body);
         let all = &mut self.all.all;
         let ops = &mut all.code[code..self.all.ends[body][2]];
         if count {
             all.repr[values + list.index()] = Repr::WORD;
-            ops[at - 1].1 = call;
-            ops[at].1 = Inst::Result(1);
-            for (_, inst) in ops {
+            for (_, inst) in &mut *ops {
                 if matches!(inst, Inst::Length(v) if *v==list) {
                     *inst = Inst::Binary(Bin::To, list, list);
                 }
@@ -65,7 +85,11 @@ impl Functions {
         } else {
             all.repr[values + list.index()] = Repr::NUMERAL;
             ops[at - 1].1 = Inst::Num(0);
-            ops[at].1 = call;
+        }
+        let start = at - usize::from(count);
+        ops[start].1 = call;
+        for i in 1..results {
+            ops[start + i].1 = Inst::Result(narrow(i));
         }
     }
 }
@@ -106,6 +130,31 @@ impl Reader<'_> {
 }
 
 impl<'a> Body<'a> {
+    /// All folds run in order in one block. Their calls become the results,
+    /// so each reader keeps its old value number. Only lengths can read the list elsewhere.
+    fn fold_calls(self, at: usize, list: Val) -> Option<(&'a [(Val, Inst)], bool)> {
+        let mut uses = 0;
+        self.each_read(|x| uses += usize::from(x == list));
+        let lengths = self
+            .code
+            .iter()
+            .filter(|c| matches!(c.1, Inst::Length(x) if x == list))
+            .count();
+        let n = uses.checked_sub(lengths)?;
+        let count = lengths != 0;
+        if n == 0 || n + usize::from(count) > REGISTER_RESULTS {
+            return None;
+        }
+        let block = self.blocks.partition_point(|b| b.range().end <= at);
+        let calls = self.code[at..self.blocks[block].range().end].get(..n)?;
+        for (i, &(v, inst)) in calls.iter().enumerate() {
+            if v != list + (i + 1) || !matches!(inst, Inst::Call(_, a) if self.args(a) == [list]) {
+                return None;
+            }
+        }
+        Some((calls, count))
+    }
+
     fn op(self, v: Val) -> Option<Inst> {
         self.code.iter().find(|c| c.0 == v).map(|c| c.1)
     }
