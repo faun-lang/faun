@@ -263,6 +263,7 @@ impl<'a> Parser<'a> {
             ("second", []) => self.emit(Op::Second, 0, 0, 0),
             ("log", [x]) => self.emit(Op::Log, *x, 0, 0),
             ("ctz", [x]) => self.emit(Op::Ctz, *x, 0, 0),
+            ("same", [at, bytes]) => self.emit(Op::Same, *at, *bytes, 0),
             ("tofloat", [x]) => self.emit(Op::Float, *x, 0, 0),
             ("mulhi", [a, b]) => self.emit(Op::High, *a, *b, 0),
             ("sar", [a, b]) => self.emit(Op::Sar, *a, *b, 0),

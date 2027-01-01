@@ -108,6 +108,14 @@ impl Code {
             Op::Ctz | Op::Log => {
                 self.op(if op == Op::Ctz { 0x0fbc } else { 0x0fbd }, out, self.rm(a));
             }
+            Op::Same => {
+                self.sse(0x66, 0xd7, out, Rm::Reg(0)); // pmovmskb
+                self.sse(0x66, 0x74, 0, Rm::Reg(1)); // pcmpeqb
+                self.sse(0xf3, 0x6f, 0, Rm::Mem(Self::source(a, RAX), 0)); // movdqu
+                self.sse(0x66, 0x6c, 1, Rm::Reg(1)); // punpcklqdq
+                self.copy(Loc::Double(1), b);
+                self.bring(a, RAX);
+            }
             Op::Float => {
                 self.copy(dest, Loc::Double(0));
                 self.op(0x0f2a, 0, self.rm(a));

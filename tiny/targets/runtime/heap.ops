@@ -45,7 +45,7 @@ fn reserve(count) {
     store(heap + MAPPED, mapped + size);
     cursor = map_heap(size);
     # A search can read a little after the end of a text.
-    store(heap + LIMIT_ADDRESS, cursor + size - 8);
+    store(heap + LIMIT_ADDRESS, cursor + size - 16);
     store(heap + CURSOR, cursor);
     return cursor;
 }

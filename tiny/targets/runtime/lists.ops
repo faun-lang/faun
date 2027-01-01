@@ -40,7 +40,17 @@ fn equal_numbers(a, b) {
 
 fn copy_range(items, count, stride) {
     list = array(count, stride);
-    copy(list + 8, items, count * stride);
+    bytes = count * stride;
+    if bytes > 24 {
+        copy(list + 8, items, bytes);
+        return list;
+    }
+    # Whole words can go up to seven bytes past the end of both.
+    i = 0;
+    while i < bytes {
+        store(list + 8 + i, load(items + i));
+        i = i + 8;
+    }
     return list;
 }
 

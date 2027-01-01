@@ -566,7 +566,9 @@ and one [item](#item-sizes) per element. The checker builds
 loops for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
 `running_fold`, `flat_map`, `map_with_state`, `count`, `find_index`, `any`,
 `all`, `try_fold` and `times`. A fold over zipped lists stops at the shorter
-length. A fallible fold stops on the first error. A lambda in a traversal
+length. A search such as `all` jumps to the end when it finds its answer.
+Until then its result stays what it is for a list without a match. A fallible fold stops
+on the first error. A lambda in a traversal
 can use loop parameters directly. A named helper gets its own body.
 Maps and filters can share a loop with each other and a final sum.
 If a `flat_map` returns a fresh map of constant length, each inner loop
@@ -1616,6 +1618,11 @@ use the [same operators](src/binary.rs), argument moves, result registers
 and instructions for loads and stores. The compiler contains the
 code of each helper and the positions of its calls.
 
+To find a byte in a text, `same` compares 16 bytes at once and gives a bit for each.
+`line.split(" ")` takes the places of all spaces in those 16 bytes from one comparison,
+and for a longer separator it compares the next byte at 16 places too. A search can read
+up to 15 bytes after the end of a text, so the arena leaves room there.
+
 When a program calls a helper, the [emitter copies](targets/link.rs) that
 helper into the image once. The calls in the helper join the list that the emitter is
 working through. For example, growing a list can require allocation,
@@ -1805,6 +1812,10 @@ check fails, control goes to the next clause. Later clauses use the fields that
 an earlier one has already read. The checker rejects a clause that can't match
 and a match that misses a case. It leaves out the checks of the last clause,
 because every other value has matched by then.
+
+A pattern such as `'0'..'9'` tests a byte or another word with one comparison. The
+program subtracts the lower end and compares what is left with the size of the range. A
+byte below it wraps to a large word.
 
 In `Node(1, t, t)` both fields own a reference to the same tree. When the
 node dies, the runtime drops both references. An empty constructor can

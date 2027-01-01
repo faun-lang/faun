@@ -1,0 +1,44 @@
+# A range is one comparison. Values below it and large numbers aren't in it.
+Kind : [Digit, Letter, Mark, Low]
+
+kind : U8 -> Kind
+kind(byte)
+  if byte is '0'..'9' then Digit
+  if byte is ('a'..'z' | 'A'..'Z') then Letter
+  if byte is 0..31 then Low
+  else Mark
+
+named : Kind -> Str
+named(Digit) -> "d"
+named(Letter) -> "l"
+named(Mark) -> "-"
+named(Low) -> "_"
+
+size : Nat -> Str
+size(0..9) -> "one digit"
+size(10..99) -> "two digits"
+size(_) -> "more"
+
+sign : Int -> Str
+sign(-5..5) -> "small"
+sign(6..1000) -> "larger"
+sign(_) -> "far"
+
+run : (List(U8), U8) -> Nat
+run(bytes, byte) -> bytes.keep_while(|other| other == byte).size()
+
+main!(host) -> (
+  n = host.args!().size()
+  bytes = List.range(127 + n).map(|i| U8.wrap(i))
+  host.println!(bytes.map(|byte| named(kind(byte))).join(""))
+  big = 18446744073709551616 * n.max(1)
+  host.println!("${size(n)} ${size(n + 9)} ${size(n + 10)} ${size(big + 5)} ${size(big * big)}")
+  host.println!("${sign(-n.to_int() - 4)} ${sign(n.to_int() + 6)} ${sign(-big.to_int())}")
+  runs = ["aaab", "aaa", "", "baa"].map(|text| run(text.to_utf8(), 'a'))
+  host.println!(runs.inspect())
+  all = [[1, 2, 3], [1, 9, 3], [], [9]].map(.all(|x| x < 9 + n - n))
+  any = [[1, 2, 3], [1, 9, 3], [], [9]].map(.any(|x| x == 9 + n - n))
+  found = [[1, 2, 3], [1, 9, 3], [], [9]].map(.find_index(|x| x == 9 + n - n))
+  host.println!("${all.inspect()} ${any.inspect()} ${found.inspect()}")
+  host.exit!(0)
+)

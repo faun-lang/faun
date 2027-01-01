@@ -6,7 +6,7 @@ mod walk;
 use crate::{
     check::{
         BOOL, END_LIST, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, RECORD, SMALL, Ty, Types,
-        U64, numerals, payload,
+        U8, U16, U32, U64, numerals, payload,
     },
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -618,6 +618,18 @@ impl Builder {
             _ => None,
         }
     }
+    /// The value as 64 bits, if it came from a word and so can't be a large number.
+    pub(crate) fn word(&mut self, v: Val) -> Option<Val> {
+        let inst = self.ssa.code.iter().rev().find(|c| c.0 == v)?.1;
+        let Inst::Binary(Bin::To, x, _) = inst else {
+            return None;
+        };
+        let words = [U8, U16, U32, U64];
+        words
+            .contains(&self.ssa.repr[x.index()].ty())
+            .then(|| self.binary(Bin::To, x, x, U64))
+    }
+
     /// The digits of an integer literal just read, least significant first.
     pub(crate) fn digits(&self, v: Val) -> Option<&[i64]> {
         let (x, i) = self.ssa.code.last()?;

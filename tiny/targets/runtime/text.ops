@@ -1,3 +1,6 @@
+# A byte times this fills a word.
+const ONES = 0x0101010101010101;
+
 # Write the text and its optional newline together, straight from the
 # original string. After a short write retry with the remaining bytes.
 fn output(text, newline) {
@@ -330,82 +333,91 @@ fn hex_text(bytes) {
     return text;
 }
 
-# Keep empty parts, including the last. Most are short, so this does what `find` and
-# `copy_range` do for those. It copies whole words, which can go up to seven bytes
-# past the end.
+# Keep empty parts, including the last.
 fn split_text(text, separator) {
+    parts = array(places(text, separator, 0), 8);
+    places(text, separator, parts);
     from = text + 8;
-    end = from + load(text);
-    parts = array(5, 8);
-    count = 0;
-    while 1 {
-        if load(separator) == 1 { at = find_byte(from, end, load8(separator + 8)); }
-        else { at = find(from, end, separator); }
-        n = at - from;
-        head = heap + (n + 39 & -16);
-        part = 0;
-        if n <= SMALL_MAX - 24 { part = load(head + SLOTS); }
-        if part {
-            store(head + SLOTS, load(part - 8));
-            store(part - 8, 1);
-            store(part, n);
-            i = 0;
-            while i < n {
-                store(part + 8 + i, load(from + i));
-                i = i + 8;
-            }
-        } else { part = copy_range(from, n, 1); }
-        if count * 8 + 32 > load(parts - 16) {
-            store(parts, count);
-            parts = move_items(parts, 1, 8);
-        }
-        count = count + 1;
-        store(parts + 8 * count, part);
-        if at == end { break; }
+    slot = parts;
+    last = parts + (load(parts) << 3);
+    while slot < last {
+        slot = slot + 8;
+        at = load(slot);
+        store(slot, copy_range(from, at - from, 1));
         from = at + load(separator);
     }
-    store(parts, count);
     return parts;
 }
 
 # The same for a program that only looks at the parts. They follow their list in one
 # block, which ends with the list, so they have the count of a literal.
 fn split_together(text, separator) {
-    from = text + 8;
     size = load(text);
-    end = from + size;
     most = size + 1;
-    if size > 512 {
-        most = 1;
-        at = find(from, end, separator);
-        while at < end {
-            most = most + 1;
-            at = find(at + load(separator), end, separator);
-        }
-    }
-    # Each has a place in the list, two words and up to seven bytes after its end.
-    parts = array(size + most * 31 + 8, 1);
-    part = parts + most * 8 + 16;
-    count = 0;
-    while 1 {
-        if load(separator) == 1 { at = find_byte(from, end, load8(separator + 8)); }
-        else { at = find(from, end, separator); }
+    if size > 512 { most = places(text, separator, 0); }
+    # Each has a place in the list, two words and up to 15 bytes after its end.
+    parts = array(size + most * 39 + 8, 1);
+    count = places(text, separator, parts);
+    store(parts, count);
+    from = text + 8;
+    size = load(separator);
+    slot = parts;
+    part = parts + (count << 3) + 24;
+    while count {
+        slot = slot + 8;
+        at = load(slot);
+        store(slot, part - 8);
         n = at - from;
-        store(part - 8, -1);
-        store(part, n);
-        count = count + 1;
-        store(parts + 8 * count, part);
-        i = 0;
+        store(part - 16, -1);
+        store(part - 8, n);
+        store(part, load(from));
+        store(part + 8, load(from + 8));
+        i = 16;
         while i < n {
-            store(part + 8 + i, load(from + i));
+            store(part + i, load(from + i));
             i = i + 8;
         }
-        part = part + i + 16;
-        if at == end { break; }
-        from = at + load(separator);
+        part = part + (n + 23 & -8);
+        from = at + size;
+        count = count - 1;
     }
-    store(parts, count);
     return parts;
+}
+
+# Count the parts of a text and put the place where each ends into the list, if there
+# is one. This looks for the separator at 16 places at a time.
+fn places(text, separator, parts) {
+    size = load(separator);
+    from = text + 8;
+    end = from + load(text);
+    next = from;
+    if !size { next = end; }
+    first = load8(separator + 8) * ONES;
+    count = 0;
+    while next < end {
+        marks = same(next, first);
+        i = 1;
+        while marks && i < size {
+            if next + i >= end { break; }
+            marks = marks & same(next + i, load8(separator + 8 + i) * ONES);
+            i = i + 1;
+        }
+        while marks {
+            at = next + ctz(marks);
+            marks = marks & marks - 1;
+            if at + size > end { break; }
+            # They can't overlap.
+            if at >= from {
+                count = count + 1;
+                if parts { store(parts + (count << 3), at); }
+                from = at + size;
+            }
+        }
+        next = next + 16;
+    }
+    count = count + 1;
+    if parts { store(parts + (count << 3), end); }
+    return count;
 }
 
 fn copy_item(list, i) {
@@ -413,47 +425,24 @@ fn copy_item(list, i) {
     return copy_range(text + 8, load(text), 1);
 }
 
-# The place of the text, or the end if it isn't there or is empty.
-fn find(at, end, text) {
-    n = load(text);
-    first = load8(text + 8);
-    if n == 1 { return find_byte(at, end, first); }
-    if !n | (n > end - at) { return end; }
-    last = end - n + 1;
-    while 1 {
-        at = find_byte(at, last, first);
-        if at == last { return end; }
-        i = 1;
-        while i < n {
-            if load8(at + i) != load8(text + 8 + i) { break; }
-            i = i + 1;
-        }
-        if i >= n { return at; }
-        at = at + 1;
-    }
-}
-
-# These two look at eight bytes at a time, and can read up to seven after the
-# end. Subtracting one borrows from the high bit of the first byte that is zero.
+# The place of a byte, or the end. This looks at 16 at a time, and can read up to 15
+# after the end.
 fn find_byte(at, end, byte) {
-    ones = 0x0101010101010101;
-    high = ones << 7;
-    bytes = byte * ones;
+    byte = byte * ONES;
     while at < end {
-        word = load(at) ^ bytes;
-        found = (word - ones) & ~word & high;
+        found = same(at, byte);
         if found {
-            at = at + (ctz(found) >> 3);
+            at = at + ctz(found);
             break;
         }
-        at = at + 8;
+        at = at + 16;
     }
     if at > end { return end; }
     return at;
 }
 
 fn skip_ascii(at, end) {
-    high = 0x0101010101010101 << 7;
+    high = ONES << 7;
     while at < end {
         found = load(at) & high;
         if found {
