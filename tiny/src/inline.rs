@@ -286,9 +286,9 @@ impl Ssa {
         let ty = self.repr[x.index()];
         result != Val::NONE
             && ((ty.is_record() && self.repr[result.index()].exact())
-                || (i > block.range().start
-                    && matches!(self.code[i - 1], (y, Inst::Call(..)) if x == y)
-                    && ty.streamable()))
+                || (ty.streamable()
+                    && matches!(self.code[block.range().start..i],
+                    [.., (y, Inst::Call(..))] | [.., (y, Inst::Call(..)), (_, Inst::Length(_))] if y == x)))
     }
 
     /// Whether this splits a text or makes a part of a list that can start after it does.

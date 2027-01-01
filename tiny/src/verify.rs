@@ -2866,6 +2866,10 @@ fn stores_items(text: &str) -> bool {
 fn fold_all_readers_that_always_run() {
     let two = include_str!("../tests/programs/fusion/several_folds.fn");
     assert!(!stores_items(two));
+    for call in ["sum = total(ps)", "code = hash(ps)"] {
+        let text = two.replace(call, &format!("len = ps.size()\n  {call}"));
+        assert!(!stores_items(&text.replace("${sum}", "${len} ${sum}")));
+    }
     assert!(!stores_items(&two.replace(" ${ps.size()}", "")));
     assert!(stores_items(&two.replace(
         "code = hash(ps)",
