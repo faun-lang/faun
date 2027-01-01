@@ -1,0 +1,22 @@
+# The loop in `rises` works on four numbers at a time. The `min` applies from
+# the last item but one, and it was ignored when that item fell in the last
+# group of four, so a list of 9 gave 32.0 in place of 15.0.
+
+package {}
+
+at : (List(F64), Nat) -> F64
+at(xs, i) -> xs.get(i).ok_or(9.0)
+
+rises : (List(F64), Nat) -> List(F64)
+rises(ys, n) -> List.range(n).map(|k| at(ys, (k + 2).min(n - 1)) - at(ys, k))
+
+main!(host) -> (
+  args = host.args!()
+  n = Nat.from_utf8(args.get(1).ok_or([])).ok_or(7)
+  sizes = [n, n + 1, n + 4]
+  host.println!(sizes.map(|size| (
+    squares = List.range(size + 2).map(|k| F64.round_of_nat(k * k))
+    [rises(squares, size)].map(|l| l.inspect()).join(" ")
+  )).join("\n"))
+  host.exit!(0)
+)
