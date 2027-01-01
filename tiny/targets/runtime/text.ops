@@ -318,6 +318,51 @@ fn split_text(text, separator) {
     return parts;
 }
 
+# The same for a program that only looks at the parts. They follow their list in one
+# block, which ends with the list, so they have the count of a literal.
+fn split_together(text, separator) {
+    from = text + 8;
+    size = load(text);
+    end = from + size;
+    most = size + 1;
+    if size > 512 {
+        most = 1;
+        at = find(from, end, separator);
+        while at < end {
+            most = most + 1;
+            at = find(at + load(separator), end, separator);
+        }
+    }
+    # Each has a place in the list, two words and up to seven bytes after its end.
+    parts = array(size + most * 31 + 8, 1);
+    part = parts + most * 8 + 16;
+    count = 0;
+    while 1 {
+        if load(separator) == 1 { at = find_byte(from, end, load8(separator + 8)); }
+        else { at = find(from, end, separator); }
+        n = at - from;
+        store(part - 8, -1);
+        store(part, n);
+        count = count + 1;
+        store(parts + 8 * count, part);
+        i = 0;
+        while i < n {
+            store(part + 8 + i, load(from + i));
+            i = i + 8;
+        }
+        part = part + i + 16;
+        if at == end { break; }
+        from = at + load(separator);
+    }
+    store(parts, count);
+    return parts;
+}
+
+fn copy_item(list, i) {
+    text = load(list + 8 + i * 8);
+    return copy_range(text + 8, load(text), 1);
+}
+
 # The place of the text, or the end if it isn't there or is empty.
 fn find(at, end, text) {
     n = load(text);

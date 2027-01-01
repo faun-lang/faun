@@ -1,0 +1,35 @@
+# The parts of a text that only some paths keep, and those that nothing keeps.
+
+kept : (Str, List(Str)) -> (Nat, List(Str))
+kept(line, all) -> line.split(",") is (
+  ["sum", a, b] then (
+    Nat.from_str(a).ok_or(0) + Nat.from_str(b).ok_or(0),
+    all,
+  )
+  ["keep", name, size] then (Nat.from_str(size).ok_or(0), all.append(name))
+  [first, *] then (first.to_utf8().size(), all.append(first))
+  [] then (0, all)
+)
+
+# A text this long counts its parts first.
+total : (Str, Nat) -> Nat
+total(text, n) -> (
+  parts = text.split(", ")
+  parts.size() + parts.get(n).ok_or("").to_utf8().size()
+)
+
+main!(host) -> (
+  n = if host.args!().size() > 5 then 2 else 1
+  lines = ["sum,12,+30", "keep,a longer name than most,7", "other", "", "sum,x,99999999999999999999"]
+  (sum, names) = lines.fold((0, []), |(sum, names), line| (
+    (size, more) = kept(line, names)
+    (sum + size, more)
+  ))
+  host.println!("${sum} ${names}")
+  sizes = [0, 1, 255, 256, 257, 3000].map(|size| (
+    part = "a".repeat(size)
+    total([part, part, ""].join(", "), n) + total(", ".repeat(size), n)
+  ))
+  host.println!("${sizes}")
+  host.exit!(0)
+)

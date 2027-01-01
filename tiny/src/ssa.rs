@@ -889,6 +889,8 @@ routines! {
     NumberText(INT, BOOL) -> TEXT,
     FixedText(F64, INDEX) -> TEXT,
     SplitText(TEXT, TEXT) -> TEXTS,
+    SplitTogether(TEXT, TEXT) -> TEXTS,
+    CopyItem(TEXTS, INDEX) -> TEXT,
     ReadLine(LONGS) -> TEXT,
     ReadAll(LONGS, INDEX) -> BYTES,
     HexText(BYTES) -> TEXT,
