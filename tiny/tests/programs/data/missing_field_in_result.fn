@@ -1,0 +1,14 @@
+# count: 0, 1
+Pair : [One(Nat), Two(Nat, Nat)]
+read : Nat -> Result(Pair, [Malformed])
+read(n) ->
+  if n == 1 then Nat.from_str("7").map(One)
+  else Ok(Two(Nat.from_str("3")?, n))
+
+sum(One(x)) -> x
+sum(Two(x, y)) -> x + y
+
+main!(host) -> host.run!(|{args}| read(args.size()) is (
+  Ok(p) then "${sum(p)}"
+  Error(_) then "bad"
+))

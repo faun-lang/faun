@@ -7,7 +7,7 @@
 //! A result that holds a record comes apart the same way. The status in front of
 //! the fields is the error, or zero.
 use super::{Body, Writer, replaces, results_after};
-use crate::check::{BOOL, END_RECORD, FAILED, INT, RECORD, Ty, payload};
+use crate::check::{BOOL, END_RECORD, FAILED, INT, NOTHING, RECORD, Ty, payload};
 use crate::range::Range;
 use crate::ssa::{
     Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, RESULTS,
@@ -1132,7 +1132,7 @@ impl Writer {
                 self.ssa.literals.push(0);
                 Inst::Literal(word, word + 1)
             }
-            FAILED | INT..=BOOL => Inst::Num(0),
+            NOTHING | FAILED | INT..=BOOL => Inst::Num(0),
             _ => Inst::Literal(word, word),
         };
         self.push(inst, repr)
