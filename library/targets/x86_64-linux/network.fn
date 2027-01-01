@@ -28,15 +28,14 @@ import tasks {
   may_go_on!,
   wait_readable!,
   wait_writable!,
-  wait_unread!,
-  emptied!,
   forget_number!,
   wait_for_stop!,
   sleep_for!,
   within!,
   first_pretended,
-  performed!,
+  receive!,
   returned!,
+  Answer.*,
   Call.*,
 }
 import shared.lines {
@@ -143,26 +142,6 @@ closing!(handle) -> (
 
 # How a task reads and writes, while others go on. A socket that waits is asked not to, one
 # call at a time.
-
-receive_in_turn! : (Handle, Nat) => Result(Chunk, ReceiveError)
-receive_in_turn!(socket, count) -> (
-  (bytes, result) = read_now!(socket, count)
-  outcome(result) is (
-    Error(code) if is_waiting(code) then (
-      wait_readable!(socket)?
-      receive_in_turn!(socket, count)
-    )
-    read then (
-      if read is Ok(size) & size < count then emptied!(socket) else {}
-      filled(bytes, read.map_error(receive_error))
-    )
-  )
-)
-
-read_now! : (Handle, Nat) => (List(U8), Nat)
-read_now!(socket, count) ->
-  if is_pretended(socket) then performed!(ReadCall(number(socket), count))
-  else socket.receive_now!([], count)
 
 send_in_turn! : (Handle, List(U8)) => Result(Nat, SendError)
 send_in_turn!(socket, bytes) -> (
@@ -494,13 +473,9 @@ TcpStream : [TcpStream(Handle)].(
   # The wait has no time limit. To set one, call this in `MonotonicClock.within!`.
   read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
   read_some!(_, 0) -> Ok(Data([]))
-  read_some!(TcpStream(socket), count) -> wait_unread!(socket) is (
-    Error(Alone) then (
-      (bytes, result) = socket.read!([], count.min(longest_read))
-      filled(bytes, outcome(result).map_error(receive_error))
-    )
-    Error(Stopped) then Error(Stopped)
-    Ok(_) then receive_in_turn!(socket, count.min(longest_read))
+  read_some!(TcpStream(socket), count) -> receive!(socket, count.min(longest_read)) is (
+    Did(bytes, result) then filled(bytes, outcome(result).map_error(receive_error))
+    _ then Error(Stopped)
   )
 
   # Writes a prefix of the bytes and returns the number written.

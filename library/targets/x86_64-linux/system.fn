@@ -21,6 +21,7 @@ export {
   control!,
   poller!,
   Poller.*,
+  Socket.*,
   signal_mask!,
   signal_fd!,
   has_environment_entry!,
@@ -120,7 +121,6 @@ Handle : [Handle(U32)].(
   # Ends one or both directions of the connection, as `shutdown` numbers them.
   shut! : (Handle, Nat) => Nat
   # How a socket that waits reads and writes where it need not, or fails.
-  receive_now! : (Handle, List(U8), Nat) => (List(U8), Nat)
   send_now! : (Handle, List(U8)) => Nat
   send_pieces_now! : (Handle, List(List(U8))) => Nat
   # Waits until there may be something to read or room to write. The compiler rejects a
@@ -180,6 +180,11 @@ option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
+
+# A socket by its number, for a loop that reads for the task that has the handle.
+Socket : [Socket(U32)].(
+  receive_now! : (Socket, List(U8), Nat) => (List(U8), Nat)
+)
 
 # An `epoll` by its number, for a loop that keeps the number and closes it, and for
 # what has the handle of one.
@@ -277,6 +282,8 @@ Step(ask, answer) : [
   # These have the number of the handle that they wait for.
   Readable(U32, Task(answer)),
   Writable(U32, Task(answer)),
+  # Reads up to so many bytes from a stream of a connection.
+  Receive(U32, Nat, Task(answer)),
 ]
 
 start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
