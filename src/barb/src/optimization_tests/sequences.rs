@@ -3251,3 +3251,44 @@ fn counts_conditional_appends_and_forwards_the_length() {
         assert_eq!(field.map(|f| (f.onto, f.count)), (!skip).then_some((0, 2)));
     }
 }
+
+/// One arm returns the list after the first write and the other writes there again. The
+/// second write has to go to the new list, as the old one is otherwise copied.
+#[test]
+fn writes_again_to_the_latest_version_of_a_list() {
+    let (mut p, w) = walks();
+    let replace = lists::replace(&mut p, w.list, w.nat);
+    let update = p.declare("update", &[w.list, w.nat, w.nat], w.list);
+    p.define(update, |b, args| {
+        let (xs, at, value) = (args[0], args[1], args[2]);
+        let zero = b.con(w.zero, &[]);
+        let cleared = b.call(replace, &[xs, at, zero]);
+        b.match_(value, w.nat, |b, _, fields| {
+            if fields.is_empty() {
+                return cleared;
+            }
+            b.call(replace, &[xs, at, value])
+        })
+    });
+    crate::fixture::enter(&mut p, &[update]);
+    validate(&p).unwrap();
+    let original = p.clone();
+    crate::rewritten::rewritten(&mut p);
+    validate(&p).unwrap();
+    let rendered = p.render();
+    assert!(rendered.contains("replace(v4, v1, v2)"), "{rendered}");
+    for (values, at, value) in [
+        (&[][..], 0, 1),
+        (&[7, 8][..], 1, 0),
+        (&[7, 8], 1, 9),
+        (&[7], 3, 9),
+    ] {
+        let args = vec![
+            w.list_of(&original, values),
+            crate::tests::nat(&original, w.nat, at),
+            crate::tests::nat(&original, w.nat, value),
+        ];
+        let expected = run(&original, update, args.clone(), &mut vec![]);
+        assert_eq!(run(&p, update, args, &mut vec![]), expected);
+    }
+}
