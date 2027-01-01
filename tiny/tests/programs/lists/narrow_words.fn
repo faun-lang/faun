@@ -1,0 +1,85 @@
+# run: 0, 1, 7, 300, 70000
+# Lists of records whose fields are all small keep the fields in fewer bytes. Each
+# number here is at an edge of what such a field can hold.
+
+Byte = {low: Nat, high: U8}
+
+Short = {at: Nat, kind: U16, on: Bool}
+
+Signed = {left: Int, right: Int}
+
+Half = {key: U64, from: U32}
+
+Wide = {key: U64, count: Nat}
+
+Shape : [Dot, Line(Nat), Box(U8, Bool)].(
+  equals : (Shape, Shape) -> Bool
+)
+
+bytes : Nat -> List(Byte)
+bytes(n) -> List.range(n).map(|i| {low: i % 256, high: U8.wrap(255 - i)})
+
+shorts : Nat -> List(Short)
+shorts(n) -> List.range(n).map(|i| {at: i % 257, kind: U16.wrap(65535 - i), on: i % 3 == 0})
+
+signed : Nat -> List(Signed)
+signed(n) -> List.range(n).map(|i| {left: Int.of_nat(i % 256) - 128, right: 128 - Int.of_nat(i % 257)})
+
+halves : Nat -> List(Half)
+halves(n) -> List.range(n).map(|i| {
+  key: (U64.wrap(i) * 0x9e3779b97f4a7c15) % 4294967296,
+  from: U32.wrap(4294967295 - i),
+})
+
+wides : Nat -> List(Wide)
+wides(n) -> List.range(n).map(|i| {key: U64.wrap(i) * 0x9e3779b97f4a7c15, count: i})
+
+shapes : Nat -> List(Shape)
+shapes(n) -> List.range(n).map(|i|
+  if i % 3 == 0 then Dot if i % 3 == 1 then Line(i % 200) else Box(U8.wrap(i), i % 2 == 0)
+)
+
+constant : List(Signed)
+constant = [{left: -128, right: 127}, {left: 0, right: -1}, {left: 5, right: -32}]
+
+show : Signed -> Str
+show({left, right}) -> "${left},${right}"
+
+area : Shape -> Nat
+area(Dot) -> 0
+area(Line(n)) -> n
+area(Box(side, round)) -> side.to_nat() + (if round then 1000 else 2000)
+
+edit : (List(Short), Nat) -> List(Short)
+edit(items, 0) -> items
+edit(items, n) -> edit(
+  items.update(n * 7 % 50, |item| {at: 256 - item.at, on: !item.on, *item}),
+  n - 1,
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = bytes(n)
+  b = shorts(n)
+  c = signed(n)
+  d = halves(n)
+  e = wides(n)
+  f = shapes(n)
+  edited = edit(b.keep(50), 40)
+  joined = constant.concat(c.drop(n - 3)).prepend({left: 127, right: -129})
+  rows = List.range(4).map(|i| c.slice(i * 2, 2)).flatten()
+  [
+    "${a.map(|x| x.low * 1000 + x.high.to_nat()).sum()}",
+    "${a == bytes(n)} ${a == bytes(n - 1)} ${a == a.reverse()}",
+    "${b.map(|x| x.at + x.kind.to_nat() + (if x.on then 1 else 0)).sum()}",
+    "${edited.map(|x| x.at * 2 + (if x.on then 1 else 0)).sum()}",
+    "${c.map(.left).sum()} ${c.map(.right).sum()} ${c.map(.right).min().ok_or(0)}",
+    joined.map(show).join(" "),
+    joined.swap(0, 6).sort_on(.right).map(show).join(" "),
+    rows.append({left: -1, right: 1}).reverse().map(show).join(" "),
+    "${d.map(.key).sum()} ${d.map(|x| x.from.to_nat()).sum()}",
+    "${e.map(.key).sum()} ${e.map(.count).sum()} ${e == wides(n)}",
+    "${d.sort_on(.key).keep(3).map(|x| x.from.to_nat()).sum()}",
+    "${f.map(area).sum()} ${f == shapes(n)}",
+  ].join("\n")
+))

@@ -366,7 +366,8 @@ impl Code {
         if self.homes.vector(result) {
             self.load_vector(result, from);
         } else {
-            self.load(self.homes.loc(result), from, size);
+            let signed = self.homes.ty(result).unborrowed() == Repr::INT;
+            self.load_number(self.homes.loc(result), from, size, signed);
         }
         self.locate(list, index);
     }

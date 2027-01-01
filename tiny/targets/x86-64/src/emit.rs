@@ -181,6 +181,11 @@ impl Code {
 
     // Read memory into a value's home.
     fn load(&mut self, to: Loc, from: Rm, size: u8) {
+        self.load_number(to, from, size, false);
+    }
+
+    /// Load a number of this size, which can have a sign.
+    fn load_number(&mut self, to: Loc, from: Rm, size: u8, signed: bool) {
         if let Loc::Double(x) = to {
             return self.sse(0xf2, LOAD_DOUBLE, x, from);
         }
@@ -192,7 +197,11 @@ impl Code {
             4 => (0x40, LOAD),
             _ => (0x48, LOAD),
         };
-        self.encode(rex, opcode, r, from);
+        match (size, signed) {
+            (1 | 2, true) => self.op(opcode + 8, r, from), // movsx
+            (4, true) => self.op(0x63, r, from),           // movsxd
+            _ => self.encode(rex, opcode, r, from),
+        }
     }
 
     // Where an item is, once `locate` has run, and its size. Items follow the

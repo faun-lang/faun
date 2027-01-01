@@ -4,8 +4,8 @@
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
-    BOOL, BYTES, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NOTHING, NUM, PACKED,
-    RECORD, RESULT, SHORTS, TEXT, TEXTS, Ty, U8, U16, U32, U64, payload,
+    BOOL, BYTES, COMPACT, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NOTHING, NUM,
+    PACKED, PLAIN, RECORD, RESULT, SHORTS, TEXT, TEXTS, Ty, U8, U16, U32, U64, payload,
 };
 use std::ops::{Add, Range};
 
@@ -107,11 +107,6 @@ impl Default for Repr {
     }
 }
 
-// Immediately above the packed types. Three bits for the field count,
-// then two for log2(bytes per field). There is no pointer mask.
-const COMPACT: u16 = 0x7c00;
-const _: () = assert!(END_PACKED < 0x7c00 && LAST < 0x7c00);
-
 impl Repr {
     pub const BOOL: Self = Self::of(BOOL);
     pub const U8: Self = Self::of(U8);
@@ -149,11 +144,9 @@ impl Repr {
     }
 
     pub(crate) fn ty(self) -> Ty {
-        let t = self.0 & 0x7fff;
-        if t & 0x7fe0 == COMPACT {
-            PACKED + u32::from(t & 7)
-        } else {
-            t.into()
+        match Ty::from(self.0 & 0x7fff) {
+            t @ COMPACT..PLAIN => PACKED + (t & 7),
+            t => t,
         }
     }
 
@@ -227,23 +220,26 @@ impl Repr {
         (PACKED..=END_PACKED).contains(&self.ty())
     }
 
+    /// Which records a list has side by side, if they have no pointers and their fields
+    /// don't have a width yet.
+    pub(crate) fn kind(self) -> Option<usize> {
+        let kind = self.ty().checked_sub(PLAIN)? >> 3;
+        self.packed().then_some(wide(kind))
+    }
+
     /// All fields of a packed item have the same width.
-    pub(crate) const fn compact(&mut self, bytes: u8) {
-        let scale = match bytes {
-            1 => 0,
-            2 => 1,
-            4 => 2,
-            _ => return,
-        };
-        self.0 = (self.0 & 0x8007) | COMPACT | scale << 3;
+    pub(crate) fn compact(&mut self, bytes: u8) {
+        if let 1 | 2 | 4 = bytes {
+            let list = Self::of(COMPACT + (self.ty() & 7) + (bytes.ilog2() << 3));
+            self.0 = self.0 & 0x8000 | list.0;
+        }
     }
 
     /// The size of an indexed field, or of a scalar list item.
     #[must_use]
     pub fn unit(self) -> u8 {
-        let t = self.0 & 0x7fff;
-        if t & 0x7fe0 == COMPACT {
-            return 1 << (t >> 3 & 3);
+        if let COMPACT..PLAIN = Ty::from(self.0 & 0x7fff) {
+            return 1 << (self.0 >> 3 & 3);
         }
         let ty = self.ty();
         match payload(ty).unwrap_or(ty) {
@@ -267,7 +263,7 @@ impl Repr {
     /// The words of an item that are pointers, if several are side by side.
     #[must_use]
     pub fn pointers(self) -> u8 {
-        if self.packed() {
+        if (PACKED..COMPACT).contains(&self.ty()) {
             ((self.ty() - PACKED) >> 3).to_le_bytes()[0] & 0x7f
         } else {
             0

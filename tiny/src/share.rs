@@ -240,8 +240,8 @@ impl Inst {
 pub(crate) struct Program {
     /// A bound shared by every list of naturals in this program.
     pub(crate) contents: crate::range::Contents,
-    /// The bytes per field in each pointer-free list, by field count.
-    pub(crate) width: [u8; 8],
+    /// The bytes per field in each pointer-free list, by the kind of its records.
+    pub(crate) widths: Vec<u8>,
     borrowed: Vec<Option<u64>>,
     /// The bounds of what each function returns.
     results: Vec<Results>,
@@ -408,8 +408,8 @@ impl Program {
             ssa.ranges[v.index()] = ssa.ranges[p.index()];
         }
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
-            if repr.packed() && repr.pointers() == 0 {
-                repr.compact(self.width[usize::from(repr.stride() / 8)]);
+            if let Some(&bytes) = repr.kind().and_then(|kind| self.widths.get(kind)) {
+                repr.compact(bytes);
             }
             if range.small() && repr.number() {
                 *repr = repr.borrowed();

@@ -53,7 +53,14 @@ pub(super) const LAST: Ty = TRY + END_LIST;
 /// In a finished function, a list with the words of its items side by side. The low
 /// bits have the number of words. The next ones say which words are pointers.
 pub(super) const PACKED: Ty = 0x7800;
-pub(super) const END_PACKED: Ty = PACKED + 0x3ff;
+pub(super) const END_PACKED: Ty = PLAIN + 8 * narrow(KINDS) - 1;
+/// The same with no pointers, once the width of its words is known. The low bits are
+/// the same, and the next two have the power of two of that width.
+pub(super) const COMPACT: Ty = PACKED + 0x400;
+/// The same with no pointers, until then. The bits above the number of words tell
+/// most types of records apart, so that each has a width of its own.
+pub(super) const PLAIN: Ty = COMPACT + 0x20;
+pub(super) const KINDS: usize = 120;
 /// The most words that an item of such a list can have.
 pub(super) const MOST_WORDS: usize = 7;
 const _: () = assert!(LAST < PACKED);
@@ -443,7 +450,11 @@ impl Types {
         for (i, &word) in flat.words[..flat.width.into()].iter().enumerate() {
             pointers |= Ty::from(self.points(word, item, last)?) << i;
         }
-        Some(PACKED + Ty::from(flat.width) + (pointers << 3))
+        let start = match pointers {
+            0 => PLAIN + rows % narrow(KINDS) * 8,
+            _ => PACKED + (pointers << 3),
+        };
+        Some(start + Ty::from(flat.width))
     }
     /// Whether a word of an item has pointers.
     fn points(&mut self, word: Word, item: Ty, last: bool) -> Option<bool> {
