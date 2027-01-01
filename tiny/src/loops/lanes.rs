@@ -2,12 +2,14 @@
 //!
 //! Before a step, test that the next ones would all take the same path. An index
 //! grows by one on each step, so its first or its last value decides for all.
-//! If a test fails, the loop does one step as before.
+//! They also say how many more steps are safe, so a loop inside does those without
+//! a test of its own. If a test fails, the outer loop does one step as before.
 use super::{Loops, narrow, wide};
 use crate::{
     check::{BYTES, F64, TEXT, item, list_of, payload},
     ssa::{Bin, Block, BlockId, End, Inst, Repr, Ssa, Val},
 };
+use std::ops::Range;
 
 /// How a value differs between the steps.
 #[derive(Clone, Copy)]
@@ -42,12 +44,41 @@ struct Parts {
     /// Each test, and where the code before it ends.
     tests: Vec<(usize, Val)>,
     code: Vec<(Val, Inst)>,
+    /// The indices that have to stay below something, and how many times all of them
+    /// can grow by one before a test fails.
+    bounded: Vec<Val>,
+    room: Option<Val>,
+    /// Words in the last lane that can wrap.
+    wraps: Vec<Val>,
     /// Indices, and what they are in the last lane.
     ends: Vec<(Val, Val)>,
     body: Vec<(Val, Inst)>,
     /// Each list and index that the body reads or writes.
     reads: Vec<(Val, Val)>,
     stores: Vec<(Val, Val)>,
+}
+
+/// The loop inside that repeats the new step.
+struct Steps {
+    params: Range<u32>,
+    test: Val,
+    /// The parameters that change: at first, after a step, and at the end with all others.
+    enter: Vec<Val>,
+    next: Vec<Val>,
+    exit: Vec<Val>,
+}
+
+/// The code of that loop.
+struct Inner {
+    code: Vec<(Val, Inst)>,
+    /// Each value that changes, and what it is in the loop.
+    moved: Vec<(Val, Val)>,
+}
+
+impl Inner {
+    fn to(&self, v: Val) -> Val {
+        self.moved.iter().find(|m| m.0 == v).map_or(v, |m| m.1)
+    }
 }
 
 struct Widen<'a> {
@@ -110,7 +141,8 @@ impl Widen<'_> {
         self.step(path)?;
         self.useful().then_some(())?;
         let args = self.after(&block, next)?;
-        self.splice(&block, args);
+        let steps = self.steps(&block, index, &args)?;
+        self.splice(&block, steps);
         Some(())
     }
 
@@ -373,6 +405,26 @@ impl Widen<'_> {
         end
     }
 
+    /// Test that something stays below a limit that doesn't change.
+    fn below(&mut self, op: Bin, end: Val, limit: Val) {
+        self.test(op, end, limit);
+        self.limit(op, end, limit);
+    }
+
+    /// Count how many more steps keep an index below a limit.
+    fn limit(&mut self, op: Bin, end: Val, limit: Val) {
+        let mut room = self.scalar(Inst::Binary(Bin::Sub, limit, end), Repr::WORD);
+        if op == Bin::Le {
+            let one = self.number(1);
+            room = self.scalar(Inst::Binary(Bin::Add, room, one), Repr::WORD);
+        }
+        if let Some(old) = self.parts.room {
+            room = self.scalar(Inst::Binary(Bin::Min, old, room), Repr::WORD);
+        }
+        self.parts.room = Some(room);
+        self.parts.bounded.push(end);
+    }
+
     fn test(&mut self, op: Bin, a: Val, b: Val) {
         let test = self.scalar(Inst::Binary(op, a, b), Repr::BOOL);
         self.parts.tests.push((self.parts.code.len(), test));
@@ -387,17 +439,22 @@ impl Widen<'_> {
             (_, Same(a), Same(b))
             | (_, Step(a), Step(b))
             | (Bin::Ge | Bin::Gt, Step(a), Same(b))
-            | (Bin::Lt | Bin::Le, Same(a), Step(b)) => (op, a, b),
-            (Bin::Lt | Bin::Le, Step(a), Same(b)) => (op, self.ahead(a), b),
-            (Bin::Ge | Bin::Gt, Same(a), Step(b)) => (op, a, self.ahead(b)),
-            (Bin::Ne, Step(a), Same(b)) if self.constant(b) == Some(0) => (Bin::Gt, a, b),
-            // Usually the index hasn't got there yet.
-            (Bin::Ne, Step(a), Same(b)) | (Bin::Ne, Same(b), Step(a)) => {
-                (Bin::Lt, self.ahead(a), b)
+            | (Bin::Lt | Bin::Le, Same(a), Step(b)) => {
+                self.test(op, a, b);
+                return Some(());
             }
+            (Bin::Ne, Step(a), Same(b)) if self.constant(b) == Some(0) => {
+                self.test(Bin::Gt, a, b);
+                return Some(());
+            }
+            (Bin::Lt | Bin::Le, Step(a), Same(b)) => (op, a, b),
+            (Bin::Ge, Same(a), Step(b)) => (Bin::Le, b, a),
+            // Usually the index hasn't got there yet.
+            (Bin::Ne, Step(a), Same(b)) | (Bin::Gt | Bin::Ne, Same(b), Step(a)) => (Bin::Lt, a, b),
             _ => return None,
         };
-        self.test(op, a, b);
+        let end = self.ahead(a);
+        self.below(op, end, b);
         Some(())
     }
 
@@ -507,20 +564,25 @@ impl Widen<'_> {
         let small = |v| self.constant(v).is_some_and(|n| u32::try_from(n).is_ok());
         let near = op == Bin::Add && self.resolve(from[0]) == a && small(self.resolve(from[1]));
         if repr == Repr::WORD && !near {
-            // A sum of words can wrap between the lanes.
-            let end = self.ahead(v);
-            self.test(Bin::Le, v, end);
+            self.grows(v);
         } else if repr.wraps() && repr != Repr::WORD {
             return None;
         }
         Some(Step(v))
     }
 
+    /// Test that a sum of words doesn't wrap between the lanes.
+    fn grows(&mut self, v: Val) {
+        let end = self.ahead(v);
+        self.test(Bin::Le, v, end);
+        self.parts.wraps.push(end);
+    }
+
     /// An index that `min` or `max` doesn't change, which a test checks.
     fn within(&mut self, op: Bin, a: Val, b: Val) -> Lane {
         if op == Bin::Min {
             let end = self.ahead(a);
-            self.test(Bin::Le, end, b);
+            self.below(Bin::Le, end, b);
         } else {
             self.test(Bin::Ge, a, b);
         }
@@ -579,10 +641,95 @@ impl Widen<'_> {
         }
     }
 
+    /// How many more steps are safe. A word without another limit still can't wrap.
+    fn room(&mut self) -> Option<Val> {
+        for end in std::mem::take(&mut self.parts.wraps) {
+            if !self.parts.bounded.contains(&end) {
+                let most = self.scalar(Inst::Num(-1), Repr::WORD);
+                self.limit(Bin::Lt, end, most);
+            }
+        }
+        self.parts.room
+    }
+
+    /// Repeat the new step for as long as the tests would hold. `args` are the
+    /// parameters after one step.
+    fn steps(&mut self, header: &Block, index: Val, args: &[Val]) -> Option<Steps> {
+        let Step(index) = self.lane(index) else {
+            return None;
+        };
+        let first = narrow(self.f.repr.len());
+        let (mut moved, mut enter, mut next) = (vec![], vec![], vec![]);
+        for (p, &arg) in header.params().zip(args) {
+            if arg != p {
+                moved.push((p, self.fresh(self.f.repr[p.index()])));
+                enter.push(p);
+                next.push(arg);
+            }
+        }
+        let params = first..narrow(self.f.repr.len());
+        let mut inner = Inner {
+            code: vec![],
+            moved,
+        };
+        let counter = inner.to(index);
+        let exit = header.params().map(|p| inner.to(p)).collect();
+        for (v, inst) in std::mem::take(&mut self.parts.body) {
+            self.place(&mut inner, v, inst);
+        }
+        for v in &mut next {
+            *v = self.reach(&mut inner, *v);
+        }
+        self.parts.body = inner.code;
+        let room = self.room()?;
+        let end = self.scalar(Inst::Binary(Bin::Add, index, room), Repr::WORD);
+        let test = self.scalar(Inst::Binary(Bin::Lt, counter, end), Repr::BOOL);
+        Some(Steps {
+            params,
+            test,
+            enter,
+            next,
+            exit,
+        })
+    }
+
+    /// Append an instruction to the inner loop after those that it needs.
+    fn place(&mut self, inner: &mut Inner, v: Val, mut inst: Inst) {
+        inst.rename(|x| self.reach(inner, x));
+        inner.code.push((v, inst));
+    }
+
+    /// The value in the inner loop. Compute an index just before its first use.
+    fn reach(&mut self, inner: &mut Inner, v: Val) -> Val {
+        let known = inner.to(v);
+        let found = self.parts.code.iter().find(|c| c.0 == v);
+        let Some(&(_, mut inst)) = found.filter(|_| known == v) else {
+            return known;
+        };
+        let mut changes = false;
+        inst.rename(|x| {
+            let new = self.reach(inner, x);
+            changes |= new != x;
+            new
+        });
+        if !changes {
+            return v;
+        }
+        // The first step has tested that a difference isn't negative.
+        let repr = match inst {
+            Inst::Binary(Bin::Sub, ..) => Repr::WORD,
+            _ => self.f.repr[v.index()],
+        };
+        let new = self.fresh(repr);
+        inner.code.push((new, inst));
+        inner.moved.push((v, new));
+        new
+    }
+
     /// Put the tests and the new step between the header and the old step. Each
     /// failed test needs a block of its own, because the arm of a branch can't be
     /// a join. Both steps go to a new block after the loop, which jumps back.
-    fn splice(&mut self, header: &Block, args: Vec<Val>) {
+    fn splice(&mut self, header: &Block, steps: Steps) {
         let (f, at, last) = (&mut *self.f, self.header + 1, self.last);
         let Parts {
             tests,
@@ -590,32 +737,32 @@ impl Widen<'_> {
             mut body,
             ..
         } = std::mem::take(&mut self.parts);
-        let single = at + 2 * tests.len() + 1;
+        let inner = at + tests.len() + 1;
+        let single = inner + 3 + tests.len();
         let back = BlockId::new(last + 1 + single - at);
         renumber(f, at, last, single - at);
+        let ready = narrow(code.len());
         code.append(&mut body);
         let start = f.blocks[at].code.start;
-        let added = narrow(code.len());
-        let mut blocks = Vec::with_capacity(single - at);
-        let mut from = start;
-        let mut block = |to, end| {
-            let code = from..to;
-            from = to;
-            blocks.push(Block {
-                params: 0..0,
-                code,
-                end,
-            });
+        let (before, added) = (start + ready, start + narrow(code.len()));
+        let mut blocks: Vec<Block> = Vec::with_capacity(single - at);
+        let mut block = |params, to, end| {
+            let code = blocks.last().map_or(start, |b| b.code.end)..to;
+            blocks.push(Block { params, code, end });
         };
         for (i, &(end, test)) in tests.iter().enumerate() {
-            let other = BlockId::new(at + tests.len() + 1 + i);
-            let next = BlockId::new(at + i + 1);
-            block(start + narrow(end), End::Branch(test, next, other));
+            let [next, other] = [at + i + 1, inner + 3 + i].map(BlockId::new);
+            block(0..0, start + narrow(end), End::Branch(test, next, other));
         }
-        block(start + added, End::Jump(back, f.arguments(args)));
-        let none = f.arguments([]);
+        let [repeat, step, done] = [0, 1, 2].map(|n| BlockId::new(inner + n));
+        let enter = End::Jump(repeat, f.arguments(steps.enter));
+        block(0..0, before - 1, enter);
+        block(steps.params, before, End::Branch(steps.test, step, done));
+        block(0..0, added, End::Jump(repeat, f.arguments(steps.next)));
+        block(0..0, added, End::Jump(back, f.arguments(steps.exit)));
+        let other = End::Jump(BlockId::new(single), f.arguments([]));
         for _ in &tests {
-            block(start + added, End::Jump(BlockId::new(single), none));
+            block(0..0, added, other);
         }
         insert(f, at, code);
         let back = again(f, header, self.header, last);
