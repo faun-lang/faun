@@ -2378,6 +2378,7 @@ main!(host) -> (
         "xs.map(|x| x * 0.5)",
         "xs.map2(xs.drop(1), |x, y| x - y)",
         "List.range(n).map(|k| if k >= 1 & k + 1 < n then at(xs, k - 1) + at(xs, k + 1) else 1.0)",
+        "List.range(n).map(|k| at(xs, k.min(n - 1)) - at(xs, (k + 2).min(n - 1).max(3)))",
         "[xs.fold((0.0, 1.0), |(sum, place), x| (sum + x / place, place + 1.0))].map(|(sum, _)| sum)",
     ] {
         assert!(vectors(step), "{step}");

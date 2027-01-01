@@ -1028,7 +1028,8 @@ vector of four doubles in place of each double.
 First it tests that all four steps would take the usual path through the loop. The
 index grows by 1 in each step, so its first or last value decides a comparison for
 all of them. If a test fails, for example near the end of a list or the edge of a grid,
-the loop does one step as before and then tries again.
+the loop does one step as before and then tries again. An index such as
+`x.min(width - 1)` gets a test that all four are within the limit.
 
 A loop over bytes does 16 at once, in lanes of 16 bits. `U8.wrap((x.to_nat() * 3 + y.to_nat()) / 4)`
 computes with naturals of any size, so the pass keeps the largest number that

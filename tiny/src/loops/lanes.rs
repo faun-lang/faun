@@ -491,6 +491,9 @@ impl Widen<'_> {
                 return Some(Same(self.scalar(Inst::Binary(op, a, b), repr)));
             }
             (Bin::Add, (Step(a), Same(b)) | (Same(a), Step(b))) => (a, b),
+            (Bin::Min | Bin::Max, (Step(a), Same(b)) | (Same(b), Step(a))) => {
+                return Some(self.within(op, a, b));
+            }
             (Bin::To, (Step(a), _)) => (a, a),
             (Bin::Sub, (Step(a), Same(b))) if repr == Repr::NAT => {
                 // A smaller number would give zero more than once.
@@ -511,6 +514,17 @@ impl Widen<'_> {
             return None;
         }
         Some(Step(v))
+    }
+
+    /// An index that `min` or `max` doesn't change, which a test checks.
+    fn within(&mut self, op: Bin, a: Val, b: Val) -> Lane {
+        if op == Bin::Min {
+            let end = self.ahead(a);
+            self.test(Bin::Le, end, b);
+        } else {
+            self.test(Bin::Ge, a, b);
+        }
+        Step(a)
     }
 
     /// Arithmetic with numbers that fit 16 bits, whatever type they have.
