@@ -31,6 +31,7 @@ import system {
   control!,
   poller!,
   Poller.*,
+  Socket.*,
   signal_mask!,
   signal_fd!,
   sleep!,
@@ -89,6 +90,9 @@ export {
   open_poller!,
   close_poller!,
   polled!,
+  receive_waiting!,
+  receive_numbered!,
+  has_short_reads,
   register!,
   register_input!,
   register_event!,
@@ -480,6 +484,18 @@ registered!(poller, number, event) -> outcome(poller.watch!(1, number, event)) i
 # requires room for 64 events of twelve bytes each.
 changes! : (Queue, Nat) => List(Change)
 changes!(watcher, nanoseconds) -> polled!(poller_of(watcher), nanoseconds)
+
+# Reads from a stream of a connection, once there is something to read.
+receive_waiting! : (Handle, Nat) => (List(U8), Nat)
+receive_waiting!(handle, count) -> handle.read!([], count)
+
+# The same by the number of the handle, without waiting.
+receive_numbered! : (Nat, Nat) => (List(U8), Nat)
+receive_numbered!(number, count) -> Socket(U32.wrap(number)).receive_now!([], count)
+
+# Whether a read of less than was asked for means that there is no more.
+has_short_reads : Bool
+has_short_reads = True
 
 polled! : (Poller, Nat) => List(Change)
 polled!(poller, nanoseconds) -> (

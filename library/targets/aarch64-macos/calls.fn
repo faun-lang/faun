@@ -73,6 +73,9 @@ export {
   open_poller!,
   close_poller!,
   polled!,
+  receive_waiting!,
+  receive_numbered!,
+  has_short_reads,
   register!,
   register_input!,
   changes!,
@@ -537,6 +540,25 @@ changes!(BesideWindows(kqueue, waker, keys), nanoseconds) -> (
 window_change : U64 -> Change
 window_change(key) ->
   {key, is_readable: True, is_writable: False, is_ended: False, is_urgent: False}
+
+# Reads from a stream of a connection, once there is something to read.
+receive_waiting! : (Handle, Nat) => (List(U8), Nat)
+receive_waiting!(handle, count) -> (
+  (bytes, result) = handle.read!([], count)
+  if outcome(result) is Error(code) & is_waiting(code) then (
+    handle.wait_readable!()
+    receive_waiting!(handle, count)
+  ) else (bytes, result)
+)
+
+# The same by the number of the handle, without waiting, as no socket waits here.
+receive_numbered! : (Nat, Nat) => (List(U8), Nat)
+receive_numbered!(number, count) -> Stream(U32.wrap(number)).read!([], count)
+
+# Whether a read of less than was asked for means that there is no more. Darwin ends a
+# read early where the peer marked a byte as urgent, and does not say so.
+has_short_reads : Bool
+has_short_reads = False
 
 polled! : (Poller, Nat) => List(Change)
 polled!(poller, nanoseconds) -> (

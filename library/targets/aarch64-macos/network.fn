@@ -26,17 +26,16 @@ import shared.streams {filled, write_everything!, write_every_piece!}
 import tasks {
   take_turn!,
   may_go_on!,
-  or_alone!,
   wait_readable!,
   wait_writable!,
-  wait_unread!,
   forget_number!,
   wait_for_stop!,
   sleep_for!,
   within!,
   first_pretended,
-  performed!,
+  receive!,
   returned!,
+  Answer.*,
   Call.*,
 }
 import shared.lines {
@@ -141,25 +140,6 @@ closing!(handle) -> (
 
 # How a stream reads and writes. No operation of a socket waits here, so each is tried
 # first, and what would wait waits by `poll`, or in a task while others go on.
-
-receive_in_turn! : (Handle, Nat) => Result(Chunk, ReceiveError)
-# Darwin ends a read early where the peer marked a byte as urgent, and does not say so. So
-# a read of less than was asked for does not mean that there is no more.
-receive_in_turn!(socket, count) -> (
-  (bytes, result) = read_now!(socket, count)
-  outcome(result) is (
-    Error(code) if is_waiting(code) then (
-      wait_readable!(socket)?
-      receive_in_turn!(socket, count)
-    )
-    read then filled(bytes, read.map_error(receive_error))
-  )
-)
-
-read_now! : (Handle, Nat) => (List(U8), Nat)
-read_now!(socket, count) ->
-  if is_pretended(socket) then performed!(ReadCall(number(socket), count))
-  else socket.read!([], count)
 
 send_in_turn! : (Handle, List(U8)) => Result(Nat, SendError)
 send_in_turn!(socket, bytes) -> (
@@ -483,9 +463,9 @@ TcpStream : [TcpStream(Handle)].(
   # The wait has no time limit. To set one, call this in `MonotonicClock.within!`.
   read_some! : (TcpStream, Nat) => Result(Chunk, ReceiveError)
   read_some!(_, 0) -> Ok(Data([]))
-  read_some!(TcpStream(socket), count) -> (
-    or_alone!(wait_unread!(socket), |_| {})?
-    receive_in_turn!(socket, count.min(longest_read))
+  read_some!(TcpStream(socket), count) -> receive!(socket, count.min(longest_read)) is (
+    Did(bytes, result) then filled(bytes, outcome(result).map_error(receive_error))
+    _ then Error(Stopped)
   )
 
   # Writes a prefix of the bytes and returns the number written.

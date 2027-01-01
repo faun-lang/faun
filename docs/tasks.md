@@ -107,6 +107,7 @@ Step(ask, answer) : [
   Until(U64, Task(answer)),
   Readable(U32, Task(answer)),
   Writable(U32, Task(answer)),
+  Receive(U32, Nat, Task(answer)),
 ]
 ```
 
@@ -119,10 +120,10 @@ A library function that waits first tries to pause. `pause_task!` returns its se
 argument when no task is running, and the function then blocks in the system call:
 
 ```ruby ignore
-read_some!(TcpStream(socket), count) -> wait_unread!(socket) is (
-  Error(Alone) then socket.read!([], count)
+write_some!(TcpStream(socket), bytes) -> take_turn!({}) is (
+  Error(Alone) then outcome(socket.write!(bytes)).map_error(send_error)
   Error(Stopped) then Error(Stopped)
-  Ok(_) then receive_in_turn!(socket, count)
+  Ok(_) then send_in_turn!(socket, bytes)
 )
 ```
 
@@ -141,6 +142,9 @@ In a task the body does not run. The task pauses with `Until(time, task)`, and `
 returns what the loop resumes it with. A request that is passed a handle has its number
 in `Step`, since the task keeps the handle. Only a target's package can declare one.
 Some waits are not requests yet and use `pause_task!`.
+
+`receive!` is a request for a whole read. The loop reads once there is something to read,
+and resumes the task with the bytes.
 
 The Barb pass [pausing.rs](../src/barb/src/pausing.rs) splits a function at each call that
 can pause. The rest of the function becomes a value, with a tag for the place and the

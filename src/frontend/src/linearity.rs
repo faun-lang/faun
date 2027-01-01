@@ -158,6 +158,8 @@ struct Facts<'a> {
     /// For each function, a bit for each parameter that it consumes if it's a target's
     /// routine.
     uses_up: Vec<u32>,
+    /// The functions that are a request where a task calls them.
+    requests: HashMap<Symbol, Symbol>,
     /// The first close method declared for each spelling, before checking its type.
     close_methods: HashMap<&'a str, &'a crate::typed::Function>,
     carries: RefCell<HashMap<Type, bool>>,
@@ -200,6 +202,7 @@ impl<'a> Facts<'a> {
                 .map(|(at, function)| (&function.key, at))
                 .collect(),
             uses_up,
+            requests: declared.requests(),
             carries: RefCell::default(),
             list_nil: prelude.list_nil,
             list_cons: prelude.list_cons,
