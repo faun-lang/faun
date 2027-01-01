@@ -1,8 +1,9 @@
-//! Four doubles at a time, in the registers for doubles.
-use super::{Bin, Code, Val, homes::Loc, x86::Rm};
+//! Several items at a time, in the registers for doubles.
+use super::{Bin, Code, RAX, Val, homes::Loc, x86::Rm};
+use faun_tiny::ssa::Repr;
 
 const PLAIN: u8 = 1;
-const BROADCAST: u8 = 2;
+const WIDEN: u8 = 2;
 const IMMEDIATE: u8 = 3;
 
 impl Code {
@@ -54,7 +55,11 @@ impl Code {
         let home = self.homes.loc(v);
         let to = Self::double(home, 0);
         self.keep_vector(home);
-        self.avx(true, 0x66, (PLAIN, 0x10), to, 0, from);
+        if self.homes.ty(v) == Repr::SHORTS {
+            self.avx(true, 0x66, (WIDEN, 0x30), to, 0, from);
+        } else {
+            self.avx(true, 0x66, (PLAIN, 0x10), to, 0, from);
+        }
     }
 
     /// Put a result in its slot if it has no register.
@@ -66,7 +71,16 @@ impl Code {
 
     pub(super) fn store_vector(&mut self, v: Val, to: Rm) {
         let home = self.homes.loc(v);
-        self.avx(true, 0x66, (PLAIN, 0x11), Self::double(home, 0), 0, to);
+        let x = Self::double(home, 0);
+        if self.homes.ty(v) == Repr::SHORTS {
+            // Put the bytes of both halves side by side.
+            self.avx(false, 0xf3, (PLAIN, 0x7f), 1, 0, to);
+            self.avx(false, 0x66, (PLAIN, 0x67), 1, x, Rm::Reg(1));
+            self.put([1]);
+            self.avx(true, 0x66, (IMMEDIATE, 0x39), x, 0, Rm::Reg(1));
+        } else {
+            self.avx(true, 0x66, (PLAIN, 0x11), x, 0, to);
+        }
         if let Loc::Slot(_) = home {
             self.avx(true, 0x66, (PLAIN, 0x10), 0, 0, self.rm(home));
         }
@@ -77,9 +91,13 @@ impl Code {
         if !self.homes.vector(v) {
             return self.add_lanes(a, b, v);
         }
+        let shorts = self.homes.ty(v) == Repr::SHORTS;
         let [a, b, home] = [a, b, v].map(|v| self.homes.loc(v));
         let out = Self::double(home, 0);
         self.keep_vector(home);
+        if shorts {
+            return self.shorts(op, a, b, out);
+        }
         let opcode = match op {
             Bin::Add => 0x58,
             Bin::Mul => 0x59,
@@ -87,7 +105,7 @@ impl Code {
             Bin::Div => 0x5e,
             _ => {
                 let from = Self::double_source(a);
-                self.avx(true, 0x66, (BROADCAST, 0x19), out, 0, self.rm(from));
+                self.avx(true, 0x66, (WIDEN, 0x19), out, 0, self.rm(from));
                 return self.copy(from, a);
             }
         };
@@ -99,6 +117,41 @@ impl Code {
             Self::double(a, 1),
             self.rm(b),
         );
+        self.reload(a);
+    }
+
+    fn shorts(&mut self, op: Bin, a: Loc, b: Loc, out: u8) {
+        let x = Self::double(a, 1);
+        let instruction = match op {
+            Bin::Shl | Bin::Shr => {
+                let Loc::Num(n) = b else {
+                    unreachable!("a shift by a constant")
+                };
+                self.put([n.to_le_bytes()[0]]);
+                let kind = if op == Bin::Shl { 6 } else { 2 };
+                self.avx(true, 0x66, (PLAIN, 0x71), kind, out, Rm::Reg(x));
+                return self.reload(a);
+            }
+            Bin::Add => (PLAIN, 0xfd),
+            Bin::Sub => (PLAIN, 0xd9), // stops at zero
+            Bin::Mul => (PLAIN, 0xd5),
+            Bin::And => (PLAIN, 0xdb),
+            Bin::Or => (PLAIN, 0xeb),
+            Bin::Xor => (PLAIN, 0xef),
+            Bin::Min => (WIDEN, 0x3a),
+            Bin::Max => (WIDEN, 0x3e),
+            _ => {
+                self.avx(true, 0x66, (WIDEN, 0x79), out, 0, Rm::Reg(0));
+                self.avx(false, 0x66, (PLAIN, 0x6e), 0, 0, Rm::Reg(RAX));
+                return self.copy(Loc::Reg(RAX), a);
+            }
+        };
+        self.avx(true, 0x66, instruction, out, x, self.rm(b));
+        self.reload(a);
+    }
+
+    /// Get the first operand from its slot if it has no register.
+    fn reload(&mut self, a: Loc) {
         if let Loc::Slot(_) = a {
             self.avx(true, 0x66, (PLAIN, 0x10), 1, 0, self.rm(a));
         }

@@ -177,6 +177,48 @@ impl Ssa {
     }
 }
 
+/// Whether an instruction with a vector has the right types, or `None` without one.
+fn vector(f: &Ssa, v: Val, inst: Inst) -> Option<bool> {
+    let repr = |x: Val| f.repr[x.index()];
+    let mut vector = v != Val::NONE && repr(v).lane().is_some();
+    inst.inputs(&f.operands, |x| vector |= repr(x).lane().is_some());
+    if !vector {
+        return None;
+    }
+    let index = |x| fits(f.ty(x), INDEX);
+    let items = |list, x: Val| {
+        let t = f.ty(list);
+        let t = payload(t).unwrap_or(t);
+        match repr(x) {
+            Repr::SHORTS => matches!(t, BYTES | TEXT),
+            x => item(t) == x.lane().map(Repr::ty),
+        }
+    };
+    Some(match inst {
+        Inst::Read(list, at, field) => field == 0 && index(at) && items(list, v),
+        Inst::Store(list, at, x, field) => field == 0 && index(at) && items(list, x),
+        Inst::Binary(Bin::To, a, _) if repr(v) == Repr::SHORTS => index(a),
+        Inst::Binary(Bin::To, a, _) => repr(v).lane() == Some(repr(a)),
+        // The sum of a number and every lane, in order.
+        Inst::Binary(Bin::Add, a, b) if repr(v) == Repr::DOUBLE => {
+            repr(a) == Repr::DOUBLE && repr(b) == Repr::DOUBLES
+        }
+        Inst::Binary(Bin::Shl | Bin::Shr, a, b) => {
+            repr(v) == Repr::SHORTS && repr(a) == repr(v) && index(b)
+        }
+        Inst::Binary(op, a, b) => {
+            let allowed = match op {
+                Bin::Add | Bin::Sub | Bin::Mul => true,
+                Bin::Div => repr(v) == Repr::DOUBLES,
+                Bin::Min | Bin::Max | Bin::And | Bin::Or | Bin::Xor => repr(v) == Repr::SHORTS,
+                _ => false,
+            };
+            allowed && repr(a) == repr(v) && repr(b) == repr(v)
+        }
+        _ => false,
+    })
+}
+
 impl Program {
     // The builder emits forward edges and structured loops. Intersect
     // incoming definitions at joins. Every back edge must preserve all
@@ -357,27 +399,8 @@ impl Program {
             let t = f.ty(x);
             item(payload(t).unwrap_or(t))
         };
-        let lane = |x: Val| f.repr[x.index()].lane();
-        let vector = match inst {
-            Inst::Read(list, at, 0) => lane(v).map(|t| (list, at, t)),
-            Inst::Store(list, at, x, 0) => lane(x).map(|t| (list, at, t)),
-            Inst::Binary(op, a, b) if lane(v).is_some() => {
-                let from = if op == Bin::To {
-                    lane(v).unwrap()
-                } else {
-                    f.repr[v.index()]
-                };
-                return matches!(op, Bin::To | Bin::Add | Bin::Sub | Bin::Mul | Bin::Div)
-                    && [a, b].iter().all(|x| f.repr[x.index()] == from);
-            }
-            // The sum of a number and every lane, in order.
-            Inst::Binary(Bin::Add, a, b) if lane(b).is_some() => {
-                return lane(b) == Some(f.repr[a.index()]) && f.ty(a) == f.ty(v);
-            }
-            _ => None,
-        };
-        if let Some((list, at, t)) = vector {
-            return element(list) == Some(t.ty()) && is(at, INDEX);
+        if let Some(fits) = vector(f, v, inst) {
+            return fits;
         }
         match inst {
             // An error is negative in the first word. Any second word is an unused 0.
@@ -2253,6 +2276,41 @@ main!(host) -> (
             instructions.iter().any(|i| matches!(i, Inst::Read(..))),
             repeats == 1
         );
+    }
+}
+
+#[test]
+fn do_sixteen_bytes_at_once() {
+    let vectors = |byte: &str| {
+        let text = format!(
+            "at : (List(U8), Nat) -> Nat
+at(xs, k) -> xs.get(k).ok_or(0).to_nat()
+main!(host) -> (
+  xs = host.args!().flat_map(|arg| arg)
+  n = xs.size()
+  ys = List.range(n).map(|k| {byte})
+  host.exit!(ys.get(n / 2).ok_or(0))
+)"
+        );
+        assert!(verify("main.fn", &text), "{byte}");
+        let program = build("main.fn", &text).unwrap();
+        program.functions.values().any(|f| f.vectors)
+    };
+    for byte in [
+        "U8.wrap((at(xs, k) * 3 + at(xs, k + 1) + 2) / 4)",
+        "U8.wrap((at(xs, k) * 5).min(255) - 7)",
+        "xs.get(k).ok_or(0) ^ 32",
+        "if k > 0 & k + 1 < n then U8.wrap(at(xs, k - 1).max(at(xs, k + 1))) else 0",
+    ] {
+        assert!(vectors(byte), "{byte}");
+    }
+    for byte in [
+        // The product can need 17 bits.
+        "U8.wrap(at(xs, k) * 300 / 256)",
+        "U8.wrap(at(xs, k) / 3)",
+        "if at(xs, k) > 9 then 1 else 0",
+    ] {
+        assert!(!vectors(byte), "{byte}");
     }
 }
 
