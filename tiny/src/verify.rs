@@ -1123,6 +1123,27 @@ main!(h) -> h.exit!(U8.wrap(grow([1], [2], h.args!().size()).sum()))"
 }
 
 #[test]
+fn borrow_the_arguments_of_a_long_function() {
+    // Each list that grows is numbered higher than `xs`, some by 64.
+    for count in 20..28 {
+        let grown = " + make(n).append(n).size()".repeat(count);
+        let text = format!(
+            "make : Nat -> List(Nat)
+make(n) -> if n > 5 then make(n / 2).append(n) else [n]
+long : (List(U8), Nat) -> Nat
+long(xs, n) -> xs.get(n{grown}).ok_or(0).to_nat()
+main!(h) -> (
+  xs = [U8.wrap(h.args!().size())]
+  h.exit!(U8.wrap(long(xs, xs.size()) + long(xs, 7) + xs.size()))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let mut long = program.functions.values().filter(|f| f.repr.len() > 64);
+        assert!(long.any(|f| f.repr[0].is_borrowed()), "{count}");
+    }
+}
+
+#[test]
 fn mutual_tail_calls_need_no_release_afterwards() {
     let text = "first : (List(Nat), Nat) -> Nat
 first(xs, 0) -> xs.size()

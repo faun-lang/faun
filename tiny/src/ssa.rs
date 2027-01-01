@@ -50,6 +50,11 @@ impl Val {
         1u64.wrapping_shl(self.0)
     }
 
+    /// For an exact set of parameters. No other value has a bit.
+    pub(crate) fn parameter(self) -> u64 {
+        1u64.checked_shl(self.0).unwrap_or(0)
+    }
+
     /// Marks an instruction without a result.
     pub const NONE: Self = Self(u32::MAX);
 }
