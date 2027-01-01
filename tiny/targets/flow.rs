@@ -444,9 +444,12 @@ impl Code {
         self.homes.bound(narrow(index));
         let vector = |c: &(Val, Inst)| c.0 != Val::NONE && self.homes.vector(c.0);
         self.vectors = f.vectors && code.iter().any(vector);
-        if self.vectors && matches!(block.end, End::Jump(to, _) if to.index() < index) {
-            // A loop of such steps has one block. This runs when it ends.
-            self.end_vectors();
+        if matches!(block.end, End::Jump(to, _) if to.index() < index) {
+            self.go_on(BlockId::new(index + 1));
+            if self.vectors {
+                // A loop of such steps has one block. This runs when it ends.
+                self.end_vectors();
+            }
         }
         let code = match block.end {
             End::Return(args) => self.leave(f, index, code, f.args(args)),
@@ -752,7 +755,6 @@ impl Code {
 
     // End a loop by testing for its next step. The exit follows this block.
     fn repeat(&mut self, f: &Ssa, index: usize, header: usize, values: &[Val]) {
-        self.go_on(BlockId::new(index + 1));
         let (body, test) = step(f, header);
         let first = f.blocks[header].params().next().unwrap();
         // Values from outside need the same register in the whole loop.
