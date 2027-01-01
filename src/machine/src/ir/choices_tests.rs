@@ -594,6 +594,36 @@ fn chooses_a_number_that_fits_only_where_its_arm_is_taken() {
     assert_chosen(&p, 1);
 }
 
+/// A choice in an arm can test a word that only fits in a bit if the arm is taken.
+#[test]
+fn chooses_by_a_bit_that_fits_only_where_its_arm_is_taken() {
+    let byte = Class::fixed(8);
+    for class in [byte, Class::Word] {
+        let p = of_a_byte(|b, x| {
+            let limit = b.constant(byte, 2);
+            let below = b.compare(Relation::Less, x, limit);
+            b.if_(
+                below,
+                &[class],
+                |b| {
+                    let word = b.convert(Class::Word, x);
+                    let doubled = b.binary(Binary::Add, word, word);
+                    let halved = b.shift(Class::Word, Direction::Down, doubled, 1);
+                    let bit = b.fit_word(Class::fixed(1), halved);
+                    let [nine, five] = [9, 5].map(|number| b.constant(class, number));
+                    let inner = b.select_at(class, bit, nine, five);
+                    b.yield_(&[inner]);
+                },
+                |b| {
+                    let seven = b.constant(class, 7);
+                    b.yield_(&[seven]);
+                },
+            )[0]
+        });
+        assert_chosen(&p, 2);
+    }
+}
+
 /// The sum of two loaded floats counts as unpredictable too.
 #[test]
 fn chooses_between_floats_computed_from_what_was_loaded() {
