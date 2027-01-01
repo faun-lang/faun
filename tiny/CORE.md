@@ -1093,6 +1093,20 @@ the builder checks whether the step reads `s` only for the final addition.
 If so, it keeps the test for zero steps. For a positive count, it emits
 `seed + n * weight(grow(k))`. The two calls can then fuse as usual.
 
+### Folding a list as it grows
+
+In [selected_fields.fn](tests/programs/records/selected_fields.fn),
+`points(n, [])` appends one point per tail call. The next call folds
+those points in the same order. The [inliner](src/inline/streams.rs)
+replaces the list argument with the running sum. At each append it
+computes the fields that the fold reads and adds `p.y` to the sum.
+The caller also reads the length, so the loop counts the points and
+returns both numbers.
+
+The calls must be adjacent in one block. The first must start with an
+empty list, and apart from the length only the fold can read the result.
+Both steps must use simple arithmetic, with no other calls or effects.
+
 ### Repeating a map
 
 In [`n.times(xs, .map(rotate))`](tests/programs/records/repeat_map.fn),

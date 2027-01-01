@@ -41,6 +41,11 @@ impl Functions {
             let (_, Inst::Call(fold, operands)) = f.code[read] else {
                 continue;
             };
+            let tree = f.args(operands)[0];
+            if f.repr[tree.index()].streamable() {
+                self.stream(body, read, fold, tree);
+                continue;
+            }
             if !self.table[fold.index()].recursive {
                 continue;
             }
@@ -48,7 +53,6 @@ impl Functions {
                 uses = f.read_counts();
                 indexed = Some(body);
             }
-            let tree = f.args(operands)[0];
             let Some((build, make, args)) = f.tree_builder(tree, read) else {
                 continue;
             };
@@ -167,12 +171,16 @@ impl Body<'_> {
         })
     }
 
-    pub(super) fn result(self) -> Option<Repr> {
+    pub(super) fn final_value(self) -> Option<Val> {
         let End::Return(args) = self.blocks.last()?.end else {
             return None;
         };
         let &[v] = self.args(args) else { return None };
-        Some(self.repr[v.index()].owned())
+        Some(v)
+    }
+
+    pub(super) fn result(self) -> Option<Repr> {
+        Some(self.repr[self.final_value()?.index()].owned())
     }
 }
 

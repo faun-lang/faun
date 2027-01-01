@@ -18,6 +18,7 @@ mod project;
 mod recurrence;
 mod sizes;
 mod slices;
+mod streams;
 mod trees;
 mod unpack;
 mod unroll;
@@ -252,7 +253,7 @@ pub(crate) struct Functions {
     edges: Vec<(usize, usize)>,
     /// The number that each of them gives, if it's computed while compiling.
     numbers: Vec<Option<i64>>,
-    /// Caller and instruction of each possible tree fold.
+    /// Caller and instruction of each possible tree or list fold.
     trees: Vec<(usize, usize)>,
     arrays: bool,
     projects: bool,
@@ -309,9 +310,12 @@ impl Functions {
                     }
                     self.call(id, to.index(), looping);
                     self.table[to.index()].literals += u32::from(f.passes_text(args));
-                    if let &[tree] = f.args(args)
-                        && f.repr[tree.index()].is_record()
-                        && f.repr.get(v.index()).is_some_and(|r| r.exact())
+                    if let &[x] = f.args(args)
+                        && v != Val::NONE
+                        && ((f.repr[x.index()].is_record() && f.repr[v.index()].exact())
+                            || (i > block.range().start
+                                && matches!(f.code[i - 1],(y, Inst::Call(..)) if x == y)
+                                && f.repr[x.index()].streamable()))
                     {
                         self.trees.push((id, i));
                     }
@@ -1676,6 +1680,11 @@ impl Writer {
             self.position = Some(self.names[slot]);
         }
         self.starts.push(header);
+        self.search_body(header);
+    }
+
+    // Only a counted loop can put its test in the header.
+    fn search_body(&mut self, header: BlockId) {
         self.end(
             End::Jump(BlockId::new(header.index() + 1), Args::default()),
             false,

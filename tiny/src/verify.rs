@@ -2829,10 +2829,43 @@ fn write_over_a_list_that_only_the_loop_needs() {
 }
 
 #[test]
+fn fold_a_list_as_the_recursive_calls_append_to_it() {
+    let points = include_str!("../tests/programs/records/selected_fields.fn");
+    let stores = |text: &str| {
+        let program = build("main.fn", text).unwrap();
+        for f in program.functions.values() {
+            program.function(f).unwrap();
+        }
+        program
+            .functions
+            .values()
+            .any(|f| code(f).iter().any(|op| matches!(op, Inst::Store(..))))
+    };
+    assert!(!stores(points));
+    assert!(!stores(
+        &points
+            .replace("sum + p.y", "sum * 3 + p.z")
+            .replace(" ${ps.size()}", "")
+    ));
+    assert!(stores(
+        &points.replace("total(ps)", "total(ps) + total(ps.reverse())")
+    ));
+    assert!(stores(
+        &points.replace("total(ps)", "if n > 7 then total(ps) else 0")
+    ));
+    assert!(stores(
+        &points.replace("points(n, [])", "points(n, [{x: 2, y: 3, z: 4}])")
+    ));
+}
+
+#[test]
 fn keep_only_the_columns_read_across_calls() {
     let points = include_str!("../tests/programs/records/selected_fields.fn");
     for (sum, stride) in [("p.y", 4), ("p.x + p.z", 8), ("p.x + p.y + p.z", 12)] {
-        let text = points.replace("p.y", sum);
+        // Reversing the points keeps the list between the two calls.
+        let text = points
+            .replace("p.y", sum)
+            .replace("total(ps)", "total(ps.reverse())");
         let program = build("main.fn", &text).unwrap();
         let mut functions = 0;
         for f in program.functions.values() {
