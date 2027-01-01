@@ -264,6 +264,12 @@ impl Code {
             End::Jump(to, _) => self.needs[destination(f, to).index()],
         };
         self.homes.bound(narrow(index));
+        let vector = |c: &(Val, Inst)| c.0 != Val::NONE && self.homes.vector(c.0);
+        self.vectors = f.vectors && code.iter().any(vector);
+        if self.vectors {
+            // A loop of such steps has one block. This runs when it ends.
+            self.end_vectors();
+        }
         let code = match block.end {
             End::Return(args) => self.leave(f, block.range().start, code, f.args(args)),
             End::Branch(test, ..) if let Some(choice) = self.choice.take() => {
@@ -272,11 +278,6 @@ impl Code {
             End::Branch(test, yes, no) => self.branch(code, test, yes, destination(f, no)),
             End::Jump(to, args) => self.leap(f, index, code, destination(f, to), f.args(args)),
         };
-        let vector = |c: &(Val, Inst)| c.0 != Val::NONE && self.homes.vector(c.0);
-        self.vectors = f.vectors && code.iter().any(vector);
-        if self.vectors {
-            self.end_vectors();
-        }
         for i in (0..code.len()).rev() {
             self.homes.reach(block.range().start + i);
             self.instruction(f, code, i);
