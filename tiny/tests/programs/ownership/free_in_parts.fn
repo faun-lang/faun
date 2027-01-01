@@ -1,0 +1,31 @@
+# A large structure is freed in parts, when the program needs memory again.
+
+Tree : [Leaf, Node(Tree, Nat, Str, Tree)]
+
+grow : (Nat, Nat) -> Tree
+grow(0, _) -> Leaf
+grow(depth, n) -> Node(grow(depth - 1, 2 * n), n, "${n}", grow(depth - 1, 2 * n + 1))
+
+total : Tree -> Nat
+total(Leaf) -> 0
+total(Node(left, n, text, right)) -> total(left) + n + text.size() + total(right)
+
+# Each round drops a tree, a list of lists and large numbers.
+round : (Nat, Nat) -> Nat
+round(seed, n) -> (
+  tree = grow(13, seed + n)
+  rows = List.range(3000).map(|i| ["${i + n}", "row", "${i * n}"])
+  numbers = List.range(5000).map(|i| {i, power: (i + 2.pow(70)) * (n + 1)})
+  text = rows.map(|row| row.join("-")).join(",")
+  total(tree) + text.size() + numbers.map(.power).sum() % 1009 + rows.size()
+)
+
+main!(host) -> (
+  host.println!("${List.range(40).fold(7, |seed, n| round(seed % 1000, n))}")
+  kept = grow(14, 1)
+  shared = [kept, grow(3, 2), kept]
+  host.println!("${shared.map(total)}")
+  kept is Node(left, _, _, _) else return host.exit!(1)
+  host.println!("${total(left)} ${round(1, 2)}")
+  host.exit!(0)
+)

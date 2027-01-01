@@ -1163,6 +1163,13 @@ chain takes constant stack space. Values are immutable and a new aggregate can r
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
+`release` stops after 4096 fields or items and puts the rest of the structure
+on a list. An allocation that finds its free list empty frees the next part
+before it takes new memory. A program often drops its largest structures just
+before it exits, and then it never frees most of them. Until the rest is freed,
+what it refers to counts as shared, so an update of a part that
+the program kept can copy it once.
+
 A small allocation takes an object of the same size from a free list. Lists
 have a free list for each power of two bytes, and records for each number of words.
 When the list is empty, the allocator takes a batch of whole objects from
@@ -1172,7 +1179,9 @@ The batch holds a power of two objects and takes at least 1 KiB and less than
 A larger allocation has its own mapping, rounded up to a power of
 two so that a later list of a similar size can use it. Pages that nothing
 touches take no memory. Mappings above 32 MiB go back to the operating
-system.
+system. On Linux, `map_heap` asks for huge pages of 2 MiB, which avoid most page
+faults. If the first one of a mapping isn't there, the program stops asking,
+because Linux would look for room again each time.
 Building with `TINY_STRESS=1` overwrites discarded payloads.
 
 ### Item sizes

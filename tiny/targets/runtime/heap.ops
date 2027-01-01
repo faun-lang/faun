@@ -23,7 +23,12 @@ const RECORD = 0x40000000;
 const WIDE = 0x80000000;
 const FIELDS = 0xffffff;
 # The first free record with no words. One word more is the next list.
-const RECORDS = 1624;
+const RECORDS = 2416;
+# How many structures wait to be freed, then two words for each.
+const PENDING = 2936;
+const PENDING_MAX = 32;
+# How many fields and items `release` looks at before it leaves the rest.
+const PART = 4096;
 # The tag of a large number starts here.
 const NUMBER = 1152921504606846976;
 
@@ -36,15 +41,29 @@ fn reserve(count) {
     if size < 1048576 { size = 1048576; }
     if size < mapped { size = mapped; }
     store(heap + MAPPED, mapped + size);
-    cursor = map(size, 0);
+    cursor = map_heap(size);
     store(heap + LIMIT_ADDRESS, cursor + size);
     store(heap + CURSOR, cursor);
     return cursor;
 }
 
+# Free a part of what waits for it. Then take a value from a list, if it has one.
+fn reclaim(head) {
+    count = load(heap + PENDING);
+    if !count { return 0; }
+    store(heap + PENDING, count - 1);
+    at = heap + PENDING + count * 16;
+    release_part(load(at - 8), load(at));
+    value = load(head);
+    if value { store(head, load(value - 8)); }
+    return value;
+}
+
 # Free values of one size link through the word with the count. Refill an
 # empty list with between one and two KiB, returning its first value.
 cold fn fresh(words) {
+    value = reclaim(heap + RECORDS + words * 8);
+    if value { return value; }
     size = words * 8 + 8;
     bytes = size << (10 - log(size));
     slot = load(heap + CURSOR);
@@ -62,6 +81,8 @@ cold fn fresh(words) {
 }
 
 cold fn fresh_small(size) {
+    value = reclaim(heap + SLOTS + size);
+    if value { return value; }
     bytes = size << (10 - log(size));
     slot = load(heap + CURSOR);
     if bytes > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(bytes >> 3); }
@@ -103,19 +124,19 @@ cold fn fresh_array(count, size) {
 fn large_array(count, size) {
     bits = log((size - 1) | (PAGE / 2)) + 1;
     size = 1 << bits;
-    slot = 0;
+    value = 0;
     if bits <= KEEP_LOG {
         head = heap + LARGE + bits * 8;
-        slot = load(head);
-        if slot { store(head, load(slot + 8)); }
+        value = load(head);
+        if value { store(head, load(value - 8)); } else { value = reclaim(head); }
     }
-    if !slot {
-        slot = map(size, 0);
-        store(slot, size);
+    if !value {
+        value = map_heap(size) + 16;
+        store(value - 16, size);
     }
-    store(slot + 8, 1);
-    store(slot + 16, count);
-    return slot + 16;
+    store(value - 8, 1);
+    store(value, count);
+    return value;
 }
 
 fn discard(value) {
@@ -136,19 +157,11 @@ cold fn discard_large(value) {
         size = load(slot);
     }
     if STRESS { fill(slot + 16, 0xdead, (size - 16) >> 3); }
-    if size <= SMALL_MAX {
-        head = heap + SLOTS + size;
-        store(slot + 8, load(head));
-        store(head, slot + 16);
-        return 0;
-    }
-    if size > (1 << KEEP_LOG) {
-        unmap(slot, size);
-        return 0;
-    }
-    head = heap + LARGE + ctz(size) * 8;
+    if size > (1 << KEEP_LOG) { return unmap(slot, size); }
+    head = heap + SLOTS + size;
+    if size > SMALL_MAX { head = heap + LARGE + ctz(size) * 8; }
     store(slot + 8, load(head));
-    store(head, slot);
+    store(head, slot + 16);
 }
 
 fn manage(list) {
@@ -227,10 +240,18 @@ fn share_rest(value, taken) {
 # which are left. A link to its own parent replaces the count of a list, or in a
 # record the child. The lowest bit of a link is set if it leads to a record, and
 # the bits above an address say which field has the next link.
+#
+# A large structure waits half freed until the program needs memory. A program
+# often drops its largest ones just before it exits, and this saves their time.
 cold fn release(value) {
     kind = load32(value - 4);
     if kind != LIST && kind >> 30 != 1 { return release_other(value, kind); }
-    link = 0;
+    return release_part(value, 0);
+}
+
+fn release_part(value, link) {
+    part = PART;
+    if STRESS { part = 3; }
     while 1 {
         kind = load32(value - 4);
         if kind == LIST { left = load(value); } else { left = kind & FIELDS; }
@@ -245,6 +266,18 @@ cold fn release(value) {
                     store32(value - 4, LIST);
                 }
                 break;
+            }
+            part = part - 1;
+            if !part {
+                count = load(heap + PENDING);
+                if count < PENDING_MAX {
+                    if kind == LIST { store(value, left); }
+                    else { store32(value - 4, kind & ~FIELDS | left); }
+                    at = heap + PENDING + count * 16;
+                    store(at + 8, value);
+                    store(at + 16, link);
+                    return store(heap + PENDING, count + 1);
+                }
             }
             if kind == LIST {
                 at = value + left * 8;
