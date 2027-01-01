@@ -7,5 +7,10 @@ main!(host) -> (
   host.println!(both)
   host.println!(2.5.to_fixed(1))
   host.println!("${2.5.to_fixed(0)} ${(0.0 / 0.0).to_fixed(2)}")
+  # The product of the significand and the power of ten ends at each side of a word.
+  ties = [0.5, 1.5, 2.5, 0.125, 0.375, 0.00048828125, 0.000244140625, 0.0001220703125]
+  host.print_lines!(ties.map(|x| "${x.to_fixed(0)} ${x.to_fixed(2)} ${x.to_fixed(9)}"))
+  large = [4611686018427387904.0, 9223372036854775808.0, 99999.995, 0.9999999999999999]
+  host.print_lines!(large.map(|x| "${x.to_fixed(1)} ${x.to_fixed(2)} ${x.to_fixed(19)}"))
   host.exit!(0)
 )
