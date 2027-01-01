@@ -819,6 +819,12 @@ that counts from zero to a constant, as in `List.range(7).fold(...)` or
 another loop. All the copies together must fit in 100 instructions. The
 loop must also be inside another loop or in a function whose calls repeat,
 because one that runs once saves too little to pay for the copies.
+Arithmetic on only the index and constants doesn't count, because each copy
+has its result.
+
+A loop that can stop early, like `List.range(9).all(|i| f(i))`, sets its index to
+the limit to do so. In the copies that step jumps straight past the last one,
+so nothing tests the index. These copies can take up to 300 instructions.
 
 If the loop reads a short constant list, each copy also has its item as a
 constant. For example, in `offsets.count(|(x, y)| test(x, y))`, both

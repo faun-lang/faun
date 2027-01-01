@@ -2353,6 +2353,35 @@ main!(host) -> host.exit!(U8.wrap(last(host.args!().map(.size()))))"
 }
 
 #[test]
+fn write_out_loops_that_stop() {
+    for (search, steps) in [
+        ("List.range(9).all(|i| xs.get(k + i * 9) != Ok(3))", 9),
+        ("[4, 2, 8].any(|i| xs.get(k + i) == Ok(3))", 3),
+        ("List.range(99).all(|i| xs.get(k + i * 9) != Ok(3))", 1),
+    ] {
+        let text = format!(
+            "test : (List(U8), Nat) -> Bool
+test(xs, k) -> {search}
+main!(host) -> (
+  xs = host.args!().map(|x| U8.wrap(x.size()))
+  host.exit!(U8.wrap(List.range(40).count(|k| test(xs, k))))
+)"
+        );
+        assert!(verify("main.fn", &text));
+        let reads = build("main.fn", &text)
+            .unwrap()
+            .functions
+            .values()
+            .map(|f| {
+                let reads = f.code.iter().filter(|c| matches!(c.1, Inst::Read(..)));
+                reads.filter(|c| f.repr[c.0.index()] == Repr::U8).count()
+            })
+            .max();
+        assert_eq!(reads, Some(steps), "{search}");
+    }
+}
+
+#[test]
 fn decide_checks_in_unrolled_steps() {
     let text = "order = [2, 0, 3, 1]
 word : (List(U32), Nat) -> U32
