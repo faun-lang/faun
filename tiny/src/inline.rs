@@ -497,16 +497,16 @@ impl Functions {
         if !windows {
             self.fill_holes(id, body, emitter);
         }
-        self.pass_on(id, body, emitter);
+        self.pass_on(id, body, open && !f.recursive && !f.framed, emitter);
     }
 
     /// Finish a function whose parameters start with those of another body.
-    fn pass_on(&mut self, id: usize, body: u32, emitter: &mut dyn Emitter) {
+    fn pass_on(&mut self, id: usize, body: u32, storage: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         self.parameter_ranges(wide(body), f.signature);
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
-        self.share.add(id, ssa, emitter);
+        self.share.add(id, ssa, storage, emitter);
     }
 
     /// Unpack from the original body, or from the one just written.

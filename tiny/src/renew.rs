@@ -6,7 +6,7 @@
 //!
 //! A function that builds a tree also takes the memory for a node before it makes the
 //! nodes under it.
-use crate::ssa::{Args, Block, End, Host, Inst, Repr, Ssa, Val};
+use crate::ssa::{Args, Block, End, Host, Inst, REGISTER_ARGUMENTS, Repr, Ssa, Val};
 use std::ops::Range;
 
 /// The most fields that a mask describes.
@@ -25,6 +25,14 @@ enum State {
     Fills,
 }
 
+/// A function that takes its result's storage after its ordinary arguments.
+#[derive(Clone, Copy)]
+struct Destination {
+    arity: usize,
+    words: u8,
+    repr: Repr,
+}
+
 #[derive(Default)]
 pub(crate) struct Renewal {
     /// The instructions that make the new records. Each path has one.
@@ -32,9 +40,84 @@ pub(crate) struct Renewal {
     states: Vec<State>,
     /// The record and the field that each value comes from.
     loads: Vec<(Val, u32)>,
+    accepts: Vec<Option<Destination>>,
+    /// The argument slot and field to read again after a descent.
+    reloads: Vec<(usize, u32)>,
 }
 
 impl Renewal {
+    /// A helper that takes apart a node and always makes a node can fill
+    /// memory that the caller passes. All its callers are still to come.
+    pub(crate) fn offer(&mut self, id: usize, f: &mut Ssa) -> Option<()> {
+        let End::Return(args) = f.blocks.last()?.end else {
+            return None;
+        };
+        let &[out] = f.args(args) else { return None };
+        let repr = f.repr[out.index()].owned();
+        let arity = f.arity();
+        if !repr.is_record()
+            || repr.can_fail()
+            || arity >= REGISTER_ARGUMENTS
+            || !f.repr[..arity].iter().any(|r| r.owned() == repr)
+            || !f.code.iter().any(|c| matches!(c.1, Inst::Renew(..)))
+            || f.code.iter().any(|c| matches!(c.1, Inst::Call(..)))
+        {
+            return None;
+        }
+        let words = self.find(f, 0, f.blocks[0].range().start, repr)?;
+        let x = f.destination(repr);
+        self.loads.clear();
+        self.refill(f, x, 0);
+        if self.accepts.len() <= id {
+            self.accepts.resize(id + 1, None);
+        }
+        self.accepts[id] = Some(Destination { arity, words, repr });
+        Some(())
+    }
+
+    /// When the caller has no old node, arrange for fresh memory instead.
+    /// Insert from the end so that the earlier calls and fields keep their numbers.
+    pub(crate) fn destinations(&mut self, f: &mut Ssa) {
+        if self.accepts.is_empty() {
+            return;
+        }
+        for i in (0..f.blocks.len()).rev() {
+            for at in f.blocks[i].range().rev() {
+                let Inst::Call(id, args) = f.code[at].1 else {
+                    continue;
+                };
+                let Some(&Some(place)) = self.accepts.get(id.index()) else {
+                    continue;
+                };
+                if args.len() == place.arity {
+                    let x = f.make_room(i, at);
+                    f.code[at].1 = Inst::Space(place.words);
+                    f.repr[x.index()] = place.repr;
+                    supply(f, at + 1, x);
+                } else {
+                    self.reload(f, i, at, args);
+                }
+            }
+        }
+        self.reloads.clear();
+    }
+
+    /// Save only the node over the recursive call. Its other fields still
+    /// have the values the next call needs.
+    fn reload(&self, f: &mut Ssa, i: usize, at: usize, args: Args) {
+        let x = *f.args(args).last().unwrap();
+        for &(from, field) in &self.reloads {
+            if args.range().contains(&from) {
+                let y = f.operands[from];
+                let fresh = f.make_room(i, at);
+                f.code[at].1 = Inst::Field(x, field);
+                f.repr[fresh.index()] = f.repr[y.index()];
+                f.ranges[fresh.index()] = f.ranges[y.index()];
+                f.operands[from] = fresh;
+            }
+        }
+    }
+
     pub(crate) fn run(&mut self, ssa: &mut Ssa) {
         self.loads.clear();
         for i in 0..ssa.blocks.len() {
@@ -49,7 +132,7 @@ impl Renewal {
                     && !repr.can_fail()
                     && let Some(words) = self.find(ssa, i, at + 1, repr)
                 {
-                    let kept = self.refill(ssa, x);
+                    let kept = self.refill(ssa, x, taken);
                     ssa.code[at].1 = Inst::Renew(x, taken, numbers, kept, words);
                 }
             }
@@ -64,7 +147,7 @@ impl Renewal {
         let Some(repr) = ssa.code.iter().filter_map(|c| given(ssa, c)).find(certain) else {
             return;
         };
-        if ssa.blocks.len() > BLOCKS || record(ssa, 0..ssa.code.len(), repr).is_none() {
+        if ssa.blocks.len() > BLOCKS || record(ssa, 0..ssa.code.len(), repr, &[]).is_none() {
             return;
         }
         for i in 0..ssa.blocks.len() {
@@ -76,7 +159,7 @@ impl Renewal {
                     *to += usize::from(*to >= at);
                 }
                 self.loads.clear();
-                self.refill(ssa, x);
+                self.refill(ssa, x, 0);
                 return;
             }
         }
@@ -111,7 +194,7 @@ impl Renewal {
         self.records.clear();
         self.states.clear();
         let own = at..ssa.blocks[i].range().end;
-        if let Some((at, words)) = record(ssa, own, repr) {
+        if let Some((at, words)) = record(ssa, own, repr, &self.accepts) {
             self.records.push(at);
             return Some(words);
         }
@@ -126,7 +209,7 @@ impl Renewal {
                 continue;
             }
             if b != i
-                && let Some((at, words)) = record(ssa, block.range(), repr)
+                && let Some((at, words)) = record(ssa, block.range(), repr, &self.accepts)
             {
                 if size.replace(words).is_some_and(|size| size != words) {
                     return None;
@@ -156,8 +239,7 @@ impl Renewal {
         leaves
     }
 
-    /// Make the records in the memory of `x`, which has some of the fields already.
-    fn refill(&mut self, ssa: &mut Ssa, x: Val) -> u16 {
+    fn fields(&mut self, ssa: &Ssa) {
         if self.loads.is_empty() {
             self.loads.resize(ssa.repr.len(), (Val::NONE, 0));
             for block in &ssa.blocks {
@@ -168,8 +250,29 @@ impl Renewal {
                 }
             }
         }
+    }
+
+    /// Make the records in the memory of `x`, which has some of the fields already.
+    fn refill(&mut self, ssa: &mut Ssa, x: Val, taken: u16) -> u16 {
+        self.fields(ssa);
         let mut all = 0;
         for &at in &self.records {
+            if let Inst::Call(id, args) = ssa.code[at].1 {
+                let words = self.accepts[id.index()].unwrap().words;
+                for (slot, &y) in (ssa.operands.len()..).zip(ssa.args(args)) {
+                    let (parent, field) = self.loads[y.index()];
+                    if parent == x
+                        && field > 0
+                        && field < u32::from(words)
+                        && taken & (1 << field) != 0
+                    {
+                        self.reloads.push((slot, field));
+                        all |= 1 << field;
+                    }
+                }
+                supply(ssa, at, x);
+                continue;
+            }
             let Inst::Record(args) = ssa.code[at].1 else {
                 unreachable!()
             };
@@ -206,9 +309,29 @@ fn given(ssa: &Ssa, &(v, inst): &(Val, Inst)) -> Option<Repr> {
     matches!(inst, Inst::Call(..) | Inst::Result(_)).then(|| ssa.repr[v.index()].owned())
 }
 
+/// Pass the address of the destination as the final argument.
+fn supply(f: &mut Ssa, at: usize, x: Val) {
+    let Inst::Call(id, args) = f.code[at].1 else {
+        unreachable!()
+    };
+    let start = f.operands.len();
+    f.operands.extend_from_within(args.range());
+    f.operands.push(x);
+    f.code[at].1 = Inst::Call(id, Args::new(start..f.operands.len()));
+}
+
 /// The first new record of a type, and its size.
-fn record(ssa: &Ssa, code: Range<usize>, repr: Repr) -> Option<(usize, u8)> {
+fn record(
+    ssa: &Ssa,
+    code: Range<usize>,
+    repr: Repr,
+    accepts: &[Option<Destination>],
+) -> Option<(usize, u8)> {
     code.into_iter().find_map(|at| match ssa.code[at] {
+        (_, Inst::Call(id, args)) => {
+            let place = accepts.get(id.index())?.as_ref()?;
+            (place.repr == repr.owned() && args.len() == place.arity).then_some((at, place.words))
+        }
         (v, Inst::Record(args))
             if ssa.repr[v.index()].owned() == repr.owned()
                 && (1..=FIELDS).contains(&args.len()) =>

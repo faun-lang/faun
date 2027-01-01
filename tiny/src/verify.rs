@@ -243,7 +243,7 @@ impl Program {
                 require!(all.insert(v), "{v:?} is defined twice");
             }
         }
-        Self::renewals(f)?;
+        self.renewals(f)?;
         let open = |v: &Val| *v != Val::NONE && numerals(f.ty(*v));
         require!(!all.iter().any(open), "a list of numerals of any size");
         let mut starts = vec![None; f.blocks.len()];
@@ -361,42 +361,59 @@ impl Program {
         Ok(())
     }
 
-    /// Only a new record in its memory can use what `Renew` or `Space` gives.
-    fn renewals(f: &Ssa) -> Check {
+    /// A new record fills this memory once on every path. A helper may
+    /// receive it as the last argument and fill it there.
+    fn renewals(&self, f: &Ssa) -> Check {
         for (i, block) in f.blocks.iter().enumerate() {
             for at in block.range() {
                 let (v, inst) = f.code[at];
-                let x = match inst {
-                    Inst::Renew(x, ..) => x,
-                    Inst::Space(_) => v,
+                let (x, kept, words) = match inst {
+                    Inst::Renew(x, taken, _, kept, words) => (x, taken & kept, words),
+                    Inst::Space(words) => (v, 0, words),
                     _ => continue,
                 };
-                let mut seen = HashSet::from([i]);
-                let mut pending = vec![(i, at + 1)];
-                while let Some((b, from)) = pending.pop() {
-                    let code = &f.code[from..f.blocks[b].range().end];
-                    let fill = code
-                        .iter()
-                        .position(|c| matches!(c.1, Inst::Refill(args, _) if f.args(args)[0] == x));
-                    for &(_, inst) in &code[..fill.unwrap_or(code.len())] {
-                        inst.inputs(&f.operands, |y| assert_ne!(x, y, "{inst:?}"));
+                self.fills(f, x, (i, at + 1), Some(kept), words)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fills(&self, f: &Ssa, x: Val, start: (usize, usize), kept: Option<u16>, words: u8) -> Check {
+        let kept_field =
+            |i: u32| i > 0 && i < u32::from(words) && kept.unwrap_or(0) & (1 << i) != 0;
+        let mut seen = HashSet::from([start.0]);
+        let mut pending = vec![start];
+        'path: while let Some((b, from)) = pending.pop() {
+            for &(_, inst) in &f.code[from..f.blocks[b].range().end] {
+                match inst {
+                    Inst::Field(y, i) if x == y && kept_field(i) => continue,
+                    Inst::Refill(args, _) if f.args(args)[0] == x => {
+                        require!(
+                            args.len() == 1 + usize::from(words) && !f.args(args)[1..].contains(&x),
+                            "invalid refill of {x:?}"
+                        );
+                        continue 'path;
                     }
-                    if let Some(fill) = fill {
-                        let Inst::Refill(args, _) = code[fill].1 else {
-                            unreachable!()
-                        };
-                        require!(!f.args(args)[1..].contains(&x), "{x:?} holds itself");
-                        continue;
+                    Inst::Call(id, args) if kept.is_some() && f.args(args).last() == Some(&x) => {
+                        require!(
+                            !f.args(args)[..args.len() - 1].contains(&x),
+                            "passed {x:?} twice"
+                        );
+                        let g = &self.functions[&id.index()];
+                        let p = g.blocks[0].params().next_back().unwrap();
+                        self.fills(g, p, (0, g.blocks[0].range().start), None, words)?;
+                        continue 'path;
                     }
-                    let mut end = f.blocks[b].end;
-                    require!(!matches!(end, End::Return(_)), "lost the memory of {x:?}");
-                    end.each_target(|to| {
-                        if seen.insert(to.index()) {
-                            pending.push((to.index(), f.blocks[to.index()].range().start));
-                        }
-                    });
+                    _ => inst.inputs(&f.operands, |y| assert_ne!(x, y, "{inst:?}")),
                 }
             }
+            let mut end = f.blocks[b].end;
+            require!(!matches!(end, End::Return(_)), "lost the memory of {x:?}");
+            end.each_target(|to| {
+                if seen.insert(to.index()) {
+                    pending.push((to.index(), f.blocks[to.index()].range().start));
+                }
+            });
         }
         Ok(())
     }

@@ -820,6 +820,13 @@ need a release. The new record then gets the same memory, and fields such as `m`
 and `b` stay where they are. If the old record is shared, the program lowers its
 count and copies those fields to new memory. `Refill` writes the other fields.
 
+In `balance(insert(a, n), m, b)`, the caller can also give the memory
+of the old node to `balance`. A helper that takes apart a node and always
+makes one of the same size can take this memory as a final parameter.
+When the old node holds `m` and `b`, saving its address over the call to
+`insert` is enough. The caller reads them again afterwards. A caller
+with no node to give passes fresh memory.
+
 `Node(make(n - 1), make(n - 1))` would put each node after everything under it, but most
 programs then read the node first. So before a call that gives a
 record, a function takes the `Space` for a record of the same type if every path makes one.

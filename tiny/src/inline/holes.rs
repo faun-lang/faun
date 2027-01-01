@@ -163,7 +163,7 @@ impl Functions {
             state: State::Done,
             ..f
         });
-        self.pass_on(filler.id.index(), body, emitter);
+        self.pass_on(filler.id.index(), body, false, emitter);
         self.out
             .filled(Body::of(&self.spare), &sites, filler, false);
     }

@@ -264,7 +264,13 @@ pub(crate) struct Program {
 }
 
 impl Program {
-    pub(crate) fn add(&mut self, id: usize, ssa: &mut Ssa, emitter: &mut dyn Emitter) {
+    pub(crate) fn add(
+        &mut self,
+        id: usize,
+        ssa: &mut Ssa,
+        storage: bool,
+        emitter: &mut dyn Emitter,
+    ) {
         if ssa.constant {
             pin(ssa);
         }
@@ -277,7 +283,8 @@ impl Program {
                 Overwrites::check(ssa, &self.loans);
             }
         }
-        if counted && self.loans.given || ssa.repr.iter().copied().any(Repr::counted) {
+        let owned = counted && self.loans.given || ssa.repr.iter().copied().any(Repr::counted);
+        if owned {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();
@@ -289,6 +296,12 @@ impl Program {
             self.reuse(ssa);
             self.rebuild(ssa);
             self.renewal.run(ssa);
+        }
+        self.renewal.destinations(ssa);
+        if owned {
+            if storage {
+                self.renewal.offer(id, ssa);
+            }
             self.renewal.early(ssa);
         }
         emitter.function(FunId::new(id), ssa);
