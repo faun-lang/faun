@@ -386,7 +386,7 @@ impl Program {
         'path: while let Some((b, from)) = pending.pop() {
             for &(_, inst) in &f.code[from..f.blocks[b].range().end] {
                 match inst {
-                    Inst::Field(y, i) if x == y && kept_field(i) => continue,
+                    Inst::Field(y, i) if x == y && kept_field(i) => (),
                     Inst::Refill(args, _) if f.args(args)[0] == x => {
                         require!(
                             args.len() == 1 + usize::from(words) && !f.args(args)[1..].contains(&x),
@@ -570,6 +570,22 @@ impl Program {
                 // The compiler also counts with words, from a length that a program gave it.
                 _ => is(a, INDEX) && is(b, INDEX) && is(v, INDEX),
             },
+            // The old list supplies memory. Its item type can differ if the
+            // new items take the same space and both lists hold plain words.
+            Inst::Host(Host::ArrayOver, args) => {
+                let &[n, old] = f.args(args) else {
+                    return false;
+                };
+                is(n, INDEX)
+                    && f.repr[old.index()].stride() == f.repr[v.index()].stride()
+                    && [old, v].iter().all(|&x| {
+                        let r = f.repr[x.index()];
+                        list(r.ty())
+                            && !r.can_fail()
+                            && !r.has_records()
+                            && crate::share::mode(f, x) == 0
+                    })
+            }
             Inst::Host(routine, args) => {
                 let (params, result) = routine.signature();
                 let expected = |t| match t {
@@ -2647,6 +2663,15 @@ fn loop_over_short_new_lists_without_making_them() {
     }
 }
 
+fn writes_over_list(text: &str) -> bool {
+    let program = build("main.fn", text).unwrap();
+    program.functions.values().any(|f| {
+        program.function(f).unwrap();
+        let over = |i: &Inst| matches!(i, Inst::Host(Host::ArrayOver, _));
+        code(f).iter().any(over)
+    })
+}
+
 #[test]
 fn pass_the_parent_to_the_helper_after_a_recursive_call() {
     let source = include_str!("../tests/programs/ownership/shared_branches.fn");
@@ -2676,6 +2701,10 @@ fn write_over_a_list_that_only_the_loop_needs() {
         ("xs.map2(ys, |x, y| x + y)", true),
         ("List.range(n).map(|i| xs.get(i).ok_or(1))", true),
         (
+            "List.range(n).map(|i| fs.get(i).ok_or(1.5).to_bits())",
+            true,
+        ),
+        (
             "List.range(n).map(|i| if i > 9 then xs.get(i).ok_or(1) else ys.get(i + 1).ok_or(2))",
             true,
         ),
@@ -2700,17 +2729,12 @@ fn write_over_a_list_that_only_the_loop_needs() {
   n = host.args!().size() + 9
   xs = List.range(n).map(|i| U64.wrap(i * i))
   ys = List.repeat(U64.wrap(n), n).append(3)
+  fs = List.repeat(1.25, n).append(2.5)
   out = {body}
   host.exit!(U8.wrap(out.fold(ys.get(4).ok_or(1), |h, x| h * 31 + x + out.get(2).ok_or(0))))
 )"
         );
-        let program = build("main.fn", &text).unwrap();
-        let found = program.functions.values().any(|f| {
-            program.function(f).unwrap();
-            let over = |i: &Inst| matches!(i, Inst::Host(Host::ArrayOver, _));
-            code(f).iter().any(over)
-        });
-        assert_eq!(found, over, "{body}");
+        assert_eq!(writes_over_list(&text), over, "{body}");
     }
 }
 
