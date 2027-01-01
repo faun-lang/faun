@@ -1,13 +1,14 @@
 //! Write every function again with the lists that `Flow` found as parts.
 use super::super::{Bodies, Body, Function};
+use super::splits::Split;
 use super::{SIZE, START, cuts, record};
 use crate::ssa::{Args, Bin, Block, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
 
 /// What a value becomes: a list, where a part of it starts and how long that is. What
 /// it doesn't need is missing.
-type Slice = [Val; 3];
+pub(super) type Slice = [Val; 3];
 
-const fn whole(v: Val) -> Slice {
+pub(super) const fn whole(v: Val) -> Slice {
     [v, Val::NONE, Val::NONE]
 }
 
@@ -26,6 +27,8 @@ pub(super) struct Rewriter<'a> {
     pub fields: &'a [(u32, u32, u8)],
     /// Which fields each value has, if it's a record.
     pub kinds: &'a [u32],
+    /// The splits in this function that only give the places of their parts.
+    pub splits: Vec<Split>,
     pub ssa: Ssa,
     pub names: Vec<Slice>,
     pub f: Body<'a>,
@@ -39,6 +42,7 @@ impl<'a> Rewriter<'a> {
         self.f = self.old.get(n);
         self.start = self.old.start(n)[0];
         let f = self.f;
+        self.splits = f.splits();
         self.ssa.clear();
         self.ssa.literals.extend_from_slice(f.literals);
         self.names.clear();
@@ -84,7 +88,7 @@ impl<'a> Rewriter<'a> {
         }
     }
 
-    fn part(&self, v: Val) -> bool {
+    pub(super) fn part(&self, v: Val) -> bool {
         self.needs(v) != 0
     }
 
@@ -92,11 +96,11 @@ impl<'a> Rewriter<'a> {
         self.parts[self.start + v.index()]
     }
 
-    fn name(&self, v: Val) -> Val {
+    pub(super) fn name(&self, v: Val) -> Val {
         self.names[v.index()][0]
     }
 
-    fn args(&self, args: Args) -> &'a [Val] {
+    pub(super) fn args(&self, args: Args) -> &'a [Val] {
         &self.f.operands[args.range()]
     }
 
@@ -105,13 +109,13 @@ impl<'a> Rewriter<'a> {
         Val::new(self.ssa.repr.len() - 1)
     }
 
-    fn push(&mut self, inst: Inst, repr: Repr) -> Val {
+    pub(super) fn push(&mut self, inst: Inst, repr: Repr) -> Val {
         let v = self.value(repr);
         self.ssa.code.push((v, inst));
         v
     }
 
-    fn word(&mut self, op: Bin, a: Val, b: Val) -> Val {
+    pub(super) fn word(&mut self, op: Bin, a: Val, b: Val) -> Val {
         self.push(Inst::Binary(op, a, b), Repr::WORD)
     }
 
@@ -133,7 +137,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Say all of this about a list or a part.
-    fn take(&mut self, x: Val, needs: u8) -> Slice {
+    pub(super) fn take(&mut self, x: Val, needs: u8) -> Slice {
         let [list, mut start, mut size] = self.names[x.index()];
         if needs & SIZE != 0 {
             size = self.size(x);
@@ -238,6 +242,7 @@ impl<'a> Rewriter<'a> {
     fn instruction(&mut self, v: Val, inst: Inst) {
         let repr = self.f.repr.get(v.index()).copied().unwrap_or_default();
         let slice = match inst {
+            _ if let Some(slice) = self.split(v, inst) => slice,
             Inst::Length(x) if self.part(x) => whole(self.size(x)),
             Inst::Host(op, args) if cuts(op) && (self.part(v) || self.part(self.args(args)[0])) => {
                 self.cut(v, op, self.args(args))
@@ -286,7 +291,7 @@ impl<'a> Rewriter<'a> {
     }
 
     /// A part that `v` is, or the list for it if that has to be one.
-    fn copied(&mut self, v: Val, part: Slice) -> Slice {
+    pub(super) fn copied(&mut self, v: Val, part: Slice) -> Slice {
         if self.part(v) || part[1..] == [Val::NONE; 2] {
             return part;
         }

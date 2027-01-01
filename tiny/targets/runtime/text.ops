@@ -341,65 +341,42 @@ fn hex_text(bytes) {
 
 # Keep empty parts, including the last.
 fn split_text(text, separator) {
-    parts = array(places(text, separator, 0), 8);
-    places(text, separator, parts);
-    from = text + 8;
-    slot = parts;
-    last = parts + (load(parts) << 3);
-    while slot < last {
-        slot = slot + 8;
-        at = load(slot);
-        store(slot, copy_range(from, at - from, 1));
-        from = at + load(separator);
-    }
-    return parts;
-}
-
-# The same for a program that only looks at the parts. They follow their list in one
-# block, which ends with the list, so they have the count of a literal.
-fn split_together(text, separator) {
-    size = load(text);
-    most = size + 1;
-    if size > 512 { most = places(text, separator, 0); }
-    # Each has a place in the list, two words and up to 15 bytes after its end.
-    parts = array(size + most * 39 + 8, 1);
-    count = places(text, separator, parts);
-    store(parts, count);
-    from = text + 8;
-    size = load(separator);
-    slot = parts;
-    part = parts + (count << 3) + 24;
+    places = split_places(text, 0, load(text), separator);
+    count = load(places) - 1;
+    parts = array(count, 8);
+    at = 8;
     while count {
-        slot = slot + 8;
-        at = load(slot);
-        store(slot, part - 8);
-        n = at - from;
-        store(part - 16, -1);
-        store(part - 8, n);
-        store(part, load(from));
-        store(part + 8, load(from + 8));
-        i = 16;
-        while i < n {
-            store(part + i, load(from + i));
-            i = i + 8;
-        }
-        part = part + (n + 23 & -8);
-        from = at + size;
+        start = load(places + at);
+        size = load(places + at + 8) - load(separator) - start;
+        store(parts + at, copy_part(text, start, size));
+        at = at + 8;
         count = count - 1;
     }
+    discard(places);
     return parts;
 }
 
-# Count the parts of a text and put the place where each ends into the list, if there
-# is one. This looks for the separator at 16 places at a time.
-fn places(text, separator, parts) {
+# The place of each part in the text, and where another would start. The program may
+# only look at the parts.
+fn split_places(text, start, size, separator) {
+    most = size + 2;
+    if size > 64 { most = find_places(text + 8 + start, size, separator, 0, 0) + 1; }
+    places = array(most, 8);
+    store(places + 8, start);
+    most = find_places(text + 8 + start, size, separator, places + 16, text + 8) + 1;
+    store(places, most);
+    return places;
+}
+
+# Count the parts of a text, and store where each ends if there are `slots` for that.
+# This looks for the separator at 16 places at a time.
+fn find_places(next, end, separator, slots, text) {
+    from = next;
+    end = end + next;
     size = load(separator);
-    from = text + 8;
-    end = from + load(text);
-    next = from;
     if !size { next = end; }
     first = load8(separator + 8) * ONES;
-    count = 0;
+    count = 1;
     while next < end {
         marks = same(next, first);
         i = 1;
@@ -414,21 +391,20 @@ fn places(text, separator, parts) {
             if at + size > end { break; }
             # They can't overlap.
             if at >= from {
-                count = count + 1;
-                if parts { store(parts + (count << 3), at); }
                 from = at + size;
+                if slots { store(slots + count * 8 - 8, from - text); }
+                count = count + 1;
             }
         }
         next = next + 16;
     }
-    count = count + 1;
-    if parts { store(parts + (count << 3), end); }
+    if slots { store(slots + count * 8 - 8, end + size - text); }
     return count;
 }
 
-fn copy_item(list, i) {
-    text = load(list + 8 + i * 8);
-    return copy_range(text + 8, load(text), 1);
+# This leaves the text to the program, which still uses its other parts.
+fn copy_part(text, start, size) {
+    return copy_range(text + 8 + start, size, 1);
 }
 
 # The place of a byte, or the end. This looks at 16 at a time, and can read up to 15

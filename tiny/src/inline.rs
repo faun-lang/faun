@@ -248,8 +248,8 @@ pub(crate) struct Functions {
     /// Caller and instruction of each possible tree fold.
     trees: Vec<(usize, usize)>,
     arrays: bool,
-    /// Whether any function drops the first items of a list.
-    drops: bool,
+    /// Whether any function drops the first items of a list or splits a text.
+    cuts: bool,
     out: Writer,
     spare: Ssa,
     shapes: Shapes,
@@ -269,7 +269,7 @@ impl Functions {
             for i in block.range().rev() {
                 let (v, inst) = f.code[i];
                 self.arrays |= inst.makes_array();
-                self.drops |= matches!(inst, Inst::Host(Host::Suffix, _));
+                self.cuts |= matches!(inst, Inst::Host(Host::Suffix | Host::SplitText, _));
                 if let Inst::Call(to, args) = inst {
                     self.known(to.index());
                     // Earlier calls can run again on the next recursive step.
@@ -356,7 +356,7 @@ impl Functions {
         emitter.tagged(&tagged);
         let first_worker = self.table.len();
         self.fuse();
-        if self.drops {
+        if self.cuts {
             self.slices();
         }
         if self.arrays || self.table.len() > 1 {

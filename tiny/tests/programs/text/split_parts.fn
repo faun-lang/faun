@@ -1,0 +1,45 @@
+# The items of a split are parts of its text. Keep some, cut others again, and split one
+# again.
+Entry : [Named(Str, Nat), Unnamed, Pair(Str, Str)]
+
+entry : (Str, Str) -> Result(Entry, [Malformed(Str)])
+entry(line, separator) -> line.split(separator) is (
+  ["named", name, count] then
+    Ok(Named(name.trim(), Nat.from_str(count).set_error(Malformed(count))?))
+  ["unnamed"] then Ok(Unnamed)
+  [pair] then pair.split("=") is (
+    [key, value] if key == value then Ok(Unnamed)
+    [key, value] then Ok(Pair(key, value))
+    _ then Error(Malformed(pair))
+  )
+  [first, *] then Error(Malformed(first))
+  [] then Error(Malformed(line))
+)
+
+shown : Result(Entry, [Malformed(Str)]) -> Str
+shown(Ok(Named(name, count))) -> "${count} of <${name}>"
+shown(Ok(Unnamed)) -> "unnamed"
+shown(Ok(Pair(key, value))) -> "<${key}> is <${value}>"
+shown(Error(Malformed(text))) -> "<${text}> is wrong"
+
+# Reads items at places that it computes.
+longest : (Str, Str) -> Nat
+longest(line, separator) -> (
+  items = line.split(separator)
+  List.range(items.size()).fold(0, |most, i| most.max(items.get(i).ok_or("").size()))
+)
+
+main!(host) -> (
+  lines = [
+    "named, ann ,12", "named,,0", "named,bob,x1", "unnamed", "key=value", "a=a", "=",
+    "a=b=c", "other,1,2,3", "",
+  ]
+  entries = lines.map(|line| entry(line, ","))
+  entries.each!(|entry| host.println!(shown(entry)))
+  separator = if host.args!().size() > 9 then "," else ", "
+  host.println!(shown(entry("named, a long name that is kept, 7", separator)))
+  host.println!(shown(entry("named, 7", separator)))
+  sizes = ["one, three, five", ""].map(|line| longest(line, separator))
+  host.println!(sizes.inspect())
+  host.exit!(0)
+)

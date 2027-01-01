@@ -598,6 +598,11 @@ adds to the start. This also works for parameters, results and fields, as in
 function can still return a part if one of its callers only reads it. The callers that
 keep it then make the list themselves.
 
+In `line.split(" ") is [name, count, _]`, each item is such a part of `line`. If the
+program only measures and reads the list of items, the split gives a list with the
+place where each one starts, and where another would start after the last. An item that
+something keeps is copied where the program reads it.
+
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
