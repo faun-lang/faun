@@ -1,7 +1,7 @@
 //! A function returning a shifted range can give the first number and its
 //! length. Readers add the index to that number where they need an item.
 use super::{Body, Functions, narrow, wide};
-use crate::ssa::{Args, Bin, End, Host, Inst, Repr, Val};
+use crate::ssa::{Args, Bin, Block, End, Host, Inst, Repr, Val};
 
 struct Series {
     start: Val,
@@ -122,12 +122,6 @@ impl Body<'_> {
         else {
             return None;
         };
-        if !matches!(
-            self.repr[list.index()].ty(),
-            crate::check::INTS | crate::check::NATS
-        ) {
-            return None;
-        }
         let (Bin::Lt, i, size, yes, no) = test.test(self.code)? else {
             return None;
         };
@@ -141,6 +135,30 @@ impl Body<'_> {
         {
             return None;
         }
+        let args = self.series_seed(before, list, zero, size, earlier)?;
+        let (start, item) = self.series_step(step, list, i, next)?;
+        Some(Series {
+            start,
+            item,
+            size: args,
+            end: before.range().end,
+        })
+    }
+
+    fn series_seed(
+        self,
+        before: &Block,
+        list: Val,
+        zero: Val,
+        size: Val,
+        earlier: &[Block],
+    ) -> Option<Args> {
+        if !matches!(
+            self.repr[list.index()].ty(),
+            crate::check::INTS | crate::check::NATS
+        ) {
+            return None;
+        }
         let &[
             ..,
             (initial, Inst::Num(0)),
@@ -152,6 +170,18 @@ impl Body<'_> {
         if made != list || self.args(args) != [size] || initial != zero {
             return None;
         }
+        for b in earlier {
+            let mut escapes = matches!(b.end, End::Return(_));
+            let mut end = b.end;
+            end.each_target(|t| escapes |= t.index() > earlier.len());
+            if escapes {
+                return None;
+            }
+        }
+        Some(args)
+    }
+
+    fn series_step(self, step: &Block, list: Val, i: Val, next: Val) -> Option<(Val, Repr)> {
         let &[
             (item, Inst::Binary(Bin::Add, start, index)),
             (_, Inst::Store(xs, at, value, 0)),
@@ -177,19 +207,6 @@ impl Body<'_> {
         if !matches!(item, Repr::INT | Repr::NAT) || !(base == item || base == Repr::NUMERAL) {
             return None;
         }
-        for b in earlier {
-            let mut escapes = matches!(b.end, End::Return(_));
-            let mut end = b.end;
-            end.each_target(|t| escapes |= t.index() > earlier.len());
-            if escapes {
-                return None;
-            }
-        }
-        Some(Series {
-            start,
-            item,
-            size: args,
-            end: before.range().end,
-        })
+        Some((start, item))
     }
 }
