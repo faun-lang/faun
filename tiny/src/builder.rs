@@ -560,6 +560,20 @@ impl Builder {
         let args = self.arguments(values.iter().copied());
         self.bind(Inst::Host(routine, args), ty)
     }
+    /// Add to a text. The digits of a number go straight to the end of it.
+    pub(crate) fn join_text(&mut self, text: Val, part: Val) -> Val {
+        let (values, routine) = match self.ssa.code.last() {
+            Some(&(v, Inst::Host(Host::NumberText, args))) if v == part => {
+                let &[number, signed] = self.ssa.args(args) else {
+                    unreachable!()
+                };
+                self.ssa.code.pop();
+                (vec![text, number, signed], Host::AppendNumber)
+            }
+            _ => (vec![text, part], Host::Concat),
+        };
+        self.host(routine, &values, crate::check::TEXT)
+    }
     /// Swap and set preserve length. Read it from the new list so the
     /// update can take the last reference to the old one.
     pub(crate) fn length(&mut self, mut list: Val) -> Val {
