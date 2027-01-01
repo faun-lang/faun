@@ -115,7 +115,7 @@ impl Loans {
             }
             if let End::Return(args) | End::Jump(_, args) = end {
                 for &x in ssa.args(args) {
-                    reads.mask &= !x.bit();
+                    reads.mask &= !x.parameter();
                     reads.reader &= !matches!(end, End::Return(_)) || !owns(ssa, x);
                 }
             }
@@ -281,7 +281,7 @@ impl Loans {
 
     fn arguments(&mut self, args: &[Val], at: usize, taken: u64) {
         for (i, &x) in args.iter().enumerate() {
-            if taken & Val::new(i).bit() == 0 {
+            if taken & Val::new(i).parameter() == 0 {
                 self.read(x, at);
             } else {
                 self.take(x, at);
@@ -449,7 +449,7 @@ impl Reads {
                 for (i, &x) in ssa.args(a).iter().enumerate() {
                     let p = Val::new(i);
                     if p != x {
-                        self.mask &= !(x.bit() | p.bit());
+                        self.mask &= !(x.parameter() | p.parameter());
                     }
                 }
             }
@@ -463,20 +463,20 @@ impl Reads {
                 }
                 self.reader &= !owns(ssa, v);
                 for (i, &x) in ssa.args(a).iter().enumerate() {
-                    if mask & Val::new(i).bit() == 0 {
-                        self.mask &= !x.bit();
+                    if mask & Val::new(i).parameter() == 0 {
+                        self.mask &= !x.parameter();
                         self.reader &= !owns(ssa, x);
                     }
                 }
             }
             Inst::Field(x, _) | Inst::Read(x, ..) | Inst::Item(x, _) if owns(ssa, v) => {
-                self.mask &= !x.bit();
+                self.mask &= !x.parameter();
             }
             Inst::Result(_) => self.reader &= !owns(ssa, v),
             Inst::Host(..) if !owns(ssa, v) => (),
             Inst::Host(..) | Inst::Record(..) | Inst::Store(..) | Inst::Replace(..) => {
                 self.reader = false;
-                inst.inputs(&ssa.operands, |x| self.mask &= !x.bit());
+                inst.inputs(&ssa.operands, |x| self.mask &= !x.parameter());
             }
             _ => {}
         }
@@ -491,7 +491,7 @@ impl Reads {
             && late != u64::MAX
             && ssa.blocks[0]
                 .params()
-                .any(|p| mask & p.bit() != 0 && counts(ssa, p))
+                .any(|p| mask & p.parameter() != 0 && counts(ssa, p))
         {
             mask &= late;
         }
@@ -506,7 +506,7 @@ impl Reads {
                 *late = 0;
             }
             if *late != u64::MAX {
-                inst.inputs(&ssa.operands, |x| *late |= x.bit());
+                inst.inputs(&ssa.operands, |x| *late |= x.parameter());
             }
         }
     }
