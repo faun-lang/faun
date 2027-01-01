@@ -8,7 +8,7 @@ use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow, wide};
 use crate::{
     check::item,
     check::{Types, numerals},
-    ssa::{Args, Bin, FunId, Repr},
+    ssa::{Args, Bin, Block, FunId, Repr},
 };
 
 /// A value that is the end of a parameter's list, or all of it.
@@ -115,8 +115,14 @@ struct Walk<'b> {
 
 impl Builder {
     /// Move the body to `walker` if it can walk a parameter. Return the
-    /// function that calls it. No call has changed yet.
-    pub(crate) fn walk(&mut self, this: FunId, walker: FunId, types: &mut Types) -> Option<Self> {
+    /// function that calls it, and how many positions that passes. No call has
+    /// changed yet.
+    pub(crate) fn walk(
+        &mut self,
+        this: FunId,
+        walker: FunId,
+        types: &mut Types,
+    ) -> Option<(Self, usize)> {
         let plan = Plan::new(&self.ssa, this);
         let arity = self.ssa.arity();
         let lists: Vec<_> = (0..arity)
@@ -126,13 +132,12 @@ impl Builder {
         if lists.is_empty() {
             return None;
         }
-        let caller = self.caller(walker, lists.len(), None);
         let values = self.ssa.repr.len();
         let mut views = vec![None; values];
         for &p in &lists {
             views[p.index()] = Some((p, self.value(U64)));
         }
-        let count = lists.len();
+        let mut starts: Vec<_> = (values..self.ssa.repr.len()).collect();
         let mut walk = Walk {
             builder: self,
             this,
@@ -147,8 +152,109 @@ impl Builder {
         for block in 0..walk.builder.ssa.blocks.len() {
             walk.block(block);
         }
-        self.add_parameters(arity, values, count);
-        Some(caller)
+        self.share_starts(walker, arity, &mut starts);
+        self.compare_starts(&starts);
+        let caller = self.caller(walker, starts.len());
+        self.add_parameters(arity, &starts);
+        Some((caller, starts.len()))
+    }
+
+    /// Lists that every call moves along by the same number of items, as in
+    /// `f([x, *xs], [y, *ys]) -> f(xs, ys)`, have one position.
+    fn share_starts(&mut self, walker: FunId, arity: usize, starts: &mut Vec<usize>) {
+        let calls = |c: &(Val, Inst)| match c.1 {
+            Inst::Call(to, args) if to == walker => Some(args),
+            _ => None,
+        };
+        let mut last = starts.len();
+        while last > 1 {
+            last -= 1;
+            let same = |&first: &usize| {
+                let moved = |args: Args, i: usize| {
+                    let start = Val::new(starts[i]);
+                    self.moved(self.ssa.args(args)[arity + i], start)
+                };
+                let together =
+                    |args| moved(args, last).is_some_and(|n| moved(args, first) == Some(n));
+                self.ssa.code.iter().filter_map(calls).all(together)
+            };
+            let Some(first) = (0..last).find(same) else {
+                continue;
+            };
+            let (from, to) = (Val::new(starts.remove(last)), Val::new(starts[first]));
+            let rename = |v| if v == from { to } else { v };
+            for i in 0..self.ssa.code.len() {
+                self.ssa.code[i].1.rename(rename);
+                if let Some(args) = calls(&self.ssa.code[i]) {
+                    let mut args = self.ssa.args(args).to_vec();
+                    args.remove(arity + last);
+                    self.ssa.code[i].1 = Inst::Call(walker, self.arguments(args));
+                }
+            }
+            for v in &mut self.ssa.operands {
+                *v = rename(*v);
+            }
+        }
+    }
+
+    /// No items are left where a start is the length of the list. Compare those
+    /// two, unless something else needs the number of items that are left.
+    fn compare_starts(&mut self, starts: &[usize]) {
+        let from = self.ssa.blocks[0].range().start;
+        let (mut counts, mut tests) = (vec![], vec![]);
+        for at in from..self.ssa.code.len() {
+            let (v, inst) = self.ssa.code[at];
+            let count = |x: Val| counts.iter().position(|c: &(Val, Val, Val)| c.0 == x);
+            match inst {
+                Inst::Binary(Bin::Sub, size, start) if starts.contains(&start.index()) => {
+                    counts.push((v, size, start));
+                }
+                Inst::Binary(op @ (Bin::Eq | Bin::Ne), left, zero)
+                    if let Some(i) = count(left)
+                        && self.number(zero) == Some(0) =>
+                {
+                    tests.push((at, op, counts[i]));
+                }
+                _ => {
+                    let mut needed = None;
+                    inst.inputs(&self.ssa.operands, |x| needed = needed.or_else(|| count(x)));
+                    if needed.is_some() {
+                        return;
+                    }
+                }
+            }
+        }
+        let needs = |b: &Block| match b.end {
+            End::Jump(_, args) | End::Return(args) => {
+                let args = self.ssa.args(args);
+                args.iter().any(|x| counts.iter().any(|c| c.0 == *x))
+            }
+            End::Branch(..) => false,
+        };
+        if !self.ssa.blocks.iter().any(needs) {
+            for (at, op, (_, size, start)) in tests {
+                self.ssa.code[at].1 = Inst::Binary(op, size, start);
+            }
+        }
+    }
+
+    /// How many items after `start` a position is, if that never changes.
+    pub(super) fn moved(&self, mut v: Val, start: Val) -> Option<i64> {
+        let mut by = 0;
+        while v != start {
+            let Inst::Binary(Bin::Add, a, n) = self.made(v)? else {
+                return None;
+            };
+            by += self.number(n)?;
+            v = a;
+        }
+        Some(by)
+    }
+
+    /// The instruction for a value. Code that a block no longer uses comes first.
+    pub(super) fn made(&self, v: Val) -> Option<Inst> {
+        let mut code = self.ssa.code.iter().rev();
+        code.find(|c| c.0 == v).map(|c| c.1)
     }
 
     /// The type of a value, which the checker can still have to decide.
@@ -159,9 +265,17 @@ impl Builder {
             .map_or_else(|| repr.ty(), |o| o.1)
     }
 
-    /// A function that calls `walker` with its parameters, `count` zeros and maybe
-    /// an empty list.
-    pub(super) fn caller(&self, walker: FunId, count: usize, list: Option<Ty>) -> Self {
+    /// A function that calls `walker` with its parameters and `count` zeros.
+    fn caller(&self, walker: FunId, count: usize) -> Self {
+        self.calls(walker, |caller, args| {
+            if count != 0 {
+                args.resize(args.len() + count, caller.int(0));
+            }
+        })
+    }
+
+    /// A function that calls another with its parameters and what `more` adds.
+    pub(super) fn calls(&self, to: FunId, more: impl FnOnce(&mut Self, &mut Vec<Val>)) -> Self {
         let mut caller = Self::default();
         caller.begin(false);
         let mut args: Vec<_> = self.ssa.blocks[0]
@@ -169,16 +283,13 @@ impl Builder {
             .map(|p| caller.value(self.ty(p)))
             .collect();
         caller.entry();
-        if count != 0 {
-            args.resize(args.len() + count, caller.int(0));
-        }
-        args.extend(list.map(|t| caller.literal([], t)));
+        more(&mut caller, &mut args);
         let Some(&End::Return(results)) = self.ssa.blocks.last().map(|b| &b.end) else {
             unreachable!("a function returns from its last block")
         };
         let results = self.ssa.args(results).iter().map(|&v| self.ty(v));
         let args = caller.arguments(args);
-        let reads = [Inst::Call(walker, args), Inst::Result(1), Inst::Result(2)];
+        let reads = [Inst::Call(to, args), Inst::Result(1), Inst::Result(2)];
         let results: Vec<_> = reads
             .into_iter()
             .zip(results)
@@ -188,12 +299,12 @@ impl Builder {
         caller
     }
 
-    /// Number the `count` values from `first` as parameters after `arity`, and
+    /// Number the values in `more` as parameters after the first `arity`, and
     /// the other values in the order of the code. The rest of the compiler can
     /// then tell from its number whether a value is from before a loop.
-    pub(super) fn add_parameters(&mut self, arity: usize, first: usize, count: usize) {
+    pub(super) fn add_parameters(&mut self, arity: usize, more: &[usize]) {
         let ssa = &mut self.ssa;
-        let mut order: Vec<usize> = (0..arity).chain(first..first + count).collect();
+        let mut order: Vec<usize> = (0..arity).chain(more.iter().copied()).collect();
         ssa.blocks[0].params = 0..narrow(order.len());
         for (i, block) in ssa.blocks.iter_mut().enumerate() {
             if i != 0 {
@@ -441,4 +552,37 @@ fn copy_only_what_escapes() {
     ] {
         assert_ne!(copies(keeps), 0, "{keeps}");
     }
+}
+
+#[test]
+fn share_a_position() {
+    let starts = |clause: &str| {
+        let text = format!(
+            "{clause}\nf(_, _, n) -> n\n\
+             main!(h) -> h.exit!(U8.wrap(f(List.range(3).map(|i| i * 2), [4, h.args!().size()], 1)))"
+        );
+        let program = crate::verify::build("main.fn", &text).unwrap();
+        let own = |(id, f): (&usize, &Ssa)| {
+            let calls = |c: &(Val, Inst)| matches!(c.1, Inst::Call(to, _) if to.index() == *id);
+            f.code.iter().any(calls).then_some(f.arity() - 3)
+        };
+        program.functions.iter().find_map(own).unwrap()
+    };
+    assert_eq!(
+        starts("f([x, *xs], [y, *ys], n) -> f(xs, ys, n + x * y)"),
+        1
+    );
+    assert_eq!(
+        starts("f([x, _, *xs], [y, _, *ys], n) -> f(xs, ys, n + x * y)"),
+        1
+    );
+    assert_eq!(
+        starts("f([x, *xs], [y, _, *ys], n) -> f(xs, ys, n + x * y)"),
+        2
+    );
+    let sometimes = "if x > y then f(xs, ys, n + x) else f(xs, [y, *ys], n)";
+    assert_eq!(
+        starts(&format!("f([x, *xs], [y, *ys], n) -> {sometimes}")),
+        2
+    );
 }

@@ -278,7 +278,7 @@ impl Code {
             _ if self.homes.ty(result).exact() && !plain => self.exact(op, a, b, result),
             Bin::Shl | Bin::Shr => self.shift(op, a, b, result),
             Bin::Min | Bin::Max => {
-                let out = self.apart(result, self.homes.loc(a), self.homes.loc(b));
+                let out = self.output(result);
                 self.give(result, out);
                 self.extreme(op, a, b, out);
             }

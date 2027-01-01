@@ -1,0 +1,59 @@
+# Lists built while reading other lists from their starts.
+
+double : List(Nat) -> List(Nat)
+double([x, *rest]) -> [x * 2, *double(rest)]
+double([]) -> []
+
+twice : List(Nat) -> List(Nat)
+twice([x, *rest]) -> [x, x + 1, *twice(rest)]
+twice([]) -> []
+
+pairs : (List(Nat), List(Str)) -> List((Nat, Str))
+pairs([x, *xs], [y, *ys]) -> [(x, y), *pairs(xs, ys)]
+pairs(_, _) -> []
+
+joined : (List(Str), List(Str)) -> List(Str)
+joined([x, *xs], [y, *ys]) -> ["${x}${y}", *joined(xs, ys)]
+joined(_, _) -> []
+
+# Each arm computes where its own item goes.
+named : List(Nat) -> List((Nat, Str))
+named([x, *rest]) -> if x > 2 then [(x, "large"), *named(rest)] else [(0, "small"), *named(rest)]
+named([]) -> []
+
+totals : (List(Nat), Nat) -> List(Nat)
+totals([x, *rest], sum) -> [x + sum, *totals(rest, x + sum)]
+totals([], _) -> []
+
+same : (List(Nat), List(Nat)) -> Bool
+same([x, *xs], [y, *ys]) -> x == y & same(xs, ys)
+same([], []) -> True
+same(_, _) -> False
+
+# The lists don't move together.
+uneven : (List(Nat), List(Nat)) -> List(Nat)
+uneven([x, *xs], [y, _, *ys]) -> [x + y, *uneven(xs, ys)]
+uneven(_, _) -> []
+
+# Another call starts partway through the list.
+later : List(Nat) -> List(Nat)
+later([x, *rest]) -> [later(rest).size() + x, *later(rest)]
+later([]) -> []
+
+up_to : (List(Nat), Nat) -> List(Nat)
+up_to([x, *rest], n) -> if x > n then [] else [x, *up_to(rest, n)]
+up_to([], _) -> []
+
+main!(host) -> (
+  size = host.args!().size()
+  a = List.range(size + 6)
+  b = List.range(size + 4).map(|i| "n${i}")
+  c = b.map(|name| "${name}!")
+  more = joined(c, b.drop(2)).append("end")
+  host.println!("${double(a)} ${double(a.drop(99))} ${twice(a)}")
+  host.println!("${pairs(a, b)} ${joined(b, c)} ${more}")
+  host.println!("${named(a)} ${totals(a, 3)}")
+  host.println!("${same(a, a)} ${same(a, a.drop(1))} ${same(a.drop(99), [])}")
+  host.println!("${uneven(a, a)} ${uneven(a.drop(5), a)} ${later(a)} ${up_to(a, 3)}")
+  host.exit!(0)
+)

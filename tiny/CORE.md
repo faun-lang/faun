@@ -398,8 +398,10 @@ It reads `x` at that position and passes the position plus one with the same
 list. `total` calls this function with zero, so its callers don't change. The
 builder does this on the finished SSA, so the syntax of the pattern makes no
 difference. `xs.drop(k)` works like a tail too. The recursive call doesn't have
-to come last, and several lists can have a position each. The body can also
-read the length or the items of the tail. If it needs the tail or the whole
+to come last, and several lists can have a position each. If every call moves two
+lists along by the same number of items, as in `same([x, *xs], [y, *ys])`, they
+share one. The list ends where its position is its length, so the test for `[]`
+compares those two. The body can also read the length or the items of the tail. If it needs the tail or the whole
 list in another way, as in `rest.append(x)`, it drops the items before the
 position. A walk doesn't change its list in place. A list that a loop inside
 the function needs whole doesn't get a position, and neither does a pattern
@@ -1176,6 +1178,12 @@ function](src/builder/collect.rs) that also takes the items so far. It appends
 `x * 2` and then calls itself, so the call becomes a jump. `double` now only
 passes an empty list to it. A long list no longer needs a stack frame for each
 item, and items go at the end of a list with room to grow.
+
+Here the result also has as many items as the argument. If each step adds the same
+number of items, and only the end of a list stops the recursion, `double` passes a
+list of the final length instead of an empty one. Each step stores its items at the
+position that it reads from. With several lists, as in `pairs([x, *xs], [y, *ys])`,
+the shortest decides the length.
 
 An arm can add several items or a whole list at each step, or return the recursive result as
 it is. An arm without a recursive call returns the items so far, followed by its
