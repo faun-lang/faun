@@ -71,19 +71,27 @@ impl Code {
     }
 
     /// Write a function. Give up and return false if it turns out to need a frame.
-    pub(super) fn body(&mut self, f: &Ssa) -> bool {
+    pub(super) fn body(&mut self, f: &Ssa, split: bool) -> bool {
         let mut homes = std::mem::take(&mut self.homes);
         homes.begin(f, |homes, inst| self.across(f, homes, inst));
         self.homes = homes;
         self.frame |= FRAMED && f.repr.len() > REGS.len() && self.homes.calls();
+        let arm = split.then(|| large_arm(f, self.caller)).flatten();
+        self.blocks(f, arm.unwrap_or((usize::MAX, 0, Val::NONE)))
+    }
+
+    fn blocks(&mut self, f: &Ssa, (push, end, first): (usize, usize, Val)) -> bool {
+        self.frame &= end == 0;
         self.labels.resize(f.blocks.len(), 0);
         self.needs.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
+            self.frame |= end == index + 1;
             if self.chooses(f, index) {
                 continue;
             }
             // Even an empty loop entrance needs the jump back to it patched.
             if index > 0
+                && index != push
                 && self.loops.last().is_none_or(|l| l.body != index)
                 && (self.passes(f, index) || self.misses(f, index) || self.stops(f, index))
             {
@@ -105,10 +113,25 @@ impl Code {
             if let Some(l) = self.loops.pop_if(|l| l.header == index) {
                 self.arrivals.truncate(l.arrivals);
             }
+            if index == push && !self.arm_frame(first) {
+                return false;
+            }
             self.labels[index] = self.position();
             self.needs[index] = self.homes.live;
         }
         self.entry(f);
+        true
+    }
+
+    /// Every value from outside the arm must be in a register or a constant.
+    /// Otherwise try again with a frame for the whole function.
+    fn arm_frame(&mut self, first: Val) -> bool {
+        if (0..first.index()).any(|i| matches!(self.homes.loc(Val::new(i)), Loc::Slot(_))) {
+            return false;
+        }
+        self.prologue();
+        self.homes.frame = 0;
+        self.frame = false;
         true
     }
 
@@ -869,4 +892,50 @@ impl Code {
             }
         }
     }
+}
+
+/// If most of the function is in one arm, try keeping the frame there.
+/// For instance, balancing a tree may need slots only for a rotation.
+/// Only the test can enter the arm. Each way out has its own return.
+fn large_arm(f: &Ssa, id: usize) -> Option<(usize, usize, Val)> {
+    let n = f.blocks.len();
+    let last = f.blocks.last()?;
+    let End::Return(_) = last.end else {
+        return None;
+    };
+    if n < 10 || f.arity() > ARGS || f.framed || !f.forwards(last) {
+        return None;
+    }
+    let (start, no) = f.blocks[..n / 2]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, b)| {
+            let End::Branch(_, yes, no) = b.end else {
+                return None;
+            };
+            (yes.index() == i + 1 && no.index() > i + 1 + n / 2).then_some((i + 1, no.index()))
+        })?;
+    // Some empty jumps to the other arm can precede its first block.
+    let returns = |b: &faun_tiny::ssa::Block| matches!(b.end, End::Jump(t,_) if t.index() + 1 == n);
+    let end = start + f.blocks[start..no].iter().rposition(returns)? + 1;
+    let arm = start..end;
+    let &(first, _) = f.code[f.blocks[start].range()]
+        .iter()
+        .find(|c| c.0 != Val::NONE)?;
+    if f.code
+        .iter()
+        .any(|c| matches!(c.1, Inst::Call(to, _) if to.index() == id))
+    {
+        return None;
+    }
+    let ok = f.blocks.iter().enumerate().all(|(i, b)| {
+        let edge = |t: BlockId| t.index() > i && arm.contains(&i) == arm.contains(&t.index());
+        match b.end {
+            End::Branch(_, a, b) => (i + 1 == start || edge(a)) && edge(b),
+            End::Jump(to, _) => edge(to) || returns(b),
+            End::Return(_) => true,
+        }
+    });
+    ok.then_some((start, end, first))
 }

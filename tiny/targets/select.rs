@@ -41,12 +41,12 @@ impl Emitter for Code {
         self.frame = f.arity() > ARGS || f.framed || f.repr.len() > LARGE;
         let start = self.mark();
         let incoming = self.functions[id].2;
-        if !self.body(f) {
+        if !self.body(f, self.frame && !super::FRAMED) {
             self.rewind(start);
             // A recursive call may have picked registers in the discarded body.
             self.functions[id].2 = incoming;
             self.frame = true;
-            self.body(f);
+            self.body(f, false);
         }
         self.functions[id].0 = narrow(self.position());
         self.functions[id].1 = self.homes.written;

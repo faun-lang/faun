@@ -1597,7 +1597,13 @@ free the value gets a stack slot. On x86-64 a value that the instruction right b
 its only use computes can stay in `rax` or `xmm0` instead, which nothing else
 holds from one instruction to the next. The emitter writes most functions without a
 frame, and starts again with one if a value gets a slot. A function with stack
-arguments or more than 64 values has a frame from the start.
+arguments or more than 64 values usually has a frame from the start.
+
+On x86-64, if most of a large function lies in one arm of a test and every
+way out of that arm returns, the emitter tries putting the frame there.
+For instance, inserting into a tree may need slots only when the tree
+needs a rotation. If a value from outside the arm needs a slot, the
+emitter starts again with a frame for the whole function.
 
 A comparison puts a small integer constant on the right. For example,
 `2 < xs.size()` becomes `xs.size() > 2`, so x86-64 can compare the length
