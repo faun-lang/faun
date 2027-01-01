@@ -16,10 +16,10 @@ impl Columns {
         f: Body<'_>,
         base: usize,
         code: usize,
-        i: usize,
+        at: usize,
         uses: &mut Option<Vec<u32>>,
     ) {
-        let (v, inst) = f.code[i];
+        let (v, inst) = f.code[at];
         let list = match inst {
             Inst::Read(x, ..) | Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
             Inst::Num(-1) => {
@@ -27,7 +27,7 @@ impl Columns {
                 return;
             }
             Inst::Words(n, _) => {
-                self.sites.push((code + i, 0, n));
+                self.sites.push((code + at, 0, n));
                 return;
             }
             Inst::Host(host, _) if !super::sizes::copies(host) => v,
@@ -53,7 +53,7 @@ impl Columns {
         {
             return;
         }
-        self.sites.push((code + i, base + v.index(), n));
+        self.sites.push((code + at, base + v.index(), n));
     }
 
     pub(super) fn apply(self, ssa: &mut Ssa) {
