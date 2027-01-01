@@ -91,7 +91,7 @@ impl Code {
             if index > 0
                 && index != push
                 && self.loops.last().is_none_or(|l| l.body != index)
-                && (self.passes(f, index) || self.misses(f, index) || self.stops(f, index))
+                && self.omits(f, index)
             {
                 continue;
             }
@@ -227,27 +227,25 @@ impl Code {
     /// Whether jumps skip a block, because it only forwards its values.
     fn skips(&self, f: &Ssa, index: usize) -> bool {
         let block = &f.blocks[index];
-        self.forwards(f, block)
-            && match block.end {
-                // Only a branch can go to a block without parameters. The code
-                // that follows then has to be what the block jumps to.
-                End::Jump(to, _) => {
-                    to.index() > index
-                        && (!block.params.is_empty() || self.falls_through(self.past_joins(f, to)))
-                }
-                _ => true,
-            }
+        self.forwards(f, block) && !matches!(block.end, End::Jump(to, _) if to.index() <= index)
+    }
+
+    /// Whether to write no code for a block here.
+    fn omits(&mut self, f: &Ssa, index: usize) -> bool {
+        self.passes(f, index)
+            || self.misses(f, index)
+            || self.stops(f, index)
+            || self.relays(f, index)
     }
 
     /// Whether a block needs no code.
     fn passes(&mut self, f: &Ssa, index: usize) -> bool {
         let passes = self.skips(f, index);
         if passes {
-            self.labels[index] = self.position();
+            (self.labels[index], self.needs[index]) = (self.position(), 0);
             if let End::Jump(to, _) = f.blocks[index].end {
-                self.needs[index] = self.needs[self.past_joins(f, to).index()];
-            } else {
-                self.needs[index] = 0;
+                let to = self.past_joins(f, to).index();
+                (self.labels[index], self.needs[index]) = (self.labels[to], self.needs[to]);
             }
             return true;
         }
@@ -267,6 +265,48 @@ impl Code {
             self.needs[index] = self.needs[yes] | self.needs[no];
         }
         skip
+    }
+
+    /// Whether a block would only jump, because what it passes on is already in its
+    /// place. Branches to it then go where it jumps.
+    fn relays(&mut self, f: &Ssa, index: usize) -> bool {
+        let block = &f.blocks[index];
+        let End::Jump(to, values) = block.end else {
+            return false;
+        };
+        let (to, values) = (self.past_joins(f, to), f.args(values));
+        let constant = |c: &(Val, Inst)| {
+            matches!(c.1, Inst::Num(_)) && self.homes.loc(c.0).register().is_none()
+        };
+        let in_place = |(p, &v)| {
+            let [home, from] = [p, v].map(|v| self.homes.loc(v));
+            home == Loc::None || from == home || from == Loc::None && home.register().is_some()
+        };
+        let target = &f.blocks[to.index()];
+        if to.index() <= index
+            || !block.params.is_empty()
+            || !f.code[block.range()].iter().all(constant)
+            || !target.params().zip(values).all(in_place)
+            || matches!(target.end, End::Return(_)) && f.forwards(target)
+        {
+            return false;
+        }
+        let arm = self.arm(f, to, values);
+        if arm.is_none() && question(f, to.index()).is_some() {
+            return false; // The jump itself has to test the value.
+        }
+        self.homes.live = self.needs[to.index()];
+        for (p, &v) in target.params().zip(values) {
+            // A value without a home can still get this one.
+            if let home @ (Loc::Reg(_) | Loc::Double(_)) = self.homes.loc(p)
+                && self.homes.read(v, home.register().unwrap()) != home
+            {
+                return false;
+            }
+        }
+        self.labels[index] = self.labels[arm.unwrap_or(to).index()];
+        self.needs[index] = self.homes.live;
+        true
     }
 
     /// Leave a block for later if it only gives a constant in place of an item
@@ -556,25 +596,30 @@ impl Code {
     }
 
     fn branch<'a>(&mut self, code: Insts<'a>, test: Val, yes: BlockId, no: BlockId) -> Insts<'a> {
-        let here = self.position();
-        if [yes, no].iter().all(|to| self.labels[to.index()] == here) {
-            return code; // Both ways lead to the code that follows.
+        let to = self.labels[yes.index()];
+        if to == self.labels[no.index()] && to != AWAY {
+            self.go_on(yes);
+            return code; // Both ways lead to the same code.
         }
         // One arm can come after the function. Jump there, or else past the first arm.
         let away = [yes, no].map(|to| self.labels[to.index()] == AWAY);
-        let next = if away[0] { no } else { yes };
-        if !self.falls_through(next) {
-            self.jump(None, self.labels[next.index()]);
-        }
-        let skip = u8::from(!away[0]);
+        // An arm that is only a jump has no code. Jump to where it goes.
+        let over = away == [false; 2] && self.falls_through(no);
+        let [next, other] = if away[0] || over {
+            [no, yes]
+        } else {
+            [yes, no]
+        };
+        self.go_on(next);
+        let skip = u8::from(next == yes);
         if let Some((cc, [a, b], before)) = self.fused(code, test) {
-            self.skip(away != [false; 2], cc ^ skip, no);
+            self.skip(away != [false; 2], cc ^ skip, other);
             return self.set_flags(before, a, b);
         }
-        if away == [false; 2] {
+        if away == [false; 2] && next == yes {
             self.jump_if_zero(test, self.labels[no.index()]);
         } else {
-            self.skip(true, EQUAL ^ 1 ^ skip, no);
+            self.skip(away != [false; 2], EQUAL ^ 1 ^ skip, other);
             let test = self.homes.read(test, 0);
             self.compare_words(test, Loc::Num(0));
         }
@@ -677,9 +722,7 @@ impl Code {
             return self.repeat(f, index, to.index(), values);
         }
         let dest = self.arm(f, to, values).unwrap_or(to);
-        if !self.falls_through(dest) {
-            self.jump(None, self.labels[dest.index()]);
-        }
+        self.go_on(dest);
         let last = f.code[f.blocks[index].range()].last().map(|c| c.0);
         let own = |v| last == Some(v);
         let moves = || target.params().zip(values.iter().copied());
@@ -699,8 +742,17 @@ impl Code {
         self.shuffle();
     }
 
+    /// Jump to a block unless its code follows.
+    fn go_on(&mut self, to: BlockId) {
+        debug_assert_ne!(self.labels[to.index()], AWAY);
+        if !self.falls_through(to) {
+            self.jump(None, self.labels[to.index()]);
+        }
+    }
+
     // End a loop by testing for its next step. The exit follows this block.
     fn repeat(&mut self, f: &Ssa, index: usize, header: usize, values: &[Val]) {
+        self.go_on(BlockId::new(index + 1));
         let (body, test) = step(f, header);
         let first = f.blocks[header].params().next().unwrap();
         // Values from outside need the same register in the whole loop.
