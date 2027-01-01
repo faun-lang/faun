@@ -248,13 +248,26 @@ pub(crate) struct Functions {
     /// Caller and instruction of each possible tree fold.
     trees: Vec<(usize, usize)>,
     arrays: bool,
-    /// Whether any function drops the first items of a list or splits a text.
+    /// Whether any function has an instruction that `Ssa::cuts` accepts.
     cuts: bool,
     out: Writer,
     spare: Ssa,
     shapes: Shapes,
     loops: Loops,
     share: Program,
+}
+
+impl Ssa {
+    /// Whether this splits a text or makes a part of a list that can start after it does.
+    fn cuts(&self, inst: Inst) -> bool {
+        match inst {
+            Inst::Host(Host::Sublist, args) => {
+                !matches!(self.earlier(self.args(args)[1]), Some(Inst::Num(0)))
+            }
+            Inst::Host(Host::Suffix | Host::SplitText, _) => true,
+            _ => false,
+        }
+    }
 }
 
 impl Functions {
@@ -269,7 +282,7 @@ impl Functions {
             for i in block.range().rev() {
                 let (v, inst) = f.code[i];
                 self.arrays |= inst.makes_array();
-                self.cuts |= matches!(inst, Inst::Host(Host::Suffix | Host::SplitText, _));
+                self.cuts |= f.cuts(inst);
                 if let Inst::Call(to, args) = inst {
                     self.known(to.index());
                     // Earlier calls can run again on the next recursive step.

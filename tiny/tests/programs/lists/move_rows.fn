@@ -1,0 +1,45 @@
+# Put items in front of short lists, and join rows that nothing else needs.
+Point = {x: Int, name: Str}
+
+countdown : (List(U8), Nat) -> List(U8)
+countdown(list, n) -> if n == 0 then list else countdown([U8.wrap(n), *list], n - 1)
+
+wide : (List(Point), Nat) -> List(Point)
+wide(list, 0) -> list
+wide(list, n) -> wide([{x: Int.of_nat(n) - 3, name: "p${n}"}, *list], n - 1)
+
+# It has room for a few more once it drops the last items.
+shorter : (List(U8), Nat) -> List(U8)
+shorter(list, by) -> [0, *list.append(200).append(201).keep(list.size() - by)]
+
+# Only reads the slices.
+dot : (List(Int), List(Int)) -> Int
+dot(a, b) -> a.map2(b, |x, y| x * y).sum()
+
+windows : (List(Int), Nat) -> List(Int)
+windows(numbers, size) ->
+  List.range(numbers.size()).map(|i| dot(numbers.slice(i, size), numbers.slice(i + 1, size)))
+
+main!(host) -> (
+  args = host.args!().size()
+  [0, 1, 3, 7, 20].each!(|n| (
+    list = countdown([99], n * args)
+    host.println!("${list} ${shorter(list, 1)} ${list.size()}")
+  ))
+  points = wide([], 4 + args)
+  host.println!("${points}")
+
+  # Each row has one owner, two, or is also in the result.
+  shared = ["shared ${args}"]
+  rows = List.range(5).map(|i| if i % 2 == 0 then shared else ["row ${i}", "${i * args}"])
+  host.println!("${rows.flatten()}")
+  host.println!("${rows.size()} ${shared}")
+  fresh = List.range(4).map(|i| List.range(i).map(|j| "${i}-${j + args}"))
+  host.println!("${fresh.flatten()}")
+  host.println!("${List.range(4).map(|i| List.range(i).map(|j| [j, i * args])).join([shared.map(.size())])}")
+  host.println!("${List.range(4).flat_map(|i| List.repeat(i * 3, i))}")
+
+  numbers = List.range(7).map(|i| Int.of_nat(i * args) - 2)
+  host.println!("${windows(numbers, 3)} ${windows(numbers, 9)}")
+  host.exit!(0)
+)

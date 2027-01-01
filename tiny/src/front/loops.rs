@@ -277,7 +277,7 @@ impl Front<'_, '_> {
             Keep | Drop | Slice | SplitAt | Concat => return self.sublist(xs, op, next),
             _ => self.item(t)?,
         };
-        if op == Flatten && self.types.item(ty).is_some() && ty != TEXTS {
+        if op == Flatten && self.types.item(ty).is_some() {
             self.end_args()?;
             return Some(self.flattened(v, ty));
         }

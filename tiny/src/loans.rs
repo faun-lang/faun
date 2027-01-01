@@ -21,6 +21,7 @@ pub(crate) const fn takes(op: Host) -> u64 {
         | Host::Private
         | Host::Concat
         | Host::AppendNumber
+        | Host::Flatten
         | Host::SystemRead => 1,
         Host::Leave => 0b10,
         _ => 0,
