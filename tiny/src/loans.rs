@@ -2,7 +2,7 @@
 //! one comes from stays alive, nothing has to count a reference to it.
 
 use crate::{
-    share::{counts, owns},
+    share::{counts, mode, owns},
     ssa::{Args, BlockId, End, Host, Inst, Ssa, Val, narrow, wide},
 };
 
@@ -84,6 +84,9 @@ pub(crate) struct Loans {
     uses: Vec<Uses>,
     /// Where control goes after the current instruction if that ends its block.
     next: usize,
+    /// The loops around the current block, outermost first: the block where each
+    /// starts, its first value and the place where it ends.
+    loops: Vec<(usize, usize, usize)>,
     /// The first block that leads to each block after the first.
     sources: Vec<usize>,
     /// The places of the splits whose lists do nothing but lend their parts.
@@ -175,7 +178,7 @@ impl Loans {
             at.is_ok_and(|at| matches!(ssa.code[at].1, Inst::Read(_, _, 0)))
         };
         let source = |&(v, inst): &(Val, Inst)| {
-            matches!(inst, Inst::Read(..) | Inst::Field(..)) && owns(ssa, v)
+            matches!(inst, Inst::Read(..) | Inst::Field(..)) && counts(ssa, v)
                 || matches!(inst, Inst::Record(args) if ssa.args(args).first().is_some_and(copies))
         };
         if !ssa.code.iter().any(source) {
@@ -195,6 +198,7 @@ impl Loans {
         self.uses.resize(ssa.repr.len(), unused);
         self.sources.clear();
         self.sources.resize(ssa.blocks.len(), 0);
+        self.loops.clear();
         self.find_splits(ssa);
         for i in (0..ssa.blocks.len()).rev() {
             self.uses(ssa, i, borrowed);
@@ -267,7 +271,11 @@ impl Loans {
         }
     }
 
-    fn read(&mut self, v: Val, at: usize) {
+    fn read(&mut self, v: Val, mut at: usize) {
+        // A loop needs what it captures until it ends.
+        if let Some(&(.., end)) = self.loops.iter().find(|l| v.index() < l.1) {
+            at = at.max(end);
+        }
         let last = &mut self.uses[v.index()].last;
         *last = at.max(*last);
     }
@@ -279,12 +287,26 @@ impl Loans {
         (uses.taken, uses.next) = (at, next.min(uses.next));
     }
 
+    /// Find the loops around block `i`, which ends at `end`.
+    fn enter(&mut self, ssa: &Ssa, i: usize, end: usize) {
+        while self.loops.last().is_some_and(|l| l.0 > i) {
+            self.loops.pop();
+        }
+        if let End::Jump(to, _) = ssa.blocks[i].end
+            && to.index() <= i
+        {
+            let first = wide(ssa.blocks[to.index()].params.start);
+            self.loops.push((to.index(), first, end));
+        }
+    }
+
     /// Go through a block backwards. Each instruction has an even place and the
     /// end of a block an odd one.
     fn uses(&mut self, ssa: &mut Ssa, i: usize, borrowed: &[Option<u64>]) {
         let (range, finish) = (ssa.blocks[i].range(), ssa.blocks[i].end);
         let end = 2 * range.end + 1;
         let start = |b: BlockId| 2 * ssa.blocks[b.index()].range().start;
+        self.enter(ssa, i, end);
         self.next = match finish {
             End::Return(_) => usize::MAX,
             End::Jump(to, _) => start(to),
@@ -338,7 +360,8 @@ impl Loans {
                 }
             }
             Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) => {
-                if ssa.repr[to.index()].packed() {
+                // It can release the number that it writes over.
+                if ssa.repr[to.index()].packed() || mode(ssa, to) == 2 {
                     self.take(to, at);
                     self.uses[to.index()].updated = true;
                 }
@@ -445,18 +468,41 @@ impl Loans {
     }
 
     fn lend(&mut self, ssa: &mut Ssa, v: Val, base: Val, fields: u64) {
-        if owns(ssa, v) && self.uses[v.index()].taken == usize::MAX {
-            let own = if owns(ssa, base) {
-                Owner {
-                    value: base,
-                    fields,
-                }
-            } else {
-                NOBODY
-            };
-            self.uses[v.index()].loan = Loan::From(self.owner(base).unwrap_or(own));
-            ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
+        if !counts(ssa, v) {
+            return;
         }
+        let uses = self.uses[v.index()];
+        let taken = uses.taken != usize::MAX;
+        let own = if owns(ssa, base) {
+            Owner {
+                value: base,
+                fields,
+            }
+        } else {
+            NOBODY
+        };
+        let owner = self.owner(base).unwrap_or(own);
+        if owns(ssa, v) {
+            if taken {
+                return;
+            }
+        } else {
+            // `share` covers a number in something that this function borrows.
+            let Some(whole) = self.uses.get(owner.value.index()) else {
+                return;
+            };
+            // Nothing should stay alive just for a number. A record that dies can
+            // hand over the number in it.
+            if whole.updated
+                || whole.taken.min(whole.last) <= uses.last
+                || taken && owner.fields != u64::MAX
+            {
+                return;
+            }
+            self.given |= taken;
+        }
+        self.uses[v.index()].loan = Loan::From(owner);
+        ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
     }
 
     /// Note that a jump gives `x` to the block parameter `p`.

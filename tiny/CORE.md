@@ -1463,7 +1463,11 @@ receives a bit for each operand that it has to release. After `n > 0`, only one 
 the two paths can have a large `n`, so the other doesn't release it.
 
 A number read from a list or record that something else keeps alive borrows its
-reference. It gets its own when something stores or returns it. A read
+reference. It gets its own when something stores or returns it. In Graph, a loop
+reads each vertex from a list that lives until the loop ends. Only the vertices that
+the search visits next go into another list and get counted. A
+number doesn't keep its list or record alive by itself, because then the record's
+memory would come free too late for a new one. A read
 can still borrow through a join with a literal fallback. The literal
 lives until the program exits.
 
