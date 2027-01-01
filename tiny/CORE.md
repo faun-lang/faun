@@ -1066,6 +1066,15 @@ the builder checks whether the step reads `s` only for the final addition.
 If so, it keeps the test for zero steps. For a positive count, it emits
 `seed + n * weight(grow(k))`. The two calls can then fuse as usual.
 
+### Repeating a map
+
+In [`n.times(xs, .map(rotate))`](tests/programs/records/repeat_map.fn),
+each item goes through all `n` rounds before the next item starts.
+For a packed record of numbers or booleans the inner loop carries the
+fields as parameters. The outer loop reads and writes each item once.
+The map must be the whole step. A subsequent `reverse()`, for example,
+would change which item belongs at each index.
+
 ### Computing unchanging values before a loop
 
 In `row.with_index().map(|(j, x)| x + b.get(k * n + j).ok_or(0.0))`, the loop

@@ -1,0 +1,18 @@
+# count: 0, 1, 2, 5, 17
+Pair = {x: U64, y: U64}
+
+rotate : Pair -> Pair
+rotate(p) -> {x: p.y, y: p.x + 1}
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() - 1
+  start = List.range(4).map(|i| {x: U64.wrap(i), y: U64.wrap(i + 1)})
+  turns = n.times(start, .map(rotate))
+  shifted = n.times(start, .map(|p| (
+    p.x > 0 else return p
+    first = start.get(1).ok_or(p)
+    {x: p.x + first.y, *p}
+  )))
+  reversed = n.times(start, .map(rotate).reverse())
+  "${start} ${turns} ${shifted} ${reversed}"
+))

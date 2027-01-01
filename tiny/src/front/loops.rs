@@ -818,6 +818,13 @@ struct Input {
 /// Each test that an item has to pass, and the block where it holds.
 type Filters = Vec<(Val, BlockId)>;
 
+/// How to carry the initial value around a loop.
+#[derive(Clone, Copy)]
+enum Seed {
+    Single(Value),
+    Fields(Value),
+}
+
 // The values that cross a loop edge.
 struct Loop {
     header: BlockId,
@@ -843,18 +850,12 @@ impl Front<'_, '_> {
         }
         let zero = self.ssa.int(0);
         let (op, init, _) = self.loop_seed(op, ty, [zero, input.bound], next)?;
-        if op == FlatMap {
-            self.ssa.flat_capacity();
+        if op == Times && self.maps_records(init.1) {
+            return self.repeat_map(init, input.bound, zero, next);
         }
-        let output = op.length().map(|length| {
-            let dst = self.ssa.host(Host::Array, &[input.bound], LONGS);
-            if matches!(length, Length::Input) {
-                self.set_length(dst, Local(input.bound));
-            }
-            dst
-        });
-
-        let mut body = self.begin_loop(init, op, input.bound, zero, output, None)?;
+        let output = self.loop_output(op, input.bound);
+        let seed = self.split_seed(init, op)?;
+        let mut body = self.begin_loop(seed, op, input.bound, zero, output, None)?;
         let acc = self.loop_value(&body)?;
         let read @ (x, _) = (self.loop_item(input, op, body.i)?, self.ssa.mark());
         let result = match op {
@@ -871,6 +872,59 @@ impl Front<'_, '_> {
             (_, Some(dst)) => self.collect_loop(&body, op, dst, result),
             _ => self.finish_fold(&mut body, result, vec![], op == Times),
         }
+    }
+
+    fn loop_output(&mut self, op: Op, bound: Val) -> Option<Val> {
+        if op == FlatMap {
+            self.ssa.flat_capacity();
+        }
+        op.length().map(|length| {
+            let dst = self.ssa.host(Host::Array, &[bound], LONGS);
+            if op != Map && matches!(length, Length::Input) {
+                self.set_length(dst, Local(bound));
+            }
+            dst
+        })
+    }
+
+    /// The whole callback must be one map. A later operation could
+    /// change the order of items or use another result of the step.
+    fn maps_records(&mut self, list: Ty) -> bool {
+        if self.peek_method(ty::LIST) == Some(Map)
+            && let Some(item) = self.types.item(list)
+            && self.flat_record(item).is_some()
+            && self.packed(item).is_some()
+            && let Some(rest) = self.frame.tokens.get(self.frame.at + 2..)
+            && let Some(end) = super::pairs::closing(rest)
+        {
+            return rest
+                .get(end + 1)
+                .is_some_and(|t| matches!(t.kind, RParen | Comma));
+        }
+        false
+    }
+
+    /// For `n.times(xs, .map(step))`, carry one item's fields through
+    /// all the rounds before moving on to the next item.
+    fn repeat_map(&mut self, list: Value, n: Val, zero: Val, next: u16) -> Option<Value> {
+        self.method(ty::LIST)?;
+        let bound = self.bound(list.0);
+        let output = self.loop_output(Map, bound);
+        let outer = self.begin_loop(Seed::Single((zero, U64)), Map, bound, zero, output, None)?;
+        let old = self.read(list, outer.i)?;
+        let end = self.ssa.mark();
+        let mut inner = self.begin_loop(Seed::Fields(old), Times, n, zero, None, None)?;
+        let item = self.loop_value(&inner)?;
+        let result = self.apply(&[item], next)?;
+        self.end_args()?;
+        self.end_args()?;
+        let final_item = self.finish_fold(&mut inner, result, vec![], true)?;
+        let input = Input {
+            list,
+            bound,
+            ..Input::default()
+        };
+        self.finish_fusion(&outer, (input, old, end), final_item, vec![])
     }
 
     fn step_result(&mut self, op: Op, acc: Value, x: Value, next: u16) -> Option<Value> {
@@ -956,17 +1010,16 @@ impl Front<'_, '_> {
 
     fn begin_loop(
         &mut self,
-        init: Value,
+        seed: Seed,
         op: Op,
         bound: Val,
         zero: Val,
         output: Option<Val>,
         stream: Option<Val>,
     ) -> Option<Loop> {
-        let whole = self.split_seed(init, op)?;
-        let mut slots = match whole {
-            Some(whole) => self.state_fields(whole, whole)?,
-            None => vec![self.boxed(init)?],
+        let (mut slots, whole) = match seed {
+            Seed::Single(init) => (vec![self.boxed(init)?], None),
+            Seed::Fields(value) => (self.state_fields(value, value)?, Some(value)),
         };
         // A loop that can fail needs a place for the error that stops it.
         let keeps = self.valued && matches!(op, TryFold | TryEach) || op == Attempt;
@@ -995,25 +1048,24 @@ impl Front<'_, '_> {
 
     // Splitting an existing pointer can force us to rebuild it on every call.
     // Keep the fields if the seed is local or the lambda unpacks its state.
-    #[expect(clippy::option_option, reason = "reading a field can fail")]
-    fn split_seed(&mut self, (v, t): Value, op: Op) -> Option<Option<Value>> {
+    fn split_seed(&mut self, init @ (v, t): Value, op: Op) -> Option<Seed> {
         let tuple = self.width(t).is_some();
         if !matches!(op, Fold | FoldRight | Times)
             || self.kind() != Bar && !untyped(t)
             || !tuple && self.flat_record(t).is_none()
         {
-            return Some(None);
+            return Some(Seed::Single(init));
         }
         let first = self.frame.tokens.get(self.frame.at + 1)?.kind;
         let unpacked = op != FoldRight && matches!(first, LBrace | LParen);
         if !unpacked && self.ssa.fields(v).is_none() {
-            return Some(None);
+            return Some(Seed::Single(init));
         }
         if tuple && !untyped(t) {
             let members = self.members_of((v, t))?;
-            return self.regroup(t, &members).map(Some);
+            return self.regroup(t, &members).map(Seed::Fields);
         }
-        Some(Some((v, t)))
+        Some(Seed::Fields(init))
     }
 
     /// The fields of a state that a loop keeps in several words, like `whole`.
@@ -1133,7 +1185,8 @@ impl Front<'_, '_> {
         let output = last
             .length()
             .map(|_| self.ssa.host(Host::Array, &[input.bound], LONGS));
-        let mut body = self.begin_loop(init, last, input.bound, zero, output, None)?;
+        let seed = self.split_seed(init, last)?;
+        let mut body = self.begin_loop(seed, last, input.bound, zero, output, None)?;
         let after = std::mem::replace(&mut self.frame.at, start);
         let acc = self.loop_value(&body)?;
         let old = self.loop_item(input, op, body.i)?;
@@ -1591,7 +1644,8 @@ impl Front<'_, '_> {
             self.loop_seed(Fold, NAT, [zero; 2], next)?.1
         };
         // The index is whether there are no more lines.
-        let mut body = self.begin_loop(init, Fold, one, zero, None, Some(stream))?;
+        let seed = self.split_seed(init, Fold)?;
+        let mut body = self.begin_loop(seed, Fold, one, zero, None, Some(stream))?;
         let line = (body.input?.1, TEXT);
         let state = self.loop_value(&body)?;
         let result = if op == ReadLines {
