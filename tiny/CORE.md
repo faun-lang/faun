@@ -1009,6 +1009,28 @@ divisor, the remainder returns to 0 and the quotient goes up by 1. This works fo
 any natural divisor. A divisor of 0 or a large one is never reached, so the
 quotient stays 0 and the remainder equals the counter, as the division would give.
 
+### Doing four steps at once
+
+In `List.range(n).fold(0.0, |sum, k| sum + at(xs, k) * at(ys, k))`, the steps differ
+only in which items they read. On x86-64, [another pass](src/loops/lanes.rs) adds a
+second version of the step before the usual one. It does four at once, with a
+vector of four doubles in place of each double.
+
+First it tests that all four steps would take the usual path through the loop. The
+index grows by 1 in each step, so its first or last value decides a comparison for
+all of them. If a test fails, for example near the end of a list or the edge of a grid,
+the loop does one step as before and then tries again.
+
+Results are the same as one step at a time gives. A sum of doubles depends on the
+order, so the four items of a vector are added to it one by one. A step can't write
+an item that a later one reads. The pass leaves a loop alone if the step has a call,
+an inner loop or a comparison of doubles.
+
+Vectors need AVX2, which x86-64 processors have had since about 2013 to 2015. A target says
+[whether it has them](src/target.rs), and arm64 doesn't yet. A [vector type](src/ssa.rs)
+is a type of SSA value like any other. It shares the registers for doubles, takes 32
+bytes on the stack, and stays in one block, so that no call has to save it.
+
 ### Passing the fields of a record
 
 A function that isn't copied often makes a record only for its caller to read a
@@ -1276,7 +1298,8 @@ integer. The helper handles the fallback and numbers that need digits.
 
 On x86-64, dividing takes much longer than multiplying. To divide by a constant,
 the program multiplies by its reciprocal, as a 64-bit factor and a shift. The
-result is exact for any small number. A division instruction and the routine for
+result is exact for any small number. A `U64` can use all 64 bits, and then some
+constants need a factor of 65 bits, so the program adds the dividend. A division instruction and the routine for
 large integers each give both the quotient and the remainder.
 
 A remainder by a variable is often a position that wraps around, as in

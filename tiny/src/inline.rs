@@ -345,7 +345,7 @@ impl Functions {
                 std::mem::swap(&mut self.out.ssa, &mut self.spare);
             }
         }
-        if self.loops.run(&mut self.out.ssa) {
+        if self.loops.run(&mut self.out.ssa, emitter.vectors()) {
             self.out.prune();
         }
         if !windows {
@@ -546,6 +546,7 @@ impl Writer {
         ssa.code.clear();
         ssa.operands.clear();
         ssa.literals.clear();
+        ssa.vectors = false;
         ssa.absent.clear();
         self.records.clear();
         self.statuses.clear();
@@ -1014,6 +1015,9 @@ impl Writer {
     fn fold_word(&self, op: Bin, a: Val, b: Val) -> Option<i64> {
         if op == Bin::Shr && self.number(b).is_some_and(|n| i64::from(self.bits(a)) <= n) {
             return Some(0);
+        }
+        if op == Bin::To {
+            return self.number(a);
         }
         // A bounded offset may leave all high bits of a base unchanged.
         if op == Bin::Shr

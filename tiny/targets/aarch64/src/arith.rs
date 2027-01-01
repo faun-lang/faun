@@ -266,3 +266,23 @@ pub(super) const fn operation(op: Bin) -> u32 {
         _ => MUL,
     }
 }
+
+/// The compiler makes no vectors for this target.
+#[expect(
+    clippy::missing_const_for_fn,
+    clippy::needless_pass_by_ref_mut,
+    clippy::unused_self,
+    reason = "another target needs them"
+)]
+impl Code {
+    pub(super) fn end_vectors(&mut self) {}
+    pub(super) fn load_vector(&mut self, _: Val, _: crate::emit::Memory) {
+        unreachable!()
+    }
+    pub(super) fn store_vector(&mut self, _: Val, _: crate::emit::Memory) {
+        unreachable!()
+    }
+    pub(super) fn wide(&mut self, _: Bin, _: Val, _: Val, _: Val) {
+        unreachable!()
+    }
+}

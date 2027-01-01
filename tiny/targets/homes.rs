@@ -175,11 +175,15 @@ impl Homes {
     }
 
     pub(super) fn double(&self, v: Val) -> bool {
-        self.ty(v) == Repr::DOUBLE
+        self.ty(v).float()
     }
 
     pub(super) fn ty(&self, v: Val) -> Repr {
         self.values[v.index()].ty
+    }
+
+    pub(super) fn vector(&self, v: Val) -> bool {
+        self.ty(v).lane().is_some()
     }
 
     /// Whether a value can't be a pointer to a large number.
@@ -222,7 +226,7 @@ impl Homes {
         self.arity = f.arity();
         self.wide.clear();
         for i in 0..f.arity() {
-            let loc = argument(i, f.repr[i] == Repr::DOUBLE);
+            let loc = argument(i, f.repr[i].float());
             if let Some(r) = loc.register() {
                 self.values[i].hint = r;
             } else {
@@ -323,7 +327,7 @@ impl Homes {
             return;
         }
         *read = true;
-        let bank = usize::from(*ty == Repr::DOUBLE);
+        let bank = usize::from(ty.float());
         for &(_, l) in open {
             let l = &mut self.loops[l];
             if v < l.first {
@@ -340,7 +344,7 @@ impl Homes {
         if v == Val::NONE || !self.values[v.index()].read {
             return;
         }
-        let bank = usize::from(self.values[v.index()].ty == Repr::DOUBLE);
+        let bank = usize::from(self.values[v.index()].ty.float());
         for &(_, l) in open {
             self.loops[l].now[bank] = self.loops[l].now[bank].saturating_sub(1);
         }
@@ -428,7 +432,8 @@ impl Homes {
     }
 
     fn spill(&mut self, v: Val) -> Loc {
-        self.frame += 8;
+        let vector = self.vector(v);
+        self.frame += if vector { 32 } else { 8 };
         let loc = Loc::Slot(-self.frame);
         self.values[v.index()].loc = loc;
         loc
@@ -471,9 +476,9 @@ impl Homes {
         let Home { loc, ty, inner, .. } = self.values[v.index()];
         // The loop needs that many at one point only. A value that it reads
         // more often can have one of them.
-        let spare = spare[usize::from(ty == Repr::DOUBLE)].saturating_sub(u32::from(inner / 2));
+        let spare = spare[usize::from(ty.float())].saturating_sub(u32::from(inner / 2));
         if loc == Loc::None {
-            let open = self.free & if ty == Repr::DOUBLE { DOUBLES } else { WORDS };
+            let open = self.free & if ty.float() { DOUBLES } else { WORDS };
             if self.values.len() <= REGS.len() || open.count_ones() > spare {
                 self.take(v, 0);
             } else {
@@ -495,7 +500,7 @@ impl Homes {
     /// Whether a value should leave the last `open` registers to a loop
     /// between its definition and this use.
     fn yields(&self, v: Val, open: Mask) -> bool {
-        let bank = usize::from(self.values[v.index()].ty == Repr::DOUBLE);
+        let bank = usize::from(self.values[v.index()].ty.float());
         let Home { inner, reader, .. } = self.values[v.index()];
         let between = self.loops.iter().rev().take_while(|l| l.first > v);
         let read = inner != 0 && between.clone().any(|l| l.end == wide(reader));
@@ -516,7 +521,7 @@ impl Homes {
             let early = self.until.iter().filter(|u| u.1 > v);
             open |= self.idle & !early.fold(0, |all, u| all | u.0);
         }
-        open & if ty == Repr::DOUBLE { DOUBLES } else { WORDS }
+        open & if ty.float() { DOUBLES } else { WORDS }
     }
 
     fn take(&mut self, v: Val, near: u8) -> Loc {

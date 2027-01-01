@@ -48,6 +48,10 @@ impl Emitter for Code {
         self.slow_paths();
     }
 
+    fn vectors(&self) -> bool {
+        super::VECTORS
+    }
+
     fn finish(&mut self) -> &[u8] {
         self.link()
     }
@@ -169,6 +173,7 @@ impl Code {
                 self.copy(home, self.homes.loc(a));
             }
             Bin::To if !self.homes.double(result) => self.convert(a, result),
+            _ if self.homes.vector(result) || self.homes.vector(b) => self.wide(op, a, b, result),
             _ if self.homes.double(result) && op != Bin::Xor => self.float(op, a, b, result),
             Bin::Div | Bin::Rem => {
                 // A machine that produces both results needs only one divide.
@@ -250,7 +255,11 @@ impl Code {
         self.homes.read(list, 0);
         self.homes.read(index, 0);
         let (from, size) = self.item(list, index, i);
-        self.load(self.homes.loc(result), from, size);
+        if self.homes.vector(result) {
+            self.load_vector(result, from);
+        } else {
+            self.load(self.homes.loc(result), from, size);
+        }
         self.locate(list, index);
     }
 
@@ -268,7 +277,11 @@ impl Code {
             self.leave_with(Exact::MarkItems, list, Loc::None, end, &[test], kind);
         }
         let (to, size) = self.item(list, index, i);
-        self.write_item(self.homes.loc(item), to, width.unwrap_or(size));
+        if self.homes.vector(item) {
+            self.store_vector(item, to);
+        } else {
+            self.write_item(self.homes.loc(item), to, width.unwrap_or(size));
+        }
         self.locate(list, index);
     }
 
