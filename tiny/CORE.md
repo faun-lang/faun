@@ -1357,12 +1357,14 @@ chain takes constant stack space. Values are immutable and a new aggregate can r
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
-`release` stops after 4096 fields or items and puts the rest of the structure
-on a list. An allocation that finds its free list empty frees the next part
-before it takes new memory. A program often drops its largest structures just
-before it exits, and then it never frees most of them. Until the rest is freed,
-what it refers to counts as shared, so an update of a part that
-the program kept can copy it once.
+After 4096 fields or items, `release` can leave the rest of the structure
+until an allocation finds its free list empty. If one structure is already
+waiting, it finishes freeing the other. For example, a loop that builds
+and drops several tables can reuse their rows on its next step. Letting
+many tables wait can keep most of their rows out of the free lists.
+A program that drops a large tree just before it exits can skip most of
+the work. Until the rest is freed, what it refers to counts as shared,
+so an update of a part that the program kept can copy it once.
 
 A small allocation takes an object of the same size from a free list. Lists
 have a free list for each multiple of 16 bytes, and records for each number of words.

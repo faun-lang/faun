@@ -1,0 +1,19 @@
+# run: 0, 8, 4095, 4096, 4097, 9000
+# Each pair of tables has one row that stays in use after both tables go.
+
+rows : (Nat, List(Nat)) -> List(List(Nat))
+rows(n, shared) -> List.range(n).map(|i| if i % 11 == 0 then shared else [i, i + 1])
+
+ends : List(List(Nat)) -> Nat
+ends(table) -> table.first().ok_or([]).sum() + table.last().ok_or([]).sum()
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  shared = [n, n * 2, n * 3]
+  total = List.range(5).fold(0, |sum, i| (
+    a = rows(n + i, shared)
+    b = rows(n + 2 * i, shared)
+    sum + ends(a) + ends(b)
+  ))
+  "${total} ${shared}"
+))
