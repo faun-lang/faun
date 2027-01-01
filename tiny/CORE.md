@@ -1413,9 +1413,12 @@ A test can bound a number too, but only in the code that depends on its answer. 
 `if left >= heap.size() then return heap`, no later use of `left` needs a check or a
 reference count. Nor does `i`, if `left` is `2 * i + 1`. The pass keeps these bounds
 with the blocks that they hold in, and the emitter goes back to the wider ones elsewhere.
+It does the same for a word tested against a small number, such as the index of a loop
+over ten items.
 
-Before inlining, [sizes.rs](src/inline/sizes.rs) bounds the number of bits
-in an integer. The bound of a number that can be negative is that of its distance
+Before inlining, [sizes.rs](src/inline/sizes.rs) bounds how large an
+integer can be. It keeps the exact limit, because rounding it up to a number of bits would
+let `average(a, b) -> (a + b + 1) / 2` grow each time it gets its own result. The bound of a number that can be negative is that of its distance
 from zero, and a number read as a `U16` or another small word has that type's limit. Each argument to a function contributes to the bound
 on its parameter. Each result takes its bound from the corresponding return
 value. Each field takes its bound from every write to that field, by record
@@ -1426,7 +1429,9 @@ bounds do not settle, the compiler discards them.
 A number that grows in a loop or a recursive function has no such bound. But if
 it starts below `2^57` and each step adds less than `2^8`, it takes `2^49` steps to
 reach `2^58`, so the pass takes that as its bound. Counters and distances in a
-list, as in Edit Distance, are then small.
+list, as in Edit Distance, are then small. `range.rs` uses the same rule for a number
+that each pass of a loop keeps, resets or changes by such a step. A loop that counts
+matching items then needs no checks.
 
 Most programs take the size of their problem from an argument, which could be any
 number. If `main` first makes a list of at least that many items, it can't go on with

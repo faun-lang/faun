@@ -151,7 +151,7 @@ impl Code {
         self.copy(Loc::Reg(out), loc);
         let (routine, test) = if !self.homes.small(a) {
             (Own::Word, self.check(a))
-        } else if to.exact() && from == Repr::WORD {
+        } else if to.exact() && from.wraps() && !self.homes.within(a, (1 << BITS) - 1) {
             (Own::Nat, self.high_bits(loc, BITS))
         } else {
             return;

@@ -9,12 +9,6 @@ use super::{
 use faun_tiny::ssa::{Inst, Repr};
 
 impl Homes {
-    /// Whether a value is between zero and `most`.
-    pub(super) fn within(&self, v: Val, most: i64) -> bool {
-        let r = self.ranges[v.index()];
-        r.min >= 0 && r.max <= most
-    }
-
     fn positive(&self, v: Val) -> bool {
         self.ranges[v.index()].min > 0
     }

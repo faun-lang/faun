@@ -1,0 +1,70 @@
+# Numbers that stay small by the way a program makes them, beside some that don't.
+
+mix : U64 -> U64
+mix(n) -> (n ^ (n >> 30)) * 0xbf58476d1ce4e5b9 ^ 0x94d049bb133111eb
+
+## How many items are equal to `x`, and the longest run of them.
+runs : (List(U64), U64) -> (Nat, Nat)
+runs(xs, x) -> (
+  (count, _, longest) = xs.fold((0, 0, 0), |(count, run, longest), y|
+    if x == y then (count + 1, run + 1, longest.max(run + 1))
+    else (count, 0, longest)
+  )
+  (count, longest)
+)
+
+## Up and down by one from a start that can be large.
+drift : (List(U64), Int) -> Int
+drift(xs, start) -> xs.fold(start, |at, y| if y % 2 == 0 then at + 1 else at - 3)
+
+## Steps that can be large, and a count that doubles.
+climb : (List(U64), Nat) -> (Nat, Nat)
+climb(xs, step) -> xs.fold((0, 1), |(sum, twice), y|
+  if y % 3 == 0 then (sum + step, twice) else (sum, twice * 2)
+)
+
+average : (Nat, Nat) -> Nat
+average(a, b) -> (a + b + 1) / 2
+
+Sample = {level: Nat, below: Nat, shift: Int}
+
+## A remainder by a number that is never zero is smaller than it.
+sample : (U64, U64, Nat) -> Sample
+sample(state, limit, level) -> (
+  below = (state % limit).to_nat()
+  {level: average(level, average(below, level)), below, shift: Int.of_nat(below) - 100}
+)
+
+weight : (Sample, Int) -> Int
+weight({level, below, shift}, pass) -> Int.of_nat(level) + pass * shift - Int.of_nat(below)
+
+weights : List(Sample) -> Int
+weights(samples) -> List.range(10)
+  .map(|pass| samples.map(|s| weight(s, pass.to_int())).sum())
+  .sum()
+
+Hash = {of: Nat}
+
+## A remainder by zero is the number itself, which can be large here.
+hashes : (List(U64), U64) -> List(Hash)
+hashes(xs, limit) -> xs.map(|x| {of: (mix(x) % limit).to_nat()})
+
+## A word below a small limit is small, and one that isn't can be large.
+split : U64 -> Nat
+split(x) -> if x < 10 then x.to_nat() * 3 else x.to_nat() * 3 + 1
+
+main!(host) -> (
+  n = host.args!().size()
+  xs = List.range(n + 40).map(|i| mix(U64.wrap(i)) % 5)
+  host.println!("${runs(xs, 3)} ${runs(List.repeat(2, 300), 2)}")
+  starts = [0, 2305843009213693950, -2305843009213693950, 9223372036854775807]
+  host.println!("${starts.map(|start| drift(xs, start))}")
+  host.println!("${climb(xs, 200)} ${climb(xs, 2305843009213693951)}")
+  samples = List.range(20).map(|i| sample(mix(U64.wrap(i)), if i % 2 == 0 then 201 else 26, i))
+  host.println!("${samples.keep(3)} ${weights(samples)}")
+  host.println!("${average(2305843009213693951, 2305843009213693951)} ${average(7, 8)}")
+  host.println!("${hashes(xs.keep(3), 0)} ${hashes(xs.keep(3), 7)}")
+  host.println!("${hashes(xs.keep(3), 0).map(.of).sum() * 4}")
+  host.println!("${[3, 9, 10, 18446744073709551615].map(split)}")
+  host.exit!(0)
+)
