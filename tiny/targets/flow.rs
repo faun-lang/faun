@@ -1,8 +1,6 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
-use super::{
-    ARGS, Code, DOUBLES, EQUAL, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS,
-};
+use super::{ARGS, Code, DOUBLES, EQUAL, FRAMED, Homes, Insts, Loc, Mask, REGS, RESULTS, WORDS};
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val, narrow, wide};
 
@@ -705,7 +703,7 @@ impl Code {
             used,
             &mut self.arrivals,
         );
-        let back = self.back(test.map(|_| LESS));
+        let back = self.back(test.map(|[a, b]| self.better(Bin::Lt, a, b)));
         self.loops.push(Loop {
             header,
             body: body.index(),
