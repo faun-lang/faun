@@ -1378,6 +1378,9 @@ image towards the start. A forward jump therefore knows its distance and
 can be short. Only jumps back and calls to unfinished functions need
 patching.
 
+A branch whose condition is `a | b` takes the answer from either side. When nothing
+else reads the answer, each side jumps to the right arm itself.
+
 Both targets share the [block walk](targets/flow.rs),
 [instruction selector](targets/select.rs) and
 [register allocator](targets/homes.rs). The first use it meets is the last to run, so it takes a free register there and
