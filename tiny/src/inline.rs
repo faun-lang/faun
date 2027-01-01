@@ -12,8 +12,8 @@ use crate::{
 mod flat;
 mod guards;
 mod holes;
-mod rests;
 mod sizes;
+mod slices;
 mod trees;
 mod unpack;
 mod unroll;
@@ -210,18 +210,6 @@ struct Function {
     signature: Args,
     constant: bool,
     framed: bool,
-    gives: Gives,
-    /// The number of the list that it walks and of the place where it starts.
-    walk: Option<[u8; 2]>,
-}
-
-/// What a function returns in place of its result.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum Gives {
-    #[default]
-    Result,
-    /// How many items of its first argument to drop, if the result is the rest.
-    Place,
 }
 
 #[derive(Default)]
@@ -237,10 +225,8 @@ pub(crate) struct Functions {
     /// Caller and instruction of each possible tree fold.
     trees: Vec<(usize, usize)>,
     arrays: bool,
-    /// Functions that may return the rest of their first argument.
-    rests: Vec<usize>,
-    /// Whether any function makes the rest of a list.
-    parts: bool,
+    /// Whether any function drops the first items of a list.
+    drops: bool,
     out: Writer,
     spare: Ssa,
     shapes: Shapes,
@@ -256,12 +242,11 @@ impl Functions {
             self.shapes.reserve();
         }
         self.known(id);
-        let mut suffix = false;
         for (block, looping) in blocks(&f.blocks) {
             for i in block.range().rev() {
                 let (v, inst) = f.code[i];
                 self.arrays |= inst.makes_array();
-                suffix |= matches!(inst, Inst::Host(Host::Suffix, _));
+                self.drops |= matches!(inst, Inst::Host(Host::Suffix, _));
                 if let Inst::Call(to, args) = inst {
                     self.known(to.index());
                     // Earlier calls can run again on the next recursive step.
@@ -279,7 +264,6 @@ impl Functions {
                 }
             }
         }
-        self.note_rest(id, f, suffix);
         let body = self.all.push(f);
         self.fill_numbers(body);
         self.table[id].body = narrow(body);
@@ -349,8 +333,8 @@ impl Functions {
         emitter.tagged(&tagged);
         let first_worker = self.table.len();
         self.fuse();
-        if self.parts {
-            self.return_places();
+        if self.drops {
+            self.slices();
         }
         if self.arrays || self.table.len() > 1 {
             self.sizes(types);
@@ -363,10 +347,9 @@ impl Functions {
             self.table[root].state = State::Fixed;
             'next: while let Some((id, start, mut inlines)) = open.pop() {
                 let body = self.all.get(wide(self.table[id].body));
-                for (i, &(v, inst)) in body.code.iter().enumerate().skip(start) {
+                for (i, &(_, inst)) in body.code.iter().enumerate().skip(start) {
                     let Inst::Call(to, _) = inst else { continue };
                     let f = &mut self.table[to.index()];
-                    inlines |= f.gives == Gives::Place && body.repr[v.index()] != Repr::WORD;
                     match f.state {
                         State::Unseen => {
                             f.state = State::Open;
@@ -448,9 +431,6 @@ impl Functions {
     fn emit(&mut self, id: usize, body: u32, open: bool, emitter: &mut dyn Emitter) {
         self.out.whole_results(&mut self.spare);
         flat::flatten(&mut self.out.ssa);
-        if self.parts {
-            self.read_rests(id);
-        }
         let f = self.table[id];
         let mut windows = false;
         if f.recursive && !f.framed {
@@ -663,19 +643,11 @@ struct Writer {
     fields: Vec<(u32, Val)>,
     bounds: Vec<sizes::Size>,
     params: std::ops::Range<usize>,
-    rests: rests::Rests,
 }
 
 impl Writer {
     fn clear(&mut self) {
-        let ssa = &mut self.ssa;
-        ssa.repr.clear();
-        ssa.blocks.clear();
-        ssa.code.clear();
-        ssa.operands.clear();
-        ssa.literals.clear();
-        ssa.vectors = false;
-        ssa.absent.clear();
+        self.ssa.clear();
         self.records.clear();
         self.statuses.clear();
         self.params = 0..0;
@@ -863,7 +835,6 @@ impl Writer {
                 continue;
             }
             self.code(f, base, literals, &f.code[block.range()], calls);
-            self.pass_rests(f, block.end);
             let end = match block.end {
                 End::Return(args) => {
                     results = self.renamed(f, base, args);
@@ -944,7 +915,6 @@ impl Writer {
                 continue;
             };
             let callee = calls.functions[to.index()];
-            let rest = callee.gives == Gives::Place && f.repr[v.index()] != Repr::WORD;
             if let State::Inline(search) = callee.state {
                 let body = calls.all.get(wide(callee.body));
                 let more = results_after(code.as_slice());
@@ -952,7 +922,7 @@ impl Writer {
                     f,
                     body,
                     args,
-                    (v, more, rest),
+                    (v, more),
                     search,
                     (callee.signature, calls.shapes),
                 );
@@ -962,14 +932,6 @@ impl Writer {
             } else {
                 let more = self.call(f, base, (v, to, args), callee.signature, calls.shapes);
                 code = code.as_slice()[more..].iter();
-            }
-            if rest {
-                let place = self.names[base + v.index()];
-                if !matches!(callee.state, State::Inline(_)) {
-                    self.ssa.repr[place.index()] = Repr::WORD;
-                }
-                let list = self.names[base + f.args(args)[0].index()];
-                self.names[base + v.index()] = self.rest(list, place, f.repr[v.index()]);
             }
         }
     }
@@ -987,7 +949,7 @@ impl Writer {
         f: Body<'_>,
         body: Body<'_>,
         args: Args,
-        (v, more, rest): (Val, usize, bool),
+        (v, more): (Val, usize),
         search: Option<(Val, Repr)>,
         (signature, shapes): (Args, &Shapes),
     ) {
@@ -1007,10 +969,7 @@ impl Writer {
         self.position = None;
         self.names.truncate(base);
         self.names.extend_from_slice(self.ssa.args(results));
-        // The caller turns the place of a rest into a list.
-        let word = [Repr::WORD];
-        let types = if rest { &word } else { &f.repr[v.index()..] };
-        self.convert(base, types, more + 1);
+        self.convert(base, &f.repr[v.index()..], more + 1);
         for i in 0..=more {
             self.names[v.index() + i] = self.names[base + i];
         }
@@ -1037,32 +996,16 @@ impl Writer {
         }
     }
 
-    /// Use the names of the values here. Return whether to keep the instruction: the
-    /// rest of a list can stay a place.
-    #[expect(clippy::inline_always, reason = "it runs for every instruction")]
-    #[inline(always)]
-    fn rename_inst(
-        &mut self,
-        f: Body<'_>,
-        base: usize,
-        literals: u32,
-        v: Val,
-        inst: &mut Inst,
-    ) -> bool {
-        if let Inst::Literal(start, end) | Inst::Numeral(start, end) = inst {
+    fn rename_inst(&mut self, f: Body<'_>, base: usize, literals: u32, mut inst: Inst) -> Inst {
+        if let Inst::Literal(start, end) | Inst::Numeral(start, end) = &mut inst {
             *start += literals;
             *end += literals;
-        } else if self.rests.any() {
-            return self
-                .in_place(f, (v, *inst))
-                .map(|new| *inst = new)
-                .is_some();
         } else if let Some(args) = inst.args() {
             *args = self.renamed(f, base, *args);
         } else {
             inst.rename(|x| self.names[base + x.index()]);
         }
-        true
+        inst
     }
 
     #[expect(
@@ -1071,10 +1014,7 @@ impl Writer {
     )]
     #[inline(always)]
     fn instruction(&mut self, f: Body<'_>, base: usize, literals: u32, (v, inst): (Val, Inst)) {
-        let mut inst = inst;
-        if !self.rename_inst(f, base, literals, v, &mut inst) {
-            return;
-        }
+        let mut inst = self.rename_inst(f, base, literals, inst);
         let repr = f.repr[v.index()];
         if (!self.statuses.is_empty() || matches!(inst, Inst::Record(_)))
             && let Some(value) = self.split_result(&mut inst, repr)

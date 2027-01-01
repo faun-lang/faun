@@ -1,0 +1,54 @@
+# run: 0, 1, 2, 5, 12
+# Keep parts of a list in records, unions and results, and cut them again there.
+Cursor = {before: List(U8), rest: List(U8), line: Nat}
+
+Token : [Word(List(U8), Nat), Space(Nat), End]
+
+token : Cursor -> (Token, Cursor)
+token({before, rest, line}) -> rest is (
+  [] then (End, {before, rest, line})
+  [' ', *_] then (
+    after = rest.drop_while(|b| b == ' ')
+    (Space(rest.size() - after.size()), {before: rest, rest: after, line: line + 1})
+  )
+  _ then (
+    word = rest.keep_while(|b| b != ' ')
+    (Word(word, line), {before: rest, rest: rest.drop(word.size()), line})
+  )
+)
+
+tokens : (Cursor, List(Str)) -> List(Str)
+tokens(cursor, found) -> (
+  (next, after) = token(cursor)
+  next is (
+    End then found.append("end ${after.before.size()}")
+    Space(n) then tokens(after, found.append("space ${n}"))
+    Word(word, line) then (
+      first = word.get(0).ok_or(0)
+      tokens(after, found.append("word ${word.size()} ${first} ${line}"))
+    )
+  )
+)
+
+# A part of a part ends where the first one does.
+inner : (List(Nat), Nat) -> Result({part: List(Nat), all: List(Nat)}, [Short])
+inner(xs, k) -> (
+  rest = xs.drop(k + 1)
+  rest.size() > 0 else return Error(Short)
+  Ok({part: rest.slice(1, k), all: rest.keep(k + 2)})
+)
+
+shown : (List(Nat), Nat) -> Str
+shown(xs, k) -> inner(xs, k) is (
+  Ok({part, all}) then "${part.size()} ${part.sum()} ${all.size()} ${all.last().ok_or(9)}"
+  Error(_) then "short"
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  text = List.range(n).map(|i| if i % 4 > 1 then ' ' else U8.wrap(97 + i))
+  found = tokens({before: text, rest: text, line: 0}, [])
+  xs = List.range(n)
+  parts = List.range(4).map(|k| shown(xs, k))
+  found.concat(parts).join(", ")
+))

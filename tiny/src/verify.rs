@@ -1910,7 +1910,7 @@ main!(h) -> h.exit!(U8.wrap(make(h.args!().size()).under.size()))";
 }
 
 #[test]
-fn drop_once_after_looking_at_the_rest() {
+fn never_make_a_rest_that_is_only_read() {
     let text = "word : (List(U8), List(U8)) -> List(U8)
 word(text, expected) -> (
   text = text.drop_while(|byte| byte == 32)
@@ -1923,13 +1923,11 @@ main!(h) -> (
   h.exit!(U8.wrap(word(word(text, [n]), [n]).size()))
 )";
     let program = build("main.fn", text).unwrap();
-    let suffix = |i: &_| matches!(i, Inst::Host(Host::Suffix, _));
-    let mut most = 0;
+    let suffix = |i: &_| matches!(i, Inst::Host(Host::Suffix | Host::Sublist, _));
     for f in program.functions.values() {
         program.function(f).unwrap();
-        most = most.max(code(f).iter().filter(|i| suffix(i)).count());
+        assert!(!code(f).iter().any(suffix));
     }
-    assert_eq!(most, 1);
 }
 
 #[test]
