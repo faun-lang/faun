@@ -388,6 +388,27 @@ fn declines_arms_that_disagree() {
     assert!(signed_words(&p).is_none());
 }
 
+/// Every arm adds a constant whose top bit is set, which isn't a negative number.
+#[test]
+fn declines_a_constant_that_fills_a_word() {
+    let more = |constant: u64| {
+        let (p, _) = program(&[TAG, NAT], |b| {
+            let ([s, x], [t, _], [u, _]) = (opaque(b, 5), opaque(b, -3), opaque(b, 2));
+            let add = |b: &mut Builder| {
+                let sum = plus(b, x, constant);
+                tagged(b, 0, sum)
+            };
+            let [first, second, third] = [s, t, u].map(|tag| is_zero(b, tag));
+            let inner = |b: &mut Builder| either(b, third, add, add);
+            let middle = |b: &mut Builder| either(b, second, inner, inner);
+            either(b, first, middle, middle).to_vec()
+        });
+        signed_words(&p)
+    };
+    assert!(more(1).is_some());
+    assert!(more(u64::MAX).is_none());
+}
+
 /// A negation has only one test that depends on data, and one subtraction after
 /// it. That is too little to gain from a word.
 #[test]
