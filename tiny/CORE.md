@@ -1052,6 +1052,10 @@ all of them. If a test fails, for example near the end of a list or the edge of 
 the loop does one step as before and then tries again. An index such as
 `x.min(width - 1)` gets a test that all four are within the limit.
 
+The tests also show how many more steps are safe: the least distance from an index to its
+limit. So an inner loop repeats the new step that many times with one comparison each.
+It computes each index just before the read that needs it, which leaves registers free.
+
 A loop over bytes does 16 at once, in lanes of 16 bits. `U8.wrap((x.to_nat() * 3 + y.to_nat()) / 4)`
 computes with naturals of any size, so the pass keeps the largest number that
 each value can be. If one could need more than 16 bits, it leaves the loop alone.
