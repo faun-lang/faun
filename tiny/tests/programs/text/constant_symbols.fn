@@ -1,0 +1,25 @@
+# A parser that gives each symbol to the same helper.
+symbol : (List(U8), Str) -> Result(List(U8), [Missing])
+symbol(text, word) -> (
+  text = text.drop_while(|byte| byte == ' ')
+  word = word.to_utf8()
+  if text.keep(word.size()) == word then Ok(text.drop(word.size())) else Error(Missing)
+)
+
+name : List(U8) -> Str
+name(text) -> (
+  if symbol(text, "") is Ok(rest) & rest.is_empty() return "end"
+  if symbol(text, "+") is Ok(rest) return "plus ${name(rest)}"
+  if symbol(text, "or") is Ok(rest) return "or ${name(rest)}"
+  if symbol(text, "é") is Ok(rest) return "accent ${name(rest)}"
+  if symbol(text, "return") is Ok(rest) return "return ${name(rest)}"
+  if symbol(text, "otherwise") is Ok(rest) return "otherwise ${name(rest)}"
+  "unknown"
+)
+
+main!(host) -> (
+  [
+    "", "  ", "+", " + or", "o", "é+", "retur", "return", "otherwise or", "otherwis", "or+é return x",
+  ].each!(|line| host.println!(name(line.to_utf8())))
+  host.exit!(0)
+)

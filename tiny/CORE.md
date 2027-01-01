@@ -863,6 +863,9 @@ goes where the copy removes enough to pay for the code it adds.
   way, with the code for all four kinds of task. A function without such calls
   has nothing to save. In a large caller its values could spill.
 - If every call repeats, all the copies together can cost up to 200.
+- If more than half of the calls pass a constant text, as in `token(input, "+")`,
+  all the copies together can cost up to 400. Each copy knows the length and
+  the bytes of its text, so it can compare them without a call.
 - A function without branches can cost up to 100 in each place if any call
   can repeat or it updates a list. Copying consecutive updates together lets
   them share the first check for a private list.
