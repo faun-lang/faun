@@ -113,10 +113,11 @@ Step(answer) : [
 ]
 ```
 
-The rest is a Faun library, [tasks.fn](../library/targets/x86_64-linux/tasks.fn). It
-contains the functions above, the timers and the loop that waits in `epoll` on Linux and
-in `poll` on macOS. It also uses `wrap` and `unwrap` from the compiler, to keep tasks of
-different types in one list.
+The rest is a Faun library in two files. [tasks.fn](../library/targets/x86_64-linux/tasks.fn)
+has the functions above and what each asks. [loop.fn](../library/targets/x86_64-linux/loop.fn)
+has the loop that answers, which waits in `epoll` on Linux and in `kqueue` on macOS, and the
+timers. They also use `wrap` and `unwrap` from the compiler, to keep tasks of different types
+in one list.
 
 A library function that waits is a request. Its type names a constructor of `Step`, and its
 body is for calls where no task is running:

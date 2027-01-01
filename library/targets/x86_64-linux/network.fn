@@ -36,9 +36,9 @@ import tasks {
   receive!,
   send!,
   returned!,
-  Answer.*,
   Call.*,
 }
+import loop {Answer.*}
 import shared.lines {
   fold_every_line!, run_every_line!, map_every_line!, flat_map_every_line!
 }

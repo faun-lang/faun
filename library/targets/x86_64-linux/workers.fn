@@ -26,10 +26,10 @@ import tasks {
   forget_number!,
   forget_numbers!,
   others_go_on!,
-  run_until!,
   pair!,
   each_at_once!,
 }
+import loop {run_until!}
 import network {Watcher.*}
 
 export {

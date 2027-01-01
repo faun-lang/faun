@@ -1,11 +1,11 @@
 import shared.types {Instant.*}
 import system {clock!}
 import tasks {
-  clock_now!,
   sleep_until!: task_sleep_until!,
   within!: limited!,
   finish_within!: finished!,
 }
+import loop {clock_now!}
 
 export {WallClock.*, MonotonicClock.*}
 
