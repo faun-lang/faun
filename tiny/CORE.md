@@ -1399,7 +1399,7 @@ type uses the same bounds check and store as a flat record update.
 
 If a loop fills a list with a choice of names such as `"red"` and `"forest"`,
 `names.count(|s| s == "red")` can compare their numbers instead.
-Before inlining, [literals.rs](src/inline/literals.rs) groups a list with its
+Before inlining, [project.rs](src/inline/project.rs) groups a list with its
 items, the names compared with them and the values they pass to and from
 functions. A recursive call uses the same numbers as its caller. Each name
 takes one byte for the number if readers compare names and one for the length
