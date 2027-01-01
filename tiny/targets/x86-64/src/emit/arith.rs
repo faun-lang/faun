@@ -480,31 +480,34 @@ impl Code {
         }
     }
 
+    fn double_from(&mut self, from: Val, v: Val) {
+        let (a, home) = (self.homes.loc(from), self.homes.loc(v));
+        let out = Self::double(home, 0);
+        let to = Loc::Double(out);
+        self.copy(home, to);
+        let end = self.out.position();
+        let rm = if let Loc::Slot(_) = a {
+            a
+        } else {
+            Loc::Reg(self.input(from, RAX))
+        };
+        self.op(0x0f2a, out, self.rm(rm));
+        self.put([0xf2]);
+        // The conversion keeps the upper half. Clear it first.
+        self.encode(0x40, 0x0f57, out, Rm::Reg(out));
+        self.copy(rm, a);
+        if !self.homes.small(from) {
+            let test = self.check(from);
+            self.leave_fast(Exact::Double, [a, Loc::None], to, end, [test]);
+        }
+    }
+
     pub(super) fn float(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let home = self.homes.loc(v);
         let out = Self::double(home, 0);
         let (from, mut a, mut b) = (a, self.homes.loc(a), self.homes.loc(b));
         let opcode = match op {
-            Bin::To => {
-                let to = Loc::Double(out);
-                self.copy(home, to);
-                let end = self.out.position();
-                let rm = if let Loc::Slot(_) = a {
-                    a
-                } else {
-                    Loc::Reg(self.input(from, RAX))
-                };
-                self.op(0x0f2a, out, self.rm(rm));
-                self.put([0xf2]);
-                // The conversion keeps the upper half. Clear it first.
-                self.encode(0x40, 0x0f57, out, Rm::Reg(out));
-                self.copy(rm, a);
-                if !self.homes.small(from) {
-                    let test = self.check(from);
-                    self.leave_fast(Exact::Double, [a, Loc::None], to, end, [test]);
-                }
-                return;
-            }
+            Bin::To => return self.double_from(from, v),
             Bin::Add => 0x58,
             Bin::Mul => 0x59,
             Bin::Sub => 0x5c,
@@ -515,9 +518,17 @@ impl Code {
             (a, b) = (b, a);
         }
         let right = Self::double_source(b);
+        if let Loc::Double(left) = a
+            && left != out
+        {
+            // The form with three operands needs no copy.
+            self.copy(home, Loc::Double(out));
+            self.avx(false, 0xf2, (1, opcode), out, left, self.rm(right));
+            return self.copy(right, b);
+        }
         let x = if b == home && a != home { 0 } else { out };
         self.copy(home, Loc::Double(x));
-        self.sse(0xf2, opcode, x, self.rm(right));
+        self.sse(0xf2, opcode.into(), x, self.rm(right));
         self.copy(Loc::Double(x), a);
         self.copy(right, b);
     }

@@ -17,6 +17,13 @@ smooth(xs, by) -> List.range(xs.size()).map(|k|
   else at(xs, k)
 )
 
+# Each item less the one `by` before it, with the ends repeated past the edges.
+edged : (List(F64), Nat) -> List(F64)
+edged(xs, by) -> (
+  last = xs.size() - 1
+  List.range(xs.size() + 4).map(|k| at(xs, k.min(last)) - at(xs, (k - by).max(1).min(last)))
+)
+
 # The same index, as a word that wraps.
 wrapped : (List(F64), U64) -> List(F64)
 wrapped(xs, by) -> List.range(xs.size()).map(|k| 
@@ -54,6 +61,9 @@ main!(host) -> host.run!(|_| (
   xs = items(9)
   lists = [
     smooth(xs, 100000000000000000000),
+    edged(xs, 2),
+    edged(xs, 0),
+    edged(items(1), 1),
     smooth(xs, 9223372036854775800),
     wrapped(xs, 18446744073709551614),
     wrapped(xs, 3),
