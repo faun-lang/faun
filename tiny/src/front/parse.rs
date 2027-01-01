@@ -808,7 +808,7 @@ impl<'a> Front<'a, '_> {
 
     fn numeral(&mut self, n: i64) -> Value {
         if n < 0 {
-            return (self.ssa.int(n), self.types.difference());
+            return (self.ssa.bind(Inst::Num(n), INT), self.types.difference());
         }
         let bits = n.cast_unsigned().bit_width();
         (self.ssa.int(n), self.types.literal(bits.into()))

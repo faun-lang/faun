@@ -1,5 +1,5 @@
 //! The least and the greatest value that a number can have.
-use crate::check::{ERRORS, FAILED, TRY, Ty, payload};
+use crate::check::{ERRORS, FAILED, NATS, NUMS, TRY, Ty, payload};
 use crate::ssa::{Args, Bin, End, Host, Inst, RESULTS, Repr, Ssa, Val, wide};
 
 pub(crate) type Results = [Range; RESULTS];
@@ -55,6 +55,12 @@ impl Range {
 
     pub(crate) fn natural(bits: u32) -> Option<Self> {
         (bits <= 61).then(|| Self::new(0, (1 << bits) - 1))
+    }
+
+    /// An integer can have a sign before as many bits as a natural.
+    pub(crate) fn signed(self, ty: Repr) -> Self {
+        let min = if ty == Repr::INT { -self.max } else { 0 };
+        Self::new(min, self.max)
     }
 
     /// The bounds that a type gives.
@@ -387,25 +393,21 @@ fn computed(
     let ty = *f.repr.get(v.index())?;
     let natural = ty == Repr::NAT;
     let wrapped = |a: Val| ty == Repr::WORD && f.repr[a.index()] == Repr::NAT;
+    // Anything can write to a list or a record from elsewhere.
+    let open = |x: Val| ty.exact() && all[x.index()] == Range::ANY;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
         Inst::Length(_) | Inst::Host(Host::ArgSize, _) => Range::INDEX,
         Inst::Global(slot) if ty.number() || ty.pointer() => *globals.get(usize::from(slot) - 1)?,
         Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
-            if natural
-                && f.repr[x.index()].ty() == crate::check::NATS
-                && all[x.index()] == Range::ANY =>
+            if open(x) && matches!(f.repr[x.index()].ty(), NATS | NUMS) =>
         {
-            stored.range(FIELDS)?
+            stored.range(FIELDS)?.signed(ty)
         }
-        Inst::Read(x, _, i)
-            if natural && f.repr[x.index()].packed() && all[x.index()] == Range::ANY =>
-        {
-            stored.field(f.repr[x.index()], usize::from(i))?
+        Inst::Read(x, _, i) if open(x) && f.repr[x.index()].packed() => {
+            stored.field(f.repr[x.index()], i.into())?.signed(ty)
         }
-        Inst::Field(x, i) if natural && all[x.index()] == Range::ANY => {
-            stored.field(f.repr[x.index()], wide(i))?
-        }
+        Inst::Field(x, i) if open(x) => stored.field(f.repr[x.index()], wide(i))?.signed(ty),
         Inst::Field(x, _) | Inst::Read(x, _, _) if ty.number() || ty.pointer() => all[x.index()],
         Inst::Binary(Bin::To, a, _) if ty.number() || wrapped(a) => {
             all[a.index()].result(Bin::To, Range::ANY, natural || wrapped(a))

@@ -1138,7 +1138,7 @@ impl Writer {
         {
             v = x;
         }
-        if v.index() < self.params.len() {
+        if v.index() < self.params.len() && self.ssa.repr[v.index()] != Repr::INT {
             self.bounds[self.params.start + v.index()].bits()
         } else {
             64
