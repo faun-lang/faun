@@ -33,8 +33,7 @@ impl Body<'_> {
 impl Functions {
     pub(super) fn fuse(&mut self) {
         let mut workers = rustc_hash::FxHashMap::default();
-        let mut indexed = None;
-        let mut uses = Vec::new();
+        let (mut indexed, mut uses) = (None, Vec::new());
         for (caller, read) in std::mem::take(&mut self.trees) {
             let body = wide(self.table[caller].body);
             let f = self.all.get(body);

@@ -186,6 +186,7 @@ impl<'a> Body<'a> {
         if self.arity() != 1
             || (to.index(), back.index(), a.index(), b.index()) != (1, 1, 2, 3)
             || head.params().ne([index, state])
+            || !self.reads_item(list, index)
             || self.final_value()? != state
             || !matches!(self.op(zero), Some(Inst::Num(0)))
             || !matches!(self.op(len),Some(Inst::Length(v)) if v==list)
@@ -193,23 +194,23 @@ impl<'a> Body<'a> {
         {
             return None;
         }
-        self.code
-            .iter()
-            .all(|&(v, op)| {
-                v != Val::NONE
-                    && match op {
-                        Inst::Num(_) | Inst::Binary(..) | Inst::Length(_) | Inst::Words(..) => true,
-                        Inst::Read(x, i, _) => x == list && self.offset(i, index, list),
-                        _ => false,
-                    }
-            })
-            .then_some(())?;
         Some(Reader {
             f: self,
             initial,
             state,
             next: value,
             index,
+        })
+    }
+
+    fn reads_item(self, list: Val, index: Val) -> bool {
+        self.code.iter().all(|&(v, op)| {
+            v != Val::NONE
+                && match op {
+                    Inst::Num(_) | Inst::Binary(..) | Inst::Length(_) | Inst::Words(..) => true,
+                    Inst::Read(x, i, _) => x == list && self.offset(i, index, list),
+                    _ => false,
+                }
         })
     }
 }
