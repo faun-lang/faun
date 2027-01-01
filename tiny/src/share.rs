@@ -48,7 +48,7 @@ impl Repr {
 }
 
 // A string and its bytes share storage. Tag collisions only inhibit a borrow.
-fn family(repr: Repr) -> u64 {
+pub(crate) fn family(repr: Repr) -> u64 {
     let t = repr.ty();
     let t = payload(t).unwrap_or(t);
     1u64.wrapping_shl(if t == TEXT { BYTES } else { t })
@@ -482,8 +482,11 @@ impl Program {
             return false;
         };
         let (parent, bit) = (origin.parent, origin.bit);
-        if parent == Val::NONE || wide(origin.opened) < at || self.loans.owner(parent).is_some() {
+        if parent == Val::NONE || wide(origin.opened) < at {
             return false;
+        }
+        if let Some(owner) = self.loans.owner(parent) {
+            return self.sink_loan(arms[a], a, v, at, owner);
         }
         let Origin {
             taken, field_taken, ..
@@ -511,6 +514,20 @@ impl Program {
         }
         self.live.insert(parent, bit.into());
         true
+    }
+
+    /// The same for a field of a record that borrows from `owner`, which has to
+    /// stay alive in the arm, too.
+    fn sink_loan(&mut self, arm: usize, a: usize, v: Val, at: usize, owner: Owner) -> bool {
+        let Owner { value, fields } = owner;
+        let live = &self.saved[self.plan[arm].live.range()];
+        let keeps = live.binary_search_by_key(&value, |x| x.0).is_ok()
+            && wide(self.origins[value.index()].taken) >= at;
+        if keeps {
+            self.first[a].push(Inst::Effect(Host::Hold, v));
+            self.live.insert(value, fields);
+        }
+        keeps
     }
 
     /// Whether a block needs a field of a record, but not the record.

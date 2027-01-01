@@ -2,7 +2,7 @@
 //! one comes from stays alive, nothing has to count a reference to it.
 
 use crate::{
-    share::{counts, mode, owns},
+    share::{counts, family, mode, owns},
     ssa::{Args, BlockId, End, Host, Inst, Ssa, Val, narrow, wide},
 };
 
@@ -46,6 +46,8 @@ struct Uses {
     last: usize,
     /// The block that defines the value.
     block: u32,
+    /// The fields that something after the current place reads.
+    fields: u64,
     /// Whether something takes a field or an item of it.
     opened: bool,
     /// Whether something writes over an item of it.
@@ -84,6 +86,10 @@ pub(crate) struct Loans {
     uses: Vec<Uses>,
     /// Where control goes after the current instruction if that ends its block.
     next: usize,
+    /// This function, and the arguments of calls to itself that it may borrow.
+    own: (usize, u64),
+    /// The arguments in `own`, each with what keeps its next value alive.
+    needs: Vec<(Val, Val)>,
     /// The loops around the current block, outermost first: the block where each
     /// starts, its first value and the place where it ends.
     loops: Vec<(usize, usize, usize)>,
@@ -107,18 +113,37 @@ impl Loans {
         self.uses.clear();
     }
 
-    /// Resolve loans and choose which arguments the caller can keep.
+    /// Resolve loans and choose which arguments the caller can keep. If a function
+    /// calls itself, guess which of its arguments those calls can borrow and try again
+    /// with fewer until the guess holds.
     pub(crate) fn find(
         &mut self,
         id: usize,
         ssa: &mut Ssa,
         borrowed: &[Option<u64>],
     ) -> (bool, u64) {
+        self.own = (id, descends(ssa, id));
+        let saved = (self.own.1 != 0).then(|| ssa.repr.clone());
+        loop {
+            let found = self.attempt(id, ssa, borrowed);
+            let kept = self.own.1 & found.1;
+            let Some(saved) = saved.as_ref().filter(|_| !found.0 && kept != self.own.1) else {
+                return found;
+            };
+            self.own.1 = kept;
+            ssa.repr.clone_from(saved);
+        }
+    }
+
+    /// Do that for one guess, and return the arguments that it holds for.
+    fn attempt(&mut self, id: usize, ssa: &mut Ssa, borrowed: &[Option<u64>]) -> (bool, u64) {
         self.prepare(ssa, borrowed);
+        self.needs.clear();
         let mut reads = Reads {
             reader: !self.given,
             mask: u64::MAX,
             late: Some(u64::MAX),
+            own: self.own.1,
         };
         for i in 0..ssa.blocks.len() {
             if !self.uses.is_empty() {
@@ -128,6 +153,7 @@ impl Loans {
             for j in ssa.blocks[i].range() {
                 let (v, inst) = ssa.code[j];
                 self.borrow(ssa, v, inst);
+                self.descend(ssa, inst);
                 reads.instruction(ssa, id, borrowed, end, v, inst);
             }
             if let End::Return(args) | End::Jump(_, args) = end {
@@ -145,7 +171,42 @@ impl Loans {
                 }
             }
         }
-        reads.finish(ssa)
+        let (reader, mask) = reads.finish(ssa);
+        (reader, self.kept(mask))
+    }
+
+    /// Note which parameter keeps each argument of a call to this function alive.
+    fn descend(&mut self, ssa: &Ssa, inst: Inst) {
+        let Inst::Call(f, args) = inst else { return };
+        if f.index() != self.own.0 || self.own.1 == 0 {
+            return;
+        }
+        for (p, &x) in ssa.blocks[0].params().zip(ssa.args(args)) {
+            if self.own.1 & p.parameter() != 0 && p != x {
+                let owner = self.owner(x).map(|o| o.value);
+                if owner.is_some() || owns(ssa, x) {
+                    self.needs.push((p, owner.unwrap_or(x)));
+                }
+            }
+        }
+    }
+
+    /// Leave out the arguments in `mask` that calls to this function shouldn't borrow.
+    fn kept(&self, mut mask: u64) -> u64 {
+        // A function that only goes down a tree can free it on the way. But what
+        // comes out of another argument has to outlive the call anyway.
+        for &(p, _) in &self.needs {
+            if !self.needs.iter().any(|&(to, x)| to == p && x != p) {
+                mask &= !p.parameter();
+            }
+        }
+        // An argument can only borrow from one that is borrowed too.
+        let stuck =
+            |mask, &&(p, x): &&(Val, Val)| mask & p.parameter() != 0 && mask & x.parameter() == 0;
+        while let Some((p, _)) = self.needs.iter().find(|n| stuck(mask, n)) {
+            mask &= !p.parameter();
+        }
+        mask
     }
 
     fn borrow(&mut self, ssa: &mut Ssa, v: Val, inst: Inst) {
@@ -188,6 +249,7 @@ impl Loans {
             taken: usize::MAX,
             next: usize::MAX,
             last: 0,
+            fields: 0,
             opened: false,
             updated: false,
             passed: false,
@@ -333,11 +395,11 @@ impl Loans {
                 && let Some((list, first)) = copied(ssa, range.start, j, args)
                 // The list counts references to its items' words, but not to an item.
                 && !self.uses[v.index()].passed
-                && self.lendable(v, list, false)
+                && self.lendable(v, list, 0)
             {
                 ssa.code[j].1 = Inst::Item(list, first);
                 self.read(first, at);
-                self.projection(ssa, v, list, at, false);
+                self.projection(ssa, v, list, at, 0);
             } else {
                 self.instruction(ssa, (v, inst), at, borrowed);
             }
@@ -369,25 +431,35 @@ impl Loans {
                 self.take(x, at);
             }
             Inst::Call(f, args) => {
-                self.arguments(ssa.args(args), at, !known(borrowed, f.index()));
+                let (own, mask) = self.own;
+                let other = f.index() != own;
+                let mask = if other {
+                    known(borrowed, f.index())
+                } else {
+                    mask
+                };
+                self.arguments(ssa.args(args), at, !mask);
             }
-            Inst::Host(op, args) => {
-                self.arguments(ssa.args(args), at, takes(op));
-                if !looks(op) {
-                    for &x in ssa.args(args) {
-                        if self.uses[x.index()].part {
-                            self.take(x, at);
-                        }
-                    }
-                }
-                if matches!(op, Host::Private | Host::SetWord | Host::Swap) {
-                    self.uses[ssa.args(args)[0].index()].updated = true;
-                }
-            }
-            Inst::Read(base, ..) | Inst::Field(base, _) if owns(ssa, v) => {
-                self.projection(ssa, v, base, at, matches!(inst, Inst::Field(..)));
+            Inst::Host(op, args) => self.host(op, ssa.args(args), at),
+            Inst::Read(base, ..) if owns(ssa, v) => self.projection(ssa, v, base, at, 0),
+            Inst::Field(base, i) if owns(ssa, v) => {
+                self.projection(ssa, v, base, at, 1 << i.min(63));
             }
             _ => inst.inputs(&ssa.operands, |x| self.read(x, at)),
+        }
+    }
+
+    fn host(&mut self, op: Host, args: &[Val], at: usize) {
+        self.arguments(args, at, takes(op));
+        if !looks(op) {
+            for &x in args {
+                if self.uses[x.index()].part {
+                    self.take(x, at);
+                }
+            }
+        }
+        if matches!(op, Host::Private | Host::SetWord | Host::Swap) {
+            self.uses[args[0].index()].updated = true;
         }
     }
 
@@ -420,24 +492,31 @@ impl Loans {
         }
     }
 
-    /// Whether `v` can borrow from `base`, which it comes from.
-    fn lendable(&self, v: Val, base: Val, field: bool) -> bool {
+    /// Whether `v` can borrow from `base`, which it comes from. The bit in `field`
+    /// says which field it is. It's 0 for an item of a list.
+    fn lendable(&self, v: Val, base: Val, field: u64) -> bool {
         let uses = self.uses[v.index()];
         let whole = self.uses[base.index()];
-        // If `base` can give `v` away, `v` can give its own parts away in turn.
-        let gives = uses.opened && (field || whole.taken != usize::MAX);
+        // If `base` can give `v` away, `v` can give its own parts away in turn. A
+        // record can't if something reads the same field again.
+        let gives = if field == 0 {
+            whole.taken != usize::MAX
+        } else {
+            whole.fields & field == 0
+        };
         // A later update can only change `base` in place if nothing else needs it.
-        uses.taken == usize::MAX && whole.taken > uses.last && !gives
+        uses.taken == usize::MAX && whole.taken > uses.last && !(uses.opened && gives)
     }
 
     /// Decide whether `v` borrows from `base`.
-    fn projection(&mut self, ssa: &Ssa, v: Val, base: Val, at: usize, field: bool) {
+    fn projection(&mut self, ssa: &Ssa, v: Val, base: Val, at: usize, field: u64) {
         let uses = self.uses[v.index()];
         let whole = self.uses[base.index()];
         // If a list outlives an item, only what takes the item has to count it. But an
         // update can move the item out.
         let outlives = whole.last > uses.last || !owns(ssa, base);
-        let apart = !field && !uses.passed && !whole.updated && whole.next > uses.last && outlives;
+        let apart =
+            field == 0 && !uses.passed && !whole.updated && whole.next > uses.last && outlives;
         if apart || self.lendable(v, base, field) {
             self.given |= uses.taken != usize::MAX;
             self.uses[v.index()].taken = usize::MAX;
@@ -448,6 +527,7 @@ impl Loans {
             let node = ssa.repr[v.index()].ty() == ssa.repr[base.index()].ty();
             self.uses[base.index()].opened |= !node || uses.opened;
         }
+        self.uses[base.index()].fields |= field;
         self.read(base, at);
     }
 
@@ -564,6 +644,8 @@ struct Reads {
     reader: bool,
     mask: u64,
     late: Option<u64>,
+    /// The arguments of calls to itself that `Loans` decides on.
+    own: u64,
 }
 
 impl Reads {
@@ -583,7 +665,7 @@ impl Reads {
                 self.late = None;
                 for (i, &x) in ssa.args(a).iter().enumerate() {
                     let p = Val::new(i);
-                    if p != x {
+                    if p != x && self.own & p.parameter() == 0 {
                         self.mask &= !(x.parameter() | p.parameter());
                     }
                 }
@@ -645,4 +727,46 @@ impl Reads {
             }
         }
     }
+}
+
+/// The parameters to guess that a function can borrow when it calls itself. They get
+/// values that it only reads, and it makes no record that could be part of one.
+fn descends(ssa: &Ssa, id: usize) -> u64 {
+    let (mut made, mut changed, mut fresh) = (0, 0, 0);
+    for &(v, inst) in &ssa.code {
+        match inst {
+            Inst::Record(_) => made |= family(ssa.repr[v.index()]),
+            Inst::Call(f, args) if f.index() == id => {
+                for (p, &x) in ssa.blocks[0].params().zip(ssa.args(args)) {
+                    if p != x && owns(ssa, p) {
+                        changed |= p.parameter();
+                        if !reads(ssa, x) {
+                            fresh |= p.parameter();
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if changed & !fresh == 0 {
+        return 0;
+    }
+    let keeps = |p: &Val| owns(ssa, *p) && made & family(ssa.repr[p.index()]) == 0;
+    let params = ssa.blocks[0].params().filter(keeps);
+    let mask = params.fold(0, |all, p| all | p.parameter()) & !fresh;
+    // One argument has to keep what comes out of it alive for another.
+    if mask.count_ones() > 1 { mask } else { 0 }
+}
+
+/// Whether `x` comes out of a list or record, or from before its block.
+fn reads(ssa: &Ssa, x: Val) -> bool {
+    use Inst::{Field, Item, Literal, Num, Read};
+    let Ok(at) = ssa.code.binary_search_by_key(&x, |c| c.0) else {
+        return true;
+    };
+    matches!(
+        ssa.code[at].1,
+        Field(..) | Read(..) | Item(..) | Literal(..) | Num(_)
+    )
 }

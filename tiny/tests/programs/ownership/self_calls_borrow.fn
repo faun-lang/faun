@@ -1,0 +1,55 @@
+# A function that calls itself with items of another argument can borrow them,
+# unless it takes one on some path.
+Term : [Number(Int), Argument, Plus(Term, Term), Rule(Nat, Term), If(Term, Term, Term)]
+
+value : (Term, Int, List(Term)) -> Int
+value(Number(n), _, _) -> n
+value(Argument, x, _) -> x
+value(Plus(a, b), x, rules) -> value(a, x, rules) + value(b, x, rules)
+value(Rule(i, a), x, rules) -> value(rules.get(i).ok_or(Argument), value(a, x, rules), rules)
+value(If(test, yes, no), x, rules) ->
+  if value(test, x, rules) < 2 then value(yes, x, rules) else value(no, x, rules)
+
+# The result outlives the rules.
+resolve : (Term, List(Term), Nat) -> Term
+resolve(term, _, 0) -> term
+resolve(Rule(i, _), rules, n) -> resolve(rules.get(i).ok_or(Argument), rules, n - 1)
+resolve(Plus(a, _), rules, n) -> resolve(a, rules, n - 1)
+resolve(term, _, _) -> term
+
+# Each call swaps the two terms and one of them comes out of the other's rules.
+swap : (Term, Term, List(Term), Nat, Int) -> Int
+swap(_, _, _, 0, sum) -> sum
+swap(Plus(a, _), b, rules, n, sum) -> swap(b, a, rules, n - 1, sum + value(b, 1, rules))
+swap(Rule(i, _), b, rules, n, sum) -> swap(b, rules.get(i).ok_or(b), rules, n - 1, sum + 1)
+swap(_, b, rules, n, sum) -> swap(b, Plus(b, b), rules, n - 1, sum + 3)
+
+# The list changes while a term from it is still needed.
+change : (Term, List(Term), Nat) -> Int
+change(term, rules, 0) -> value(term, 5, rules)
+change(term, rules, n) -> (
+  next = rules.get(n % rules.size()).ok_or(term)
+  change(next, rules.set(n % rules.size(), Plus(term, Number(1))), n - 1) + value(term, 2, [])
+)
+
+less : Int -> Term
+less(n) -> Plus(Argument, Number(0 - n))
+
+make_rules : Nat -> List(Term)
+make_rules(n) -> [
+  If(Argument, Argument, Plus(Rule(0, less(1)), Rule(0, less(2)))),
+  Plus(Number(n.to_int()), Plus(Argument, Number(100000000000000000000))),
+  Rule(1, Plus(Argument, Argument)),
+]
+
+main!(host) -> (
+  n = host.args!().size()
+  rules = make_rules(n)
+  host.println!("${value(Rule(0, Number(15)), 0, rules)}")
+  host.println!("${value(Rule(2, Number(4)), 0, rules)}")
+  host.println!("${value(resolve(Rule(2, Argument), make_rules(n + 1), 3), 7, [])}")
+  host.println!("${swap(Rule(2, Argument), Rule(1, Argument), rules, 9, 0)}")
+  host.println!("${change(Argument, rules, 7)}")
+  host.println!("${value(Rule(2, Number(4)), 0, rules)}")
+  host.exit!(0)
+)

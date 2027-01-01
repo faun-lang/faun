@@ -738,10 +738,27 @@ late reads again at each allocation. The reference counting walk then
 treats each use of `r` as a use of `rows`, its owner. For a field, the
 use only keeps that field of the owner, so the others can still move out.
 
+A function that calls itself with what it reads can borrow that too. In
+
+```faun
+value(term, rules) -> match term
+  Number(n) -> n
+  Plus(a, b) -> value(a, rules) + value(b, rules)
+  Rule(i) -> value(rules.get(i).ok_or(Number(0)), rules)
+```
+
+`term` can come from `rules`, which the function still needs after the call. So
+nothing has to count the terms on the way. The analysis guesses that the calls
+can borrow their arguments and tries again with fewer if one turns out to be taken.
+Without `rules`, the function would take `term` instead. A program often walks a
+tree only once, and then it's faster to free each node on the way than to
+walk the tree again.
+
 Keeping the owner longer can cost more than a count. The value gets its own
 reference if something updates the owner before the last use of the value. It also
 does if something takes a list out of the value, because that list could then no
-longer grow in place.
+longer grow in place. That doesn't matter if the program reads the same field of
+the owner again later, because then the list is shared anyway.
 
 For the remaining values, the walk can borrow a field or list item up to
 its last read in the same block. When the next counting operation would
@@ -791,7 +808,8 @@ find(Node(a, m, _), n) -> if n < m then find(a, n) else Leaf
 only one arm needs `a`. Its record keeps `a` until the branch, and the
 arm that needs it takes it there. The other arm releases the record without
 counting `a` at all. If both arms need fields and neither needs the record,
-taking all the fields before the branch costs less.
+taking all the fields before the branch costs less. If the record borrows from
+an owner that the arm keeps, only that arm counts `a`.
 
 ### Copying functions into their callers
 
