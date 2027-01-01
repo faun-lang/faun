@@ -3,7 +3,7 @@
 
 use crate::{
     Emitter,
-    check::{BYTES, END_RECORD, RECORD, TEXT, payload},
+    check::{BYTES, END_RECORD, FAILED, RECORD, TEXT, payload},
     loops::Loops,
     share::Program,
     ssa::{Args, Bin, Block, BlockId, End, Expressions, Host, Inst, Repr, Ssa, Val, narrow, wide},
@@ -610,8 +610,9 @@ fn replaces(value: Repr, other: Repr) -> bool {
     value.ty() == other.ty()
         || record(value) && record(other)
         || text(value) && text(other)
-        || value == Repr::NUMERAL && (other.exact() || other.wraps())
+        || matches!(value, Repr::NUMERAL | Repr::MISSING) && (other.exact() || other.wraps())
         || value.wraps() && other == Repr::NAT
+        || value.owned().optional() == other.owned()
         // What a result holds, after a test ruled out an error.
         || payload(value.ty()) == Some(other.ty())
 }
@@ -1011,18 +1012,13 @@ impl Writer {
     #[inline(always)]
     fn instruction(&mut self, f: Body<'_>, base: usize, literals: u32, (v, inst): (Val, Inst)) {
         let mut inst = inst;
-        match &mut inst {
-            Inst::Literal(start, end) | Inst::Numeral(start, end) => {
-                *start += literals;
-                *end += literals;
-            }
-            inst => {
-                if let Some(args) = inst.args() {
-                    *args = self.renamed(f, base, *args);
-                } else {
-                    inst.rename(|x| self.names[base + x.index()]);
-                }
-            }
+        if let Inst::Literal(start, end) | Inst::Numeral(start, end) = &mut inst {
+            *start += literals;
+            *end += literals;
+        } else if let Some(args) = inst.args() {
+            *args = self.renamed(f, base, *args);
+        } else {
+            inst.rename(|x| self.names[base + x.index()]);
         }
         let repr = f.repr[v.index()];
         if (!self.statuses.is_empty() || matches!(inst, Inst::Record(_)))
@@ -1043,7 +1039,13 @@ impl Writer {
         {
             self.bounds[self.params.start + v.index()] = sizes::Size::Known(n);
         }
-        let known = self.known(inst, repr);
+        let known = match inst {
+            Inst::Field(base, i) => self.part(base, i, repr),
+            Inst::Store(list, at, x, i) | Inst::Replace(list, at, x, i) => {
+                self.keeps((list, at, i), x).then_some(x)
+            }
+            _ => self.known(inst, repr),
+        };
         let value = known.unwrap_or_else(|| self.push(inst, repr));
         if let Inst::Record(args) = inst {
             self.records.push((value, args));
@@ -1271,14 +1273,37 @@ impl Writer {
         {
             return Some(self.ssa.args(args)[1]);
         }
-        if repr == Repr::WORD && matches!(inst, Inst::Num(_) | Inst::Binary(..)) {
-            return self.previous(inst, repr, SMALL);
-        }
-        let Inst::Field(base, i) = inst else {
+        if repr != Repr::WORD || !matches!(inst, Inst::Num(_) | Inst::Binary(..)) {
             return None;
-        };
+        }
+        self.previous(inst, repr, SMALL)
+    }
+
+    /// The field of a known record.
+    fn part(&mut self, base: Val, i: u32, repr: Repr) -> Option<Val> {
         let &x = self.ssa.args(self.made(base)?).get(wide(i))?;
-        replaces(self.ssa.repr[x.index()], repr).then_some(x)
+        let value = self.ssa.repr[x.index()];
+        // Other constructors have a wider number there.
+        if value.exact() && repr.wraps() {
+            return Some(self.push(Inst::Binary(Bin::To, x, x), repr));
+        }
+        let error = value.ty() == FAILED && repr.can_fail() && !repr.number();
+        (error || replaces(value, repr)).then_some(x)
+    }
+
+    /// Whether the current block read `x` from this word of an item, which still has it.
+    fn keeps(&self, (list, index, i): (Val, Val, u8), x: Val) -> bool {
+        if !self.ssa.repr[list.index()].packed() {
+            return false;
+        }
+        let first = self.ssa.blocks.last().unwrap().range().start;
+        let code = &self.ssa.code[first..];
+        let Ok(at) = code.binary_search_by_key(&x, |c| c.0) else {
+            return false;
+        };
+        let writes = |c: &(Val, Inst)| matches!(c.1, Inst::Store(to, _, _, j) | Inst::Replace(to, _, _, j) if (to, j) == (list, i));
+        matches!(code[at].1, Inst::Read(from, first, j) if (from, first, j) == (list, index, i))
+            && !code[at..].iter().any(writes)
     }
 
     /// A pure expression already evaluated in the current block.

@@ -12,7 +12,8 @@ const SMALL_MAX = 1024;
 const KEEP_LOG = 25;
 # The word before the count says what a value refers to. In a list of numbers it
 # has 3 in its low bits, then the words that an item takes from bit 4 and from
-# bit 8 a mask of those that have held a large number.
+# bit 8 a mask of those that have held a large number. Items with several words can
+# also have pointers. A mask of those starts at bit 16.
 const LIST = 1;
 const NUMBERS = 275;
 # A record is one word after another from the value on. The word before the count
@@ -84,7 +85,10 @@ fn reclaim(head) {
     if !count { return 0; }
     store(heap + PENDING, count - 1);
     at = heap + PENDING + count * 16;
-    release_part(load(at - 8), load(at));
+    value = load(at - 8);
+    kind = load32(value - 4);
+    if kind - LIST - 1 < RECORD - LIST - 1 { value = release_other(value, kind, -1); }
+    if value { release_part(value, load(at)); }
     value = load(head);
     if value { store(head, load(value - 8)); }
     return value;
@@ -323,7 +327,10 @@ fn share_rest(value, taken) {
 # often drops its largest ones just before it exits, and this saves their time.
 cold fn release(value) {
     kind = load32(value - 4);
-    if kind != LIST && kind >> 30 != 1 { return release_other(value, kind); }
+    if kind != LIST && kind >> 30 != 1 {
+        value = release_other(value, kind, PART);
+        if !value { return 0; }
+    }
     return release_part(value, 0);
 }
 
@@ -347,14 +354,10 @@ fn release_part(value, link) {
             }
             part = part - 1;
             if !part {
-                count = load(heap + PENDING);
-                if count < PENDING_MAX {
+                if load(heap + PENDING) < PENDING_MAX {
                     if kind == LIST { store(value, left); }
                     else { store32(value - 4, kind & ~FIELDS | left); }
-                    at = heap + PENDING + count * 16;
-                    store(at + 8, value);
-                    store(at + 16, link);
-                    return store(heap + PENDING, count + 1);
+                    return postpone(value, link);
                 }
             }
             if kind == LIST {
@@ -394,8 +397,7 @@ fn release_part(value, link) {
                 continue;
             }
             if size != LIST && size >> 30 != 1 {
-                release_other(child, size);
-                continue;
+                if !release_other(child, size, PART) { continue; }
             }
             if !left { discard_kind(value, kind); }
             else if kind == LIST {
@@ -413,13 +415,16 @@ fn release_part(value, link) {
     }
 }
 
-# Give back a value that isn't a list of pointers or a record with a mask.
-fn release_other(value, kind) {
-    if !kind { return discard(value); }
-    if kind < WIDE {
-        count_numbers(value, 0, load(value), 0);
-        return discard(value);
-    }
+fn postpone(value, link) {
+    count = load(heap + PENDING);
+    at = heap + PENDING + count * 16;
+    store(at + 8, value);
+    store(at + 16, link);
+    store(heap + PENDING, count + 1);
+    return 0;
+}
+
+cold fn release_wide(value, kind) {
     left = children(value);
     while left {
         child = load(value + ctz(left) * 8);
@@ -427,13 +432,85 @@ fn release_other(value, kind) {
         left = left & (left - 1);
     }
     discard_kind(value, kind);
+    return 0;
+}
+
+# Give back a value that isn't a list of pointers or a record with a mask. A list
+# with more than `most` items can wait. Pointers in a list with several words in
+# each item move to the start if nothing else refers to the values and they have
+# children. Return the list if it has any.
+fn release_other(list, kind, most) {
+    if kind >= WIDE { return release_wide(list, kind); }
+    size = load(list);
+    if STRESS { if most == PART { most = 3; } }
+    if size > most && kind && load(heap + PENDING) < PENDING_MAX {
+        return postpone(list, 0);
+    }
+    if kind & 0xff00 { count_numbers(list, 0, size, 0); }
+    at = list + 8;
+    width = (kind >> 4 & 7) * 8;
+    last = at + size * width;
+    size = 0;
+    mask = kind >> 16;
+    first = ctz(mask) * 8;
+    others = mask & (mask - 1);
+    if !mask { last = 0; }
+    while at < last {
+        item = load(at + first);
+        mask = others;
+        while 1 {
+            if slt(0, item) {
+                count = load32(item - 8);
+                if count == 1 {
+                    count = load32(item - 4);
+                    if count & (WIDE | FIELDS) {
+                        size = size + 1;
+                        store(list + size * 8, item);
+                    } else { discard_kind(item, count); }
+                } else if count != 0xffffffff {
+                    if STRESS { if !count { exit 1; } }
+                    store32(item - 8, count - 1);
+                }
+            }
+            if !mask { break; }
+            item = load(at + ctz(mask) * 8);
+            mask = mask & (mask - 1);
+        }
+        at = at + width;
+    }
+    if size {
+        store(list, size);
+        store32(list - 4, LIST);
+        return list;
+    }
+    discard(list);
+    return 0;
 }
 
 # Take a reference to the items from `start` to `end`, or give one back. The list
 # has references and does not live until exit.
 fn count_items(list, start, end, change) {
-    if load32(list - 4) == LIST { return count_values(list, start, end, change); }
+    kind = load32(list - 4);
+    if kind == LIST { return count_values(list, start, end, change); }
+    if kind >> 16 { return count_pointers(list, start, end, change); }
     return count_numbers(list, start, end, change);
+}
+
+fn count_pointers(list, start, end, change) {
+    kind = load32(list - 4);
+    width = (kind >> 4 & 7) * 8;
+    at = list + 8 + start * width;
+    last = list + 8 + end * width;
+    while at < last {
+        mask = kind >> 16;
+        while mask {
+            item = load(at + ctz(mask) * 8);
+            if change { hold(item); } else { drop(item); }
+            mask = mask & (mask - 1);
+        }
+        at = at + width;
+    }
+    if kind & 0xff00 { count_numbers(list, start, end, change); }
 }
 
 fn count_values(list, start, end, change) {
@@ -451,7 +528,7 @@ fn count_numbers(list, start, end, change) {
     at = list + 8 + start * width;
     last = list + 8 + end * width;
     while at < last {
-        mask = kind >> 8;
+        mask = kind >> 8 & 255;
         while mask {
             number = load(at + ctz(mask) * 8);
             if is_large(number) {
@@ -493,16 +570,28 @@ fn pin(value) {
         store32(value - 8, 0xffffffff);
         kind = load32(value - 4);
         left = 0;
+        width = 1;
+        mask = 1;
         if kind >= RECORD { left = children(value); }
-        else if kind == LIST { left = load(value); }
-        else if kind { count_numbers(value, 0, load(value), 2); }
+        else if kind {
+            left = load(value);
+            if kind != LIST {
+                count_numbers(value, 0, left, 2);
+                width = kind >> 4 & 7;
+                mask = kind >> 16;
+                if mask { left = left * width; } else { left = 0; }
+            }
+        }
         next = 0;
         while left {
-            pin(next);
-            if kind == LIST {
-                next = load(value + left * 8);
+            if kind < RECORD {
+                if mask >> ((left - 1) % width) & 1 {
+                    pin(next);
+                    next = load(value + left * 8);
+                }
                 left = left - 1;
             } else {
+                pin(next);
                 next = load(value + ctz(left) * 8);
                 left = left & (left - 1);
             }

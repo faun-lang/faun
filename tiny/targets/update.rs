@@ -53,8 +53,8 @@ impl Code {
                 self.store((v, args[1], 0), args[2], None);
                 let items = more & 3;
                 if items == 1 {
-                    self.drop_pointer(v, args[1]);
-                    self.manage(to);
+                    self.drop_pointer(v, args[1], 0);
+                    self.manage(to, v);
                 } else if items == 2 {
                     self.drop_slot(v, args[1], 0);
                 }
@@ -62,7 +62,7 @@ impl Code {
             }
             Host::Append => {
                 if more & 3 == 1 {
-                    self.manage(to);
+                    self.manage(to, v);
                 }
                 self.add_one(to);
                 // Before the first item come the size, the count and the length.

@@ -1,0 +1,6 @@
+> 0
+Ok({first: Word(3), inner: {p: Pair(4, 493827156)}, last: Pair(3, 370370367)}) Word(0)
+> 1
+Ok({first: Word(0), inner: {p: Pair(6, 740740734)}, last: Pair(0, 0)}) Word(0)
+> 4
+Ok({first: Word(2), inner: {p: Pair(3, 370370367)}, last: Pair(2, 246913578)}) Word(3)

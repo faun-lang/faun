@@ -4,8 +4,8 @@
 //!
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
-    BOOL, BYTES, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NUM, PACKED, RECORD,
-    RESULT, SHORTS, TEXT, Ty, U8, U16, U32, U64, payload,
+    BOOL, BYTES, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NOTHING, NUM, PACKED,
+    PACKED_TAGS, RECORD, RESULT, SHORTS, TEXT, TEXTS, Ty, U8, U16, U32, U64, payload,
 };
 use std::ops::{Add, Range};
 
@@ -125,6 +125,8 @@ impl Repr {
     pub const WORD: Self = Self::of(U64);
     /// Half a word, including the tag of a cell.
     pub const HALF: Self = Self::of(U32);
+    /// The zero in place of a field that a constructor doesn't have.
+    pub(crate) const MISSING: Self = Self::of(NOTHING);
 
     #[expect(
         clippy::as_conversions,
@@ -218,8 +220,40 @@ impl Repr {
             FLAGS | BYTES | TEXT => 1,
             SHORTS => 2,
             HALVES => 4,
-            PACKED..=END_PACKED => self.0.to_le_bytes()[0] * 8,
+            PACKED..=END_PACKED => (self.0.to_le_bytes()[0] & 7) * 8,
             _ => 8,
+        }
+    }
+
+    /// The words of an item that are pointers, if several are side by side.
+    #[must_use]
+    pub fn pointers(self) -> u8 {
+        if self.packed() {
+            ((self.ty() - PACKED) >> 3).to_le_bytes()[0] & 0x7f
+        } else {
+            0
+        }
+    }
+
+    /// Whether an item starts with its tag in a word of its own. A target keeps it
+    /// where the header of a record has it, so that the rest looks like one.
+    #[must_use]
+    pub fn tags(self) -> bool {
+        (PACKED_TAGS..=END_PACKED).contains(&self.ty())
+    }
+
+    /// The same value if it can also be 0, in a word that only other constructors use.
+    pub(crate) fn optional(self) -> Self {
+        if !self.pointer() || self.can_fail() {
+            return self;
+        }
+        // Every list is a pointer.
+        let ty = crate::check::result(self.ty()).unwrap_or(crate::check::TRY + TEXTS);
+        let repr = Self::of(ty);
+        if self.is_borrowed() {
+            repr.borrowed()
+        } else {
+            repr
         }
     }
 
@@ -638,7 +672,11 @@ pub enum Inst {
     Refill(Args, u16),
     /// Move a child out of a private parent, or retain it if shared.
     TakeField(Val, u8),
-    TakeItem(Val, Val),
+    /// The last number is that of the field, as in `Read`.
+    TakeItem(Val, Val, u8),
+    /// Read an item as a record, given the index of its first word. The list keeps
+    /// it: an item of several words looks like a record there.
+    Item(Val, Val),
     /// Transfer a private list to an update.
     Move(Val),
     /// Move an item out of a private list before filling the same slot.
@@ -657,8 +695,9 @@ impl Inst {
                 [a, b, c].into_iter().for_each(mark);
             }
             Self::Read(a, b, _)
-            | Self::TakeItem(a, b)
+            | Self::TakeItem(a, b, _)
             | Self::MoveItem(a, b)
+            | Self::Item(a, b)
             | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
@@ -697,8 +736,9 @@ impl Inst {
                 }
             }
             Self::Read(a, b, _)
-            | Self::TakeItem(a, b)
+            | Self::TakeItem(a, b, _)
             | Self::MoveItem(a, b)
+            | Self::Item(a, b)
             | Self::Binary(_, a, b) => {
                 *a = to(*a);
                 *b = to(*b);
@@ -795,7 +835,7 @@ macro_rules! routines {
         #[cfg(test)]
         impl Host {
             pub(crate) fn signature(self) -> (&'static [Ty], Ty) {
-                use crate::check::{BOOL, BYTES, LONGS, NATS, TEXT, TEXTS};
+                use crate::check::{BOOL, BYTES, LONGS, NATS, TEXT};
                 use crate::verify::{ANY, INDEX, ITEM, LIST};
                 match self {
                     $($(Self::$name => (&[$($arg),*], $result),)?)*

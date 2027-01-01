@@ -61,17 +61,19 @@ struct Shape {
 impl Code {
     /// Do an operation that only counts, if the value is in a register.
     pub(super) fn count(&mut self, op: Host, v: Val) -> bool {
-        let Loc::Reg(value) = self.homes.read(v, 0) else {
+        let home = self.homes.read(v, 0);
+        if op == Host::Manage {
+            self.manage(Self::source(home, RESULT), v);
+            self.bring(home, RESULT);
+            return true;
+        }
+        let Loc::Reg(value) = home else {
             return false;
         };
         let end = self.position();
         match op {
             Host::Hold => self.raise(value),
             Host::Drop => self.give_back(value, !self.homes.ty(v).is_record()),
-            Host::Manage => {
-                self.manage(value);
-                return true;
-            }
             _ => return false,
         }
         if self.homes.ty(v).can_fail() {
@@ -99,14 +101,27 @@ impl Code {
         available.checked_ilog2().map(|r| u8::try_from(r).unwrap())
     }
 
+    /// Note which words of the items in a list are pointers.
+    pub(super) fn manage(&mut self, list: u8, v: Val) {
+        let ty = self.homes.ty(v);
+        match i32::from(ty.pointers()) {
+            0 => self.set_kind(list, 1),
+            // Some items may already have a large number.
+            pointers => {
+                let words = i32::from(ty.stride() / 8);
+                self.add_kind(list, 3 | words << 4 | pointers << 16);
+            }
+        }
+    }
+
     /// An item moved out earlier has left zero in its slot. An error is negative.
-    pub(super) fn drop_pointer(&mut self, list: Val, index: Val) {
+    pub(crate) fn drop_pointer(&mut self, list: Val, index: Val, field: u8) {
         let value = self.spare_word().unwrap_or(RESULT);
         let end = self.position();
         self.give_back(value, !self.homes.ty(list).has_records());
         self.jump(Some(LESS_EQUAL), end);
         self.compare_words(Loc::Reg(value), Loc::Num(0));
-        let (at, _) = self.item(list, index, 0);
+        let (at, _) = self.item(list, index, field);
         self.load(Loc::Reg(value), at, 8);
         self.locate(list, index);
     }
@@ -200,13 +215,13 @@ impl Code {
     }
 
     /// The same for an item of a list.
-    pub(super) fn take_item(&mut self, list: Val, index: Val, v: Val) -> bool {
+    pub(super) fn take_item(&mut self, list: Val, (index, field): (Val, u8), v: Val) -> bool {
         let base = self.homes.read(list, 0);
         let index_home = self.homes.read(index, 0);
         let (Loc::Reg(base), Loc::Reg(_) | Loc::Num(_)) = (base, index_home) else {
             return false;
         };
-        let (from, _) = self.item(list, index, 0);
+        let (from, _) = self.item(list, index, field);
         self.take_at(base, from, v, None);
         self.locate(list, index);
         true

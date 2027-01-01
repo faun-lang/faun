@@ -360,9 +360,11 @@ impl Shapes {
                 self.fields
                     .extend(fields.map(|(i, &x)| (narrow(i), repr(x))));
             }
-            // A constructor without fields.
-            Inst::Literal(..) if status == 0 => {
+            // A constructor without fields, and the zeros in place of them.
+            Inst::Literal(start, end) if status == 0 => {
                 self.fields.extend([(STATUS, ERROR), (0, Repr::NUMERAL)]);
+                let zeros = (1..end - start).map(|i| (i, Repr::MISSING));
+                self.fields.extend(zeros);
             }
             _ => return false,
         }
@@ -455,17 +457,32 @@ impl Shapes {
                 count = count + fields.len() - 1;
             }
         }
-        let values = &mut self.values[..arity];
         // A recursive step can reuse its caller's argument slots. Passing
         // rebuilt fields there avoids allocating their record on each step.
-        if count > REGISTER_ARGUMENTS && self.rebuilt.is_empty() {
-            values.fill(Shape::Whole);
+        if self.rebuilt.is_empty() {
+            self.fit(arity, count);
         }
+        let values = &self.values[..arity];
         // Only sink an allocation if the recursive call takes fields.
         // A jump into a loop could repeat the allocation.
         self.rebuilt
             .retain(|&(_, i)| !self.looping && matches!(values[i], Shape::Fields(_)));
         values.iter().any(|&shape| shape != Shape::Whole)
+    }
+
+    /// Keep the largest parameters whole until the others fit in registers.
+    fn fit(&mut self, arity: usize, mut count: usize) {
+        let words = |s: &Shape| match s {
+            Shape::Fields(args) => args.len(),
+            _ => 0,
+        };
+        while count > REGISTER_ARGUMENTS
+            && let Some(most) = self.values[..arity].iter_mut().max_by_key(|s| words(s))
+            && words(most) > 1
+        {
+            count = count + 1 - words(most);
+            *most = Shape::Whole;
+        }
     }
 
     /// The only other value passed to a join, if it has the same layout.
@@ -655,17 +672,26 @@ impl Shapes {
         let Shape::Fields(all) = self.values[p] else {
             return None;
         };
+        let uses = self.uses[p];
+        let returned = uses & RETURNED != 0;
+        // The zero in place of a missing record is one word, whatever the type. A
+        // caller could read more.
+        if returned && all.len() == 1 && self.fields[all.range().start].1 == Repr::NUMERAL {
+            return None;
+        }
         self.fields.push((STATUS, ERROR));
         let start = self.fields.len();
-        for (i, at) in all.range().enumerate() {
-            if self.uses[p] & (RETURNED | 1 << i) != 0 {
-                let i = narrow(i);
-                let &(.., repr) = self.types.iter().find(|t| (t.0, t.1) == (ty, i))?;
-                if i == 0 && repr == Repr::HALF || !replaces(self.fields[at].1, repr) {
-                    return None;
-                }
-                self.fields.push((i, repr));
+        for i in 0..SELECTED.trailing_zeros() {
+            let at = all.range().start + wide(i);
+            let known = all.range().contains(&at);
+            if uses >> i & 1 == 0 && !(returned && known) {
+                continue;
             }
+            let &(.., repr) = self.types.iter().find(|t| (t.0, t.1) == (ty, i))?;
+            if i == 0 && repr == Repr::HALF || known && !replaces(self.fields[at].1, repr) {
+                return None;
+            }
+            self.fields.push((i, repr));
         }
         Some(Shape::Fields(Args::new(start..self.fields.len())))
     }
@@ -738,8 +764,8 @@ impl Shapes {
             if tagged && [(x, y), (y, x)].contains(&(Repr::WORD, Repr::NAT)) {
                 return Shape::Whole;
             }
-            if !replaces(y, x) {
-                if !replaces(x, y) {
+            if !replaces(y, x) && y != Repr::MISSING {
+                if !replaces(x, y) && x != Repr::MISSING {
                     return Shape::Whole;
                 }
                 self.fields[a].1 = y;
@@ -931,18 +957,20 @@ impl Writer {
                 // A join can widen the type of a field. Read it through
                 // the record if its value cannot stand in for this read.
                 Inst::Field(p, i) if from.shapes.split(p) => {
-                    let field = Inst::Field(self.names[p.index()], i);
                     let repr = body.repr[v.index()];
-                    self.names[v.index()] = self.known(field, repr).unwrap_or_else(|| {
+                    let known = self.part(self.names[p.index()], i, repr);
+                    self.names[v.index()] = known.unwrap_or_else(|| {
                         let fields = self.made(self.names[p.index()]).unwrap();
                         let record = self.make(fields, body.repr[p.index()]);
                         self.push(Inst::Field(record, i), repr)
                     });
                 }
-                Inst::Literal(tag, _) if from.shapes.values[v.index()] != Shape::Whole => {
+                Inst::Literal(tag, end) if from.shapes.values[v.index()] != Shape::Whole => {
                     self.instruction(body, 0, 0, (v, inst));
-                    let tag = self.push(Inst::Num(from.f.literals[wide(tag)]), Repr::NUMERAL);
-                    let args = self.ssa.arguments([tag]);
+                    let first = self.push(Inst::Num(from.f.literals[wide(tag)]), Repr::NUMERAL);
+                    let zeros = (tag + 1..end).map(|_| self.push(Inst::Num(0), Repr::MISSING));
+                    let words = std::iter::once(first).chain(zeros).collect::<Vec<_>>();
+                    let args = self.ssa.arguments(words);
                     self.records.push((self.names[v.index()], args));
                 }
                 _ => self.instruction(body, 0, 0, (v, inst)),
@@ -1081,9 +1109,9 @@ impl Writer {
             for &(i, repr) in fields {
                 let field = made.and_then(|made| self.ssa.args(made).get(wide(i)));
                 let field = match field {
-                    Some(&field) => field,
-                    None if made.is_some() || error => self.harmless(repr),
-                    None => self.push(Inst::Field(v, i), repr),
+                    Some(&x) if replaces(self.ssa.repr[x.index()], repr) => x,
+                    None if made.is_none() && !error => self.push(Inst::Field(v, i), repr),
+                    _ => self.harmless(repr),
                 };
                 self.passed.push(field);
             }
@@ -1158,9 +1186,8 @@ impl Writer {
                 continue;
             };
             for &(i, repr) in fields {
-                let inst = Inst::Field(x, i);
-                let known = self.known(inst, repr);
-                let value = known.unwrap_or_else(|| self.push(inst, repr));
+                let known = self.part(x, i, repr);
+                let value = known.unwrap_or_else(|| self.push(Inst::Field(x, i), repr));
                 self.passed.push(value);
             }
         }

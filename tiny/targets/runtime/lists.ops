@@ -180,8 +180,8 @@ fn flatten(lists, stride) {
     return list;
 }
 
-fn take_item(list, i) {
-    at = list + 8 + i * 8;
+fn take_item(list, i, field) {
+    at = list + 8 + (i + field) * 8;
     value = load(at);
     if load32(list - 8) != 1 { return hold(value); }
     store(at, 0);

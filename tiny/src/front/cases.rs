@@ -1603,6 +1603,11 @@ impl<'a> Front<'a, '_> {
             self.known.push((key, v));
             return v;
         }
+        if self.ssa.item_of(base).is_some() {
+            let v = self.ssa.field(base, i, t);
+            self.known.push((key, v));
+            return v;
+        }
         // A pattern for another tag can have a different layout.
         let (base, i) = if i < TAIL {
             (base, i)
@@ -1995,13 +2000,24 @@ impl<'a> Front<'a, '_> {
     fn build_fields(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Value {
         if fields.is_empty() {
             let tag = i64::from(c.index);
-            return (self.ssa.literal([tag], ty), ty);
+            return match self.types.width(c.ty) {
+                Some(n) => (self.ssa.empty(tag, n.into(), ty), ty),
+                None => (self.ssa.literal([tag], ty), ty),
+            };
         }
         let (fields, rest) = fields.split_at(fields.len().min(TAIL - c.slot(0)));
         let tail = (!rest.is_empty()).then(|| self.ssa.record(rest.iter().map(|f| f.0), TUPLES));
         let tag = (c.slot(0) != 0).then(|| self.ssa.int(c.index.into()));
+        // A list reads every word of an item from its record.
+        let words = self.types.width(c.ty).map_or(0, usize::from);
+        let missing = words.saturating_sub(c.slot(fields.len()));
+        let zero = (missing != 0).then(|| self.ssa.missing());
         let slots = tag.into_iter().chain(fields.iter().map(|f| f.0));
-        (self.ssa.record(slots.chain(tail), ty), ty)
+        let slots = slots.chain(tail);
+        let zeros = zero
+            .into_iter()
+            .flat_map(|z| std::iter::repeat_n(z, missing));
+        (self.ssa.record(slots.chain(zeros), ty), ty)
     }
 
     pub(super) fn construct(&mut self, c: &'a Constructor<'a>, next: u16) -> Option<Value> {

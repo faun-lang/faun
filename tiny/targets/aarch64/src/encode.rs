@@ -199,7 +199,7 @@ impl Code {
     }
 
     /// Whether the constant fits an instruction, which this then writes.
-    fn apply_constant(&mut self, op: u32, to: u8, a: u8, n: i32) -> bool {
+    pub(super) fn apply_constant(&mut self, op: u32, to: u8, a: u8, n: i32) -> bool {
         let is_arithmetic = op & 1 << 24 != 0;
         let (op, constant) = if is_arithmetic {
             // Adding a negative number subtracts, and the other way around.

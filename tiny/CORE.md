@@ -636,8 +636,8 @@ lambda parameter unpacks the state, as in `.fold(totals, |{count, sum}, x| ...)`
 Otherwise an existing pointer stays intact, since splitting it can force
 another allocation on every step.
 
-A list stores small records [side by side](#item-sizes), and one pointer for
-each larger one. Numeric, Boolean and
+A list stores the fields of small records [side by side](#item-sizes), and one pointer
+for each larger one. Numeric, Boolean and
 record lists nest up to four levels. Each level has the same sequence
 of type tags, so adding or removing one level takes a fixed offset.
 Boolean lists use one byte per element and share the ordinary list operations.
@@ -1181,7 +1181,8 @@ come after it.
 
 A list points at its length and a record at its first field. The word
 before it holds a count and a kind. The kind distinguishes flat storage,
-lists of pointers, lists with large numbers and records. The word before that gives the
+lists of pointers, lists with large numbers, lists of items with several words and
+records. The word before that gives the
 allocation size of a list. A record doesn't need it, because its kind also says
 how many words it has, which of them to count and which constructor it has. A node
 of a linked list takes three words. In SSA, the index of the constructor is still
@@ -1207,7 +1208,9 @@ uses itself.
 When a value with children dies, `release` takes one child at a time,
 clearing a bit or shortening the list. If the child dies too, a link to its
 parent replaces the count of a list, or the child in a record, and `release`
-follows the link back later. A parent goes before its last child, so it needs no link. Even a long
+follows the link back later. A list whose items have several words first moves the
+pointers that nothing else uses to its start, so what is left is a list of
+pointers. A parent goes before its last child, so it needs no link. Even a long
 chain takes constant stack space. Values are immutable and a new aggregate can refer only to
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
@@ -1252,12 +1255,31 @@ items even if it needs a larger allocation. When the items are pointers,
 only the ones copied from `ys` need new claims. A shared `xs` needs a
 copy and new claims for its items too.
 
-A declared record of up to seven numbers or `Bool`s takes a word per field, side
-by side. `Read` and `Store` then access one field, so reading an item doesn't
-allocate, and `update` writes only the fields that change. The record needs an
-allocation only where something asks for its address, such as a call that can't
-take its fields. A call passes up to seven words in registers. Larger records keep
-a pointer, because rebuilding them for each call takes longer than following it.
+A record, a tuple or a value of a tagged union takes a word per field in a list, side
+by side, if a tag and the fields need up to seven words. Fields can be strings and other lists. In
+`[Ping(1), Say(2, "hi")]`, each item takes three words: the tag, the number that
+both have, and the string of a `Say`, which a `Ping` leaves zero. Word `i` of an
+item is field `i` of the same value on the heap. The tag is in the byte of its word
+where the header of a record has it, so the words after it look like a boxed value.
+A type with more than 256 constructors takes a pointer per item.
+So does a type with two or more pointers that are over half of its words, because copying
+such an item costs more counts than sharing its box.
+Two constructors can share a word only if both have a number there, both have a
+string or list, or both have a record of the same type. So
+`[Text(Str), Size(F64)]` takes a pointer per item, and so does a type
+that contains itself outside a list. A type with pointers also stays behind one if a
+declared type has a field of it, as in `Device(Packet)`, since its values often move
+whole between that field and a list. The choice depends only on the declaration, so
+the front end makes it before inference ends. `Builder::resolve` finds which words
+hold pointers once the arguments of the type are known.
+
+`Read` and `Store` access one word, so reading an item doesn't allocate, and `update`
+writes only the words that change. An arm of a match reads the fields that it
+uses. A record needs an allocation only where something asks for its
+address, such as a call that can't take its fields. If the call only reads the record
+and the list keeps the item, `Item` passes a pointer to it inside the
+list. The kind of a list says how many words an item has, which are pointers
+and which have held a large number.
 
 In
 

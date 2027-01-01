@@ -92,9 +92,7 @@ impl Code {
             | Inst::ReleaseRest(..)
             | Inst::Renew(..)
             | Inst::TakeField(..)
-            | Inst::TakeItem(..) => {
-                self.references(&code[..index], value, inst);
-            }
+            | Inst::TakeItem(..) => self.references(&code[..index], value, inst),
             Inst::Host(Host::Demand, _) if home == Loc::None => (),
             Inst::Host(op, args) => {
                 self.host_call(op, value, f.args(args), f.constants(code[index]));
@@ -115,6 +113,7 @@ impl Code {
             }
             Inst::Read(list, at, i) => self.read((list, at, i), value),
             Inst::MoveItem(list, at) => self.read((list, at, 0), value),
+            Inst::Item(list, at) => self.point(list, at, value),
         }
     }
 
@@ -162,8 +161,8 @@ impl Code {
                     self.host(Host::TakeField, value, &[x], [Some(i.into()), None]);
                 }
             }
-            Inst::TakeItem(x, i) if !self.take_item(x, i, value) => {
-                self.host(Host::TakeItem, value, &[x, i], [None; 2]);
+            Inst::TakeItem(x, at, i) if !self.take_item(x, (at, i), value) => {
+                self.host(Host::TakeItem, value, &[x, at], [Some(i.into()), None]);
             }
             _ => (),
         }
@@ -303,18 +302,15 @@ impl Code {
         let reg = self.output(value);
         self.give(value, reg);
         if self.homes.ty(value).is_record() {
-            // A constructor without fields, or one that nothing reads.
-            let tagged = self.tags(value) != 0;
-            let header = if tagged {
-                words[0] << 48 | i64::from(u32::MAX)
-            } else {
-                -1
-            };
+            // A constructor without fields and the zeros after it, or one that nothing reads.
+            let (tag, fields) = words.split_at(self.tags(value));
+            let header = tag
+                .first()
+                .map_or(-1, |tag| tag << 48 | i64::from(u32::MAX));
             self.data.extend(header.to_le_bytes());
             self.address(reg, self.data.len());
-            if !tagged {
-                self.data.extend(words[0].to_le_bytes());
-            }
+            self.data
+                .extend(fields.iter().flat_map(|word| word.to_le_bytes()));
             return;
         }
         if matches!(inst, Inst::Literal(..)) {
@@ -338,6 +334,15 @@ impl Code {
     pub(super) fn stride(&self, list: Val) -> u8 {
         // A record takes several words, which have indexes of their own.
         self.homes.ty(list).stride().min(8)
+    }
+
+    /// The offset of a word of the first item from the list, and its size. A tag is at
+    /// the end of its word, where a record after it would have it.
+    pub(super) fn part(&self, list: Val, i: u8) -> (i32, u8) {
+        if i == 0 && self.homes.ty(list).tags() {
+            return (8 + 8 + TAG, 1);
+        }
+        (8 + 8 * i32::from(i), self.stride(list))
     }
 
     fn read(&mut self, (list, index, i): (Val, Val, u8), result: Val) {

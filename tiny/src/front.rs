@@ -32,7 +32,7 @@ use boxed::untyped;
 pub(crate) use derive::Derived;
 use faun_syntax::lex::{Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::{cell::OnceCell, mem::ManuallyDrop};
+use std::{cell::OnceCell, mem::ManuallyDrop, rc::Rc};
 
 type Value = (Val, Ty);
 
@@ -232,6 +232,8 @@ struct Front<'a, 's> {
     loose: bool,
     locals: Vec<(&'a str, Arg, Val)>,
     types: Types,
+    /// The words of list items whose types are known.
+    items: Vec<(Ty, Rc<[records::ItemWord]>)>,
     library: &'a library::Library,
     layouts: &'a Layouts<'a>,
     heads: Vec<u32>, // first instance + 1, zero if unreachable
@@ -383,6 +385,7 @@ impl<'a, 's> Front<'a, 's> {
             loose: false,
             locals: vec![],
             types: types(files),
+            items: vec![],
             library,
             layouts,
             heads: vec![0; n],

@@ -4,7 +4,7 @@ mod inferred;
 use super::{Def, Diagnostic, ERRORS, FieldErrors, Index, SCHEMA, is_written};
 
 use crate::check::{
-    BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, tuple,
+    BOOL, F64, HOST, INT, NAT, PAIR, RESULT, TEXT, TUPLES, Ty, U8, U16, U32, U64, Word, tuple,
 };
 use crate::{ssa::narrow, standard::ty, wide};
 use faun_syntax::{
@@ -859,6 +859,51 @@ impl<'a> Index<'a> {
 
     pub(crate) fn schema_type(&self, t: Ty) -> Type {
         self.signatures[wide(t & !SCHEMA)]
+    }
+
+    /// What a list needs to know about a field of the type `owner` to hold it beside
+    /// others. A value that can be in itself keeps a pointer, because a function
+    /// that follows one usually needs the whole value.
+    pub(crate) fn word(&self, field: Ty, owner: Ty) -> Option<Word> {
+        let argument = |n: u16| u8::try_from(n).ok();
+        let t = if field < SCHEMA {
+            Type::Data(field.try_into().ok()?)
+        } else {
+            self.schema_type(field)
+        };
+        match t {
+            Type::Data(t) => Word::of(t.into()).filter(|_| Ty::from(t) != owner),
+            Type::Variable(i, false) => Some(Word::Argument(argument(i)?)),
+            Type::Applied(start, n) => match applied(&self.signatures, start, n) {
+                (t, _) if t == owner => None,
+                (RESULT, &[Type::Data(t)]) => Word::outcome(t.into()),
+                (RESULT, &[Type::Variable(i, false)]) => Some(Word::Outcome(argument(i)?)),
+                (RESULT, &[_, _]) => None,
+                _ => Some(Word::Record(field)),
+            },
+            Type::Record(..) => Some(Word::Record(field)),
+            Type::Variable(..) | Type::List(_) => Some(Word::Pointer),
+            Type::Callback(..) | Type::Never => None,
+        }
+    }
+
+    /// The type of a field, or what it is a result of.
+    pub(crate) fn held(&self, field: Ty) -> Option<Ty> {
+        let mut t = if field < SCHEMA {
+            return Some(field);
+        } else {
+            self.schema_type(field)
+        };
+        while let Type::Applied(start, n) = t {
+            match applied(&self.signatures, start, n) {
+                (RESULT, args) => t = args[0],
+                (t, _) => return Some(t),
+            }
+        }
+        match t {
+            Type::Data(t) => Some(t.into()),
+            _ => None,
+        }
     }
 
     /// The types that signatures and constructors refer to.

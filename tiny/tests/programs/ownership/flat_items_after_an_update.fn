@@ -1,0 +1,32 @@
+# An update of a shared list copies it and leaves the items of the other version alone.
+# run: 0, 1, 5
+Item = {name: Str, parts: List(Nat)}
+Tag : [No, Of(Item), Name(Item)]
+keep : (List(Item), Item) -> (List(Item), Item)
+keep(xs, item) -> (
+  first = xs.get(0).ok_or(item)
+  ys = xs.set(0, item)
+  (ys, {parts: first.parts.append(1), *first})
+)
+swap_parts : List((Str, Str, List(Nat))) -> List((Str, Str, List(Nat)))
+swap_parts(xs) -> xs.update(0, |(a, b, c)| (b, a, c.set(0, 9)))
+parts_of : Tag -> List(Nat)
+parts_of(No) -> []
+parts_of(Of(x)) -> x.parts
+parts_of(Name(x)) -> x.parts.append(3)
+names : List(Item) -> Str
+names(xs) -> xs.map(.name).join(",")
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0) + 2
+  item = {name: "n${n}", parts: [n]}
+  xs = List.repeat(item, n)
+  (ys, old) = keep(xs, {name: "new", parts: []})
+  (zs, again) = keep(ys, old)
+  pairs = List.repeat(("a${n}", "b${n}", [n, n]), 2)
+  swapped = swap_parts(pairs)
+  twice = swap_parts(swapped)
+  tags = xs.map(|x| if x.parts.size() > n then No else Of(x)).append(Name(old))
+  picked = tags.map(parts_of)
+  taken = xs.concat(ys).drop(1).reverse()
+  "${names(xs)} ${names(ys)} ${names(zs)} ${old.parts} ${again.name} ${pairs} ${swapped} ${twice} ${picked} ${names(taken)}"
+))

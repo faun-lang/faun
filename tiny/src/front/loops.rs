@@ -1,5 +1,6 @@
 //! A range travels as its length. A materialized list starts with its length.
 use super::{Arg, Front, Length::Local, Value, boxed::untyped};
+use crate::builder::Item;
 use crate::check::{
     BOOL, END_RECORD, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS, RANGE, RECORD,
     RECORDS, RESULT, ROWS, TEXT, TEXTS, TRY, TRY_NAT, Ty, Types, U8, U16, U32, U64, integer,
@@ -15,7 +16,7 @@ use faun_syntax::lex::Kind::{
     RParen, TypeIdent,
 };
 
-impl<'a> Front<'a, '_> {
+impl Front<'_, '_> {
     /// The type of the items that a list has from now on. Those of a list that
     /// starts empty are numbers unless something else decided it.
     pub(super) fn item(&mut self, t: Ty) -> Option<Ty> {
@@ -42,12 +43,6 @@ impl<'a> Front<'a, '_> {
         self.types.width(t)
     }
 
-    /// The types of the words of a record without pointers.
-    fn field_types(&mut self, t: Ty) -> Option<impl Iterator<Item = Ty> + use<'a>> {
-        let layout = self.types.layout(t);
-        self.flat_record(layout)
-    }
-
     /// Read an item of a known type.
     pub(super) fn read_item(&mut self, list: Val, at: Val, ty: Ty) -> Option<Val> {
         let Some(n) = self.packed(ty) else {
@@ -55,23 +50,38 @@ impl<'a> Front<'a, '_> {
         };
         let first = self.ssa.first_word(at, n);
         let start = self.inputs.len();
-        for (i, t) in (0..).zip(self.field_types(ty)?) {
-            let x = self.ssa.read_field(list, first, i, t);
+        let (mut mixed, mut varied) = (0, false);
+        for (i, word) in (0..).zip(&*self.item_words(ty)?) {
+            let x = self.ssa.read_field(list, first, i, word.ty);
+            if word.optional {
+                self.ssa.may_miss(x);
+            }
+            varied |= word.optional || word.mixed;
+            mixed |= u8::from(word.mixed) << i;
             self.inputs.push(x);
         }
-        Some(self.ssa.record(self.inputs.drain(start..), ty))
+        let item = Item {
+            list,
+            first,
+            varied,
+            mixed,
+        };
+        let words = &self.inputs[start..];
+        let record = self.ssa.item(words, ty, item);
+        self.inputs.truncate(start);
+        Some(record)
     }
 
     /// Write an item to a private list, at an index that is in range.
     pub(super) fn store(&mut self, list: Val, at: Val, x: Value) -> Option<()> {
-        let (x, t) = x;
-        let Some(n) = self.packed(t) else {
-            self.ssa.store(list, at, x);
+        let Some(n) = self.packed(x.1) else {
+            self.ssa.store(list, at, x.0);
             return Some(());
         };
+        let x = self.fields_of(x)?;
         let first = self.ssa.first_word(at, n);
-        for (i, ty) in (0..).zip(self.field_types(t)?) {
-            let field = self.ssa.field(x, i.into(), ty);
+        for i in 0..n {
+            let field = self.ssa.word_of(x, i.into());
             self.ssa.store_field(list, first, i, field);
         }
         Some(())
@@ -79,20 +89,22 @@ impl<'a> Front<'a, '_> {
 
     /// Write over an item, or only over the fields that differ from those of
     /// `old`, which was there.
-    fn replace(&mut self, list: Val, at: Val, (mut x, t): Value, old: Option<Val>) -> Option<()> {
+    fn replace(&mut self, list: Val, at: Val, (x, t): Value, old: Option<Val>) -> Option<()> {
         let Some(n) = self.packed(t) else {
             let ty = self.types.layout(t);
             self.ssa.replace_field((list, at, 0), x, ty);
             return Some(());
         };
-        if old.is_none() {
-            x = self.fields_of((x, t))?;
-        }
-        let first = self.ssa.first_word(at, n);
-        for (i, ty) in (0_u8..).zip(self.field_types(t)?) {
-            let field = self.ssa.field(x, i.into(), ty);
-            if old.is_none_or(|old| self.ssa.field(old, i.into(), ty) != field) {
-                let ty = self.types.layout(ty);
+        let x = self.fields_of((x, t))?;
+        let item = old.and_then(|old| self.ssa.item_of(old));
+        let first = match item {
+            Some(item) => item.first,
+            None => self.ssa.first_word(at, n),
+        };
+        for (i, word) in (0..).zip(&*self.item_words(t)?) {
+            let field = self.ssa.word_of(x, i.into());
+            if old.is_none_or(|old| !self.ssa.same_word(field, old, i.into())) {
+                let ty = self.types.layout(word.ty);
                 self.ssa.replace_field((list, first, i), field, ty);
             }
         }
@@ -532,15 +544,19 @@ impl<'a> Front<'a, '_> {
         Some(list)
     }
 
-    /// Read every field of a flat record now.
+    /// Read every word of a flat record now.
     fn fields_of(&mut self, (v, t): Value) -> Option<Val> {
         if self.ssa.fields(v).is_some() {
             return Some(v);
         }
-        let fields = self.field_types(t)?.enumerate();
         let start = self.inputs.len();
-        self.inputs
-            .extend(fields.map(|(i, t)| self.ssa.field(v, i, t)));
+        for (i, word) in self.item_words(t)?.iter().enumerate() {
+            let x = self.ssa.field(v, i, word.ty);
+            if word.optional {
+                self.ssa.may_miss(x);
+            }
+            self.inputs.push(x);
+        }
         Some(self.ssa.record(self.inputs.drain(start..), t))
     }
 
@@ -1007,7 +1023,7 @@ impl Front<'_, '_> {
             return Some(fields);
         }
         self.types.unify(whole.1, t)?;
-        let fields = self.flat_record(whole.1)?.enumerate();
+        let fields = self.flat_record(whole.1)?.into_iter().enumerate();
         let fields = fields.map(|(i, ty)| (self.ssa.field(v, i, ty), ty));
         Some(fields.collect())
     }
@@ -1124,12 +1140,15 @@ impl Front<'_, '_> {
         if part || t == RANGE || self.types.item(t) != Some(ty) {
             return Some(None);
         }
-        let packed = self.packed(ty).is_some();
-        self.ssa.map_over(body.header, source, end, packed);
-        if packed && input.indexed {
-            return Some(Some(self.members_of(x)?[1].0));
-        }
-        Some(packed.then_some(x.0))
+        let old = if self.packed(ty).is_none() {
+            None
+        } else if input.indexed {
+            Some(self.members_of(x)?[1].0)
+        } else {
+            Some(x.0)
+        };
+        self.ssa.map_over(body.header, source, end, old);
+        Some(old)
     }
 
     fn fused_item(&mut self, (v, t): Value, op: Op) -> Option<Value> {

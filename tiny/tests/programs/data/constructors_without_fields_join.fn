@@ -1,0 +1,24 @@
+# Every arm gives a constructor without fields, and later code reads the fields
+# of the ones that have them.
+# run: 0, 5
+Named = {name: Str, n: Nat}
+Entry : [None, Some(Str, Named, Named, Str, Named), Gone]
+next : Entry -> Entry
+next(Some(_, _, _, _, _)) -> None
+next(Gone) -> None
+next(None) -> Gone
+weigh : Entry -> Nat
+weigh(None) -> 1
+weigh(Gone) -> 2
+weigh(Some(a, x, y, b, z)) -> a.size() + x.n + x.name.size() + y.n + y.name.size() + b.size() + z.n + z.name.size()
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  some = Some("$", {name: "", n: 7}, {name: "x${n}", n}, "$", {name: "", n: 7})
+  xs = List.repeat(some, n + 2).append(Gone).append(None)
+  ys = xs.map(next)
+  rows = xs.map(|x| {item: x, back: [Gone]})
+  both = rows.flat_map(|row| row.back.append(row.item)).map(next)
+  again = List.repeat([Gone], 2).append(both).flat_map(|l| l.map(next))
+  zs = [xs, ys].flatten().keep_if(|x| weigh(x) % 2 == 1)
+  "${xs.map(weigh)} ${ys.map(weigh)} ${both.map(weigh)} ${again.map(weigh)} ${zs.size()} ${ys.map(|x| weigh(next(x)))}"
+))

@@ -303,7 +303,9 @@ impl Lengths {
                     _ => Unknown,
                 }
             }
-            Inst::Num(n) if ty.exact() || matches!(ty, Repr::NUMERAL | Repr::WORD) => {
+            Inst::Num(n)
+                if ty.exact() || matches!(ty, Repr::NUMERAL | Repr::WORD | Repr::MISSING) =>
+            {
                 u32::try_from(n).map_or(Unknown, Known)
             }
             Inst::Literal(start, end) => Known(end - start),
@@ -344,6 +346,8 @@ impl Lengths {
             return;
         }
         match inst {
+            Inst::Store(_, _, _, i) | Inst::Replace(_, _, _, i)
+                if list.pointers() >> i & 1 != 0 => {}
             Inst::Store(_, index, x, i) | Inst::Replace(_, index, x, i) => {
                 let target = if list.packed() {
                     self.field(list, usize::from(i))

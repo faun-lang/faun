@@ -1,0 +1,34 @@
+# Memory stays the same however often a loop builds, changes and drops flat items.
+# run: 0, 3000
+Entry = {name: Str, seen: List(Nat), count: Nat}
+Slot : [Free, Used(Str, List(Nat))]
+add : (List(Entry), Nat) -> List(Entry)
+add(entries, i) -> entries.update(i % 5, |e| (
+  {seen: if i % 40 < 5 then [i] else e.seen.append(i), count: e.count + 36893488147419103232, *e}
+))
+toggle : (List(Slot), Nat) -> List(Slot)
+toggle(slots, i) -> slots.update(i % 3, |slot| slot is (
+  Free then Used("slot ${i}", [i, i])
+  Used(name, xs) if xs.size() > 6 then Free
+  Used(name, xs) then Used(name, xs.append(i))
+))
+weight : Slot -> Nat
+weight(Free) -> 0
+weight(Used(name, xs)) -> name.size() + xs.size()
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  start = List.range(5).map(|i| {name: "entry ${i}", seen: [], count: 0})
+  entries = List.range(n).fold(start, add)
+  old = entries
+  slots = List.range(n).fold([Free, Used("a", []), Free], toggle)
+  total = List.range(n).fold(0, |sum, i| (
+    row = entries.set(i % 5, {name: "new ${i}", seen: [i], count: i})
+    sum + row.map(|e| e.name.size() + e.seen.size()).sum()
+  ))
+  map = List.range(n).fold(Map.empty, |m, i| (
+    m = m.insert("key ${i % 97}", [i])
+    if i % 3 == 0 then m.remove("key ${i % 89}") else m
+  ))
+  used = slots.map(|s| weight(s))
+  "${old.map(.seen)} ${entries.map(.count)} ${used} ${total} ${map.size()} ${map.values().map(.sum()).sum()}"
+))
