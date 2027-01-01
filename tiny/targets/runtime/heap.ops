@@ -327,6 +327,8 @@ fn share_rest(value, taken) {
 # often drops its largest ones just before it exits, and this saves their time.
 cold fn release(value) {
     kind = load32(value - 4);
+    # Such as the rest of a text.
+    if !kind { return discard_large(value); }
     if kind != LIST && kind >> 30 != 1 {
         value = release_other(value, kind, PART);
         if !value { return 0; }

@@ -1,0 +1,67 @@
+# run: 0, 1, 2, 5, 12
+# Look at the rest of a list, drop more of it, and need it on some paths only.
+skip : List(U8) -> List(U8)
+skip(text) -> text.drop_while(|b| b == ' ')
+
+word : (List(U8), Str) -> Result(List(U8), [Missing])
+word(text, expected) -> (
+  text = skip(text)
+  bytes = expected.to_utf8()
+  text.keep(bytes.size()) == bytes else return Error(Missing)
+  Ok(text.drop(bytes.size()))
+)
+
+either : List(U8) -> (Nat, List(U8))
+either(text) -> word(text, "if") is (
+  Ok(rest) then (1, rest)
+  Error(_) then word(text, "then") is (
+    Ok(rest) then (2, rest)
+    Error(_) then (0, skip(text).drop(1))
+  )
+)
+
+kinds : (List(U8), List(Nat)) -> List(Nat)
+kinds(text, found) -> (
+  !skip(text).is_empty() else return found
+  (kind, rest) = either(text)
+  kinds(rest, found.append(kind))
+)
+
+# The original is still needed after some of these.
+tails : List(Str) -> (List(Str), Nat)
+tails(names) -> (
+  rest = names.drop_while(|name| name == "a0")
+  rest is (
+    ["a1", *more] then (more, rest.size())
+    [_, "a0", *more] then (rest, more.size())
+    [_, _, *_] then (names, 1)
+    _ then (rest.drop(1), names.size())
+  )
+)
+
+pairs : List((Nat, Str)) -> (List((Nat, Str)), Nat)
+pairs(items) -> (
+  rest = items.drop_while(|(n, _)| n < 2)
+  rest is (
+    [(2, _), *more] then (more, more.size())
+    _ then (rest, 0)
+  )
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  text = List.range(n).map(|i| (
+    if i % 3 == 0 then "  if"
+    if i % 3 == 1 then " then"
+    else "x"
+  )).join("")
+  found = kinds(text.to_utf8(), []).map(|k| "${k}").join("")
+  names = List.range(n).map(|i| "a${i % 3}")
+  (left, count) = tails(names)
+  (others, more) = tails(names.drop(1))
+  (items, size) = pairs(List.range(n).map(|i| (i % 4, "b${i}")))
+  labels = items.map(|(k, name)| "${k}${name}").join(",")
+  lefts = left.join(",")
+  rights = others.join(",")
+  "${found};${lefts} ${count};${rights} ${more};${labels} ${size}"
+))

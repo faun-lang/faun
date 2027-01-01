@@ -576,6 +576,12 @@ Other rows are often new lists of a few items, maybe from either arm of a branch
 from a helper, as in `slots.flat_map(filled)`. [flat.rs](src/inline/flat.rs) puts
 those items straight into the result, after inlining. The loop counts the words so
 far, and the result starts with room for the longest row at every step.
+
+A parser skips spaces, looks at the next bytes, and then drops those too. Each step
+would make another list, and a copy if something still needs the text. So a function
+that always returns the rest of its first argument, such as `drop_while`, returns the
+number of items to drop. [rests.rs](src/inline/rests.rs) adds later reads and drops to
+that number, and only makes the list where a path needs it.
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
