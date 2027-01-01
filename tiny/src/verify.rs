@@ -3143,3 +3143,24 @@ main!(h) -> h.exit!(U8.wrap(after([1, 2, 3], h.args!().size())))",
         }
     }
 }
+
+#[test]
+fn carry_earlier_terms_only_when_every_call_looks_back() {
+    for (lag, recursive) in [(3, false), (4, true)] {
+        // At n = 3 the fourth preceding index would wrap around.
+        let text = format!(
+            "series : U64 -> U64
+series(n) if n < 3 then n * 2
+series(n) -> series(n - 1) ^ series(n - {lag})
+main!(host) -> host.run!(|{{args}}| \"${{series(U64.wrap(args.size()))}}\")"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let calls_itself = program.functions.iter().any(|(&id, f)| {
+            program.function(f).unwrap();
+            code(f)
+                .iter()
+                .any(|op| matches!(op, Inst::Call(to, _) if to.index() == id))
+        });
+        assert_eq!(calls_itself, recursive, "{text}");
+    }
+}
