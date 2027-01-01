@@ -108,7 +108,7 @@ impl Code {
             Inst::Field(base, i) => self.load_field(value, base, self.place(base, value, i)),
             Inst::Move(x) => self.pass(x, home),
             Inst::Length(base) => self.load_field(value, base, (0, 8)),
-            Inst::Record(_) | Inst::Refill(..) => self.record(f, inst, value),
+            Inst::Record(_) | Inst::Refill(..) | Inst::Space(_) => self.record(f, inst, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
                 self.literal(value, inst, words);
@@ -417,6 +417,7 @@ impl Code {
     /// the fields already.
     fn record(&mut self, f: &Ssa, inst: Inst, v: Val) {
         let (old, fields, kept) = match inst {
+            Inst::Space(words) => return self.space(v, usize::from(words) - self.tags(v)),
             Inst::Record(fields) => (None, f.args(fields), 0),
             Inst::Refill(args, kept) => (Some(f.args(args)[0]), &f.args(args)[1..], kept),
             _ => unreachable!(),

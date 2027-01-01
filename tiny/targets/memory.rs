@@ -248,6 +248,13 @@ impl Code {
         self.take_memory(i32::try_from(words).unwrap());
     }
 
+    /// Take memory for a record that `Refill` makes later.
+    pub(super) fn space(&mut self, v: Val, words: usize) {
+        self.give(v, RESULT);
+        self.write_item(Loc::Num(1), Self::memory_at(RESULT, COUNT), 4);
+        self.take_memory(i32::try_from(words).unwrap());
+    }
+
     fn take_memory(&mut self, words: i32) {
         let end = self.position();
         let empty = self.pop(RECORDS + 8 * words);

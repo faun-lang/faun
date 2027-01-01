@@ -256,6 +256,7 @@ impl Program {
             self.reuse(ssa);
             self.rebuild(ssa);
             self.renewal.run(ssa);
+            self.renewal.early(ssa);
         }
         emitter.function(FunId::new(id), ssa);
     }
