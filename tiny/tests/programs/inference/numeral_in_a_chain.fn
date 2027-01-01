@@ -1,0 +1,11 @@
+# run: 0, 33
+# An operation late in a chain decides the type of a number from an earlier one.
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  bytes = List.range(n * 8).map(|i| U8.wrap(i))
+  twos = bytes.map(|_| 2).keep_if(|x| U8.wrap(5) + x > x)
+  pairs = bytes.map2(bytes, |_, _| 2).keep_if(|x| U8.wrap(5) + x > x)
+  doubled = bytes.map(|_| 200).keep_if(|x| U8.wrap(5) + x > x).map(|x| x + x)
+  below = bytes.map(|_| 2).keep_if(|x| x > -1).fold(0, |sum, x| sum - x)
+  "${twos.sum()} ${pairs.fold(0, |sum, x| sum + x * x)} ${doubled.last()} ${below}"
+))

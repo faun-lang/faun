@@ -1270,6 +1270,8 @@ impl Front<'_, '_> {
                 break;
             }
             op = self.method(ty::LIST)?;
+            // A later operation can decide the type of a numeral for all of them.
+            x.1 = self.types.open(x.1);
         }
         Some((x, filters))
     }

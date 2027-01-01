@@ -1026,6 +1026,8 @@ def check(args, text):
                 expected = outcome([images[0]], n, 2)
             except TimeoutExpired:
                 return "slow", ""
+            if expected[2] == b"stack overflow\n":
+                return "slow", ""  # How deep a program can go differs.
             try:
                 got = outcome([*args.runner, images[1]], n, 10)
             except TimeoutExpired:
@@ -1052,7 +1054,7 @@ def shrink(args, program, kind):
         for parent, i in list(nodes(program)):
             old = parent.parts[i]
             smaller = [Node("item")] if old.ty == "item" else []
-            if old.ty not in ("item", "program"):
+            if old.ty not in ("item", "program", "term", "tree", "record"):
                 smaller = [generator.leaf(old.ty)]
             smaller += [p.parts[j] for p, j in nodes(old)]
             size = len(str(old))
@@ -1076,14 +1078,16 @@ def main():
     parser.add_argument("--count", type=int, default=1000)
     parser.add_argument("--target", help="compile for another machine")
     parser.add_argument("--runner", nargs="+", default=[], help="an emulator for its programs")
+    parser.add_argument("--data", action="store_true", help="make the programs of fuzz_data.py")
     parser.add_argument("--save", type=Path)
     parser.add_argument("--show", action="append", default=[], help="print this kind of result")
     args = parser.parse_args()
+    from fuzz_data import Data
     if args.save:
         args.save.mkdir(parents=True, exist_ok=True)
 
     def one(seed):
-        program = Generator(seed).program()
+        program = Data(random.Random(seed)).program() if args.data else Generator(seed).program()
         text = render(program)
         if args.save:
             (args.save / f"{seed}.fn").write_text(text)
