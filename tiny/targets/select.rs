@@ -78,7 +78,11 @@ impl Code {
             Inst::Call(target, args) => {
                 self.call_with(value, Callee(target.index()), f.args(args), [None; 2]);
             }
-            Inst::Effect(..) | Inst::ReleaseRest(..) | Inst::TakeField(..) | Inst::TakeItem(..) => {
+            Inst::Effect(..)
+            | Inst::ReleaseRest(..)
+            | Inst::Renew(..)
+            | Inst::TakeField(..)
+            | Inst::TakeItem(..) => {
                 self.references(&code[..index], value, inst);
             }
             Inst::Host(Host::Demand, _) if home == Loc::None => (),
@@ -92,12 +96,9 @@ impl Code {
             Inst::Global(slot) => self.global(value, slot),
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, field(wide(i))),
-            Inst::Move(x) => {
-                let from = self.homes.read(x, home.register().unwrap_or(0));
-                self.copy(home, from);
-            }
+            Inst::Move(x) => self.pass(x, home),
             Inst::Length(base) => self.load_field(value, base, 0),
-            Inst::Record(fields) => self.record(f.args(fields), value),
+            Inst::Record(_) | Inst::Refill(..) => self.record(f, inst, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
                 self.literal(value, inst, words);
@@ -105,6 +106,11 @@ impl Code {
             Inst::Read(list, at, i) => self.read((list, at, i), value),
             Inst::MoveItem(list, at) => self.read((list, at, 0), value),
         }
+    }
+
+    fn pass(&mut self, x: Val, to: Loc) {
+        let from = self.homes.read(x, to.register().unwrap_or(0));
+        self.copy(to, from);
     }
 
     fn destination(&mut self, value: Val) -> Loc {
@@ -124,6 +130,9 @@ impl Code {
             Inst::Effect(op, x) if !self.count(op, x) => self.host(op, value, &[x], [None; 2]),
             Inst::ReleaseRest(x, taken, numbers) if !self.release_rest(x, taken, numbers) => {
                 self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
+            }
+            Inst::Renew(x, taken, numbers, kept, words) => {
+                self.renew(x, [taken, numbers, kept], words);
             }
             Inst::TakeField(x, i) if !self.take_field(x, i, value) => {
                 self.host(Host::TakeField, value, &[x], [Some(i.into()), None]);
@@ -313,32 +322,49 @@ impl Code {
         }
     }
 
-    fn record(&mut self, fields: &[Val], v: Val) {
-        for &x in fields {
-            self.homes.read(x, 0);
+    /// Make a record, in new memory or in that of an old one, which can have some of
+    /// the fields already.
+    fn record(&mut self, f: &Ssa, inst: Inst, v: Val) {
+        let (old, fields, kept) = match inst {
+            Inst::Record(fields) => (None, f.args(fields), 0),
+            Inst::Refill(args, kept) => (Some(f.args(args)[0]), &f.args(args)[1..], kept),
+            _ => unreachable!(),
+        };
+        // A large number needs its bit in the mask.
+        let new = |homes: &crate::emit::Homes, i: usize| {
+            kept >> i.min(15) & 1 == 0 || !homes.small(fields[i])
+        };
+        for (i, &x) in fields.iter().enumerate() {
+            if new(&self.homes, i) {
+                self.homes.read(x, 0);
+            }
         }
-        self.give(v, RESULT);
+        let wanted = self.homes.loc(v).register().unwrap_or(0);
+        let old = old.map(|x| self.homes.read(x, wanted));
+        let to = old.and_then(Loc::register).unwrap_or(RESULT);
+        self.give(v, to);
         for (i, &x) in (0..).zip(fields) {
             if !self.homes.small(x) {
-                let (end, to) = (self.position(), Loc::Reg(RESULT));
+                let end = self.position();
                 let test = self.check(x);
-                self.leave_with(
-                    Exact::MarkField,
-                    [to, Loc::None, Loc::None],
-                    to,
-                    end,
-                    &[test],
-                    i,
-                );
+                let operands = [Loc::Reg(to), Loc::None, Loc::None];
+                self.leave_with(Exact::MarkField, operands, operands[0], end, &[test], i);
             }
         }
         let mut mask = 0;
         for (i, &x) in fields.iter().enumerate().rev() {
             mask =
                 (mask << 1) | usize::from(self.homes.ty(x).pointer() && self.homes.ty(x).counted());
-            self.write_item(self.homes.loc(x), Self::memory_at(RESULT, field(i)), 8);
+            if new(&self.homes, i) {
+                self.write_item(self.homes.loc(x), Self::memory_at(to, field(i)), 8);
+            }
         }
-        self.allocate(mask, fields.len());
+        if let Some(old) = old {
+            self.describe(to, mask, fields.len());
+            self.bring(old, RESULT);
+        } else {
+            self.allocate(mask, fields.len());
+        }
     }
 
     pub(super) fn start_program(&mut self) {

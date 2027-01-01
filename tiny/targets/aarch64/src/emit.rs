@@ -35,6 +35,8 @@ const BELOW: u8 = NO_BORROW ^ 1;
 const BELOW_EQUAL: u8 = 9;
 const LESS_EQUAL: u8 = 13;
 const RESULT: u8 = X0;
+/// What a copy between two places in memory can use.
+const SCRATCH: u8 = X17;
 const RESULTS: [Loc; 4] = [
     Loc::Reg(RESULT),
     Loc::Reg(X17),

@@ -1,0 +1,78 @@
+# A new record can take the memory of the one that it replaces.
+
+Shape : [Empty, Dot(Int), Line(Int, Str), Box(Str, Int, Str, List(Int))].(
+  # The new record has the size of the old one, or more or fewer words.
+  turn : (Shape, Int) -> Shape
+  turn(Empty, n) -> Dot(n)
+  turn(Dot(a), n) -> Line(a + n, "dot")
+  turn(Line(a, name), n) -> if n > 3 then Box(name, a, name, [n]) else Line(a * n, name)
+  turn(Box(a, n, _, rest), m) -> Box(a, n + m, "box", rest.append(m))
+
+  # Only some fields stay, and the others have children to release.
+  swap : Shape -> Shape
+  swap(Box(a, n, b, rest)) -> Box(b, n, a, rest)
+  swap(Line(a, _)) -> Line(a, "new")
+  swap(shape) -> shape
+
+  show : Shape -> Str
+  show(Empty) -> "empty"
+  show(Dot(a)) -> "dot ${a}"
+  show(Line(a, b)) -> "line ${a} ${b}"
+  show(Box(a, b, c, d)) -> "box ${a} ${b} ${c} ${d.size()} ${d.last().ok_or(0)}"
+)
+
+Tree : [Leaf, Node(Tree, Int, Int, Tree)].(
+  insert : (Tree, Int, Int) -> Tree
+  insert(Leaf, key, value) -> Node(Leaf, key, value, Leaf)
+  insert(Node(a, k, v, b), key, value)
+    if key < k then Node(a.insert(key, value), k, v, b)
+    if key > k then Node(a, k, v, b.insert(key, value))
+    else Node(a, k, v * value, b)
+
+  # Both children keep their places, in a record made on either of two paths.
+  mirror : (Tree, Int) -> Tree
+  mirror(Leaf, _) -> Leaf
+  mirror(Node(a, k, v, b), limit) ->
+    if k > limit then Node(b.mirror(limit), k, v, a.mirror(limit)) else Node(a, k, 0 - v, b)
+
+  show : Tree -> Str
+  show(Leaf) -> "."
+  show(Node(a, k, v, b)) -> "(${a.show()} ${k}:${v} ${b.show()})"
+)
+
+Count = {name: Str, hits: Int, total: Int, last: List(Int)}
+
+hit : (Count, Int) -> Count
+hit(count, n) ->
+  {name: count.name, hits: count.hits + 1, total: count.total * n, last: count.last.append(n)}
+
+# The record goes around a loop, where each step replaces it.
+hits : (Count, Int) -> Count
+hits(count, n) -> if n == 0 then count else hits(hit(count, n), n - 1)
+
+show_count : Count -> Str
+show_count({name, hits, total, last}) -> "${name} ${hits} ${total} ${last.size()}"
+
+build : (Tree, Int) -> Tree
+build(tree, n) ->
+  if n == 0 then tree else build(tree.insert(n * 7 % 11, n * 1000000007 * 1000000009), n - 1)
+
+main!(host) -> host.run!(|{args}| (
+  one = args.size().to_int()
+  text = "a${one}"
+  line = Line(one, text)
+  big = Line(one * 5000000000000000000000, text)
+  box = line.turn(4)
+  tree = build(Leaf, 9 * one)
+  other = tree.insert(3, 2).insert(50, 1)
+  start = {name: text, hits: 0, total: one, last: []}
+  end = hits(start, 40)
+  "${line.turn(2).show()}, ${line.show()}, ${big.turn(3).show()}, ${big.swap().show()}
+  ${box.show()}, ${box.turn(5).swap().show()}, ${box.swap().turn(6).show()}
+  ${Empty.turn(one).turn(2).turn(3).turn(4).turn(5).swap().show()}
+  ${tree.show()}
+  ${other.show()}
+  ${other.mirror(4).show()}
+  ${tree.mirror(0).mirror(8).show()}
+  ${show_count(start)}, ${show_count(end)}"
+))
