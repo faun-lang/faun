@@ -52,8 +52,17 @@ fn defined(ssa: &Ssa, v: Val) -> Option<usize> {
     ssa.code.iter().position(|c| c.0 == v)
 }
 
+fn empty(ssa: &Ssa, v: Val) -> bool {
+    let made = defined(ssa, v).map(|at| ssa.code[at].1);
+    matches!(made, Some(Inst::Literal(from, to)) if from == to)
+}
+
 impl Flat {
     fn find(ssa: &Ssa, at: usize) -> Option<Self> {
+        // A join can have something between the rows.
+        if !matches!(ssa.code[at].1, Inst::Host(_, args) if empty(ssa, ssa.args(args)[1])) {
+            return None;
+        }
         let uses = Body::of(ssa).read_counts();
         let (mut flat, last, header) = Self::of_loop(ssa, &uses, at)?;
         let known = flat.source(ssa, &uses, flat.row, (last, None), header);

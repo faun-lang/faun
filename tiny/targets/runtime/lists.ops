@@ -165,20 +165,31 @@ fn hold_often(value, more) {
     store32(value - 8, count + more);
 }
 
-fn flatten(lists, stride) {
+# Join lists with a separator between every two of them.
+fn flatten(lists, separator, stride) {
+    more = load(separator);
     count = 0;
     i = load(lists);
-    while i {
-        next = count + load(load(lists + i * 8));
-        if next < count { exit 1; }
-        count = next;
-        i = i - 1;
+    if i { count = -more; }
+    at = lists + i * 8;
+    while at != lists {
+        count = count + more + load(load(at));
+        if slt(count, 0) { exit 1; }
+        at = at - 8;
     }
     list = array(count, stride);
     count = 0;
-    while i < load(lists) {
-        i = i + 1;
-        from = load(lists + i * 8);
+    between = 0;
+    while i {
+        if between {
+            from = separator;
+            between = 0;
+        } else {
+            at = at + 8;
+            i = i - 1;
+            from = load(at);
+            between = more;
+        }
         next = count + load(from);
         copy(list + 8 + count * stride, from + 8, load(from) * stride);
         if slt(0xffffffff, load(from - 8)) { share_copy(from, list, count, next); }

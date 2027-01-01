@@ -1,0 +1,15 @@
+# run: 0, 1, 2, 3
+bit : Bool -> Str
+bit(test) -> test.select("1", "0")
+
+compared : (F64, F64) -> Str
+compared(a, b) ->
+  "${bit(a == b)}${bit(a != b)}${bit(a < b)}${bit(a <= b)}${bit(a > b)}${bit(a >= b)}"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  x = F64.round_of_nat(n)
+  xs = [x, -x, x - x, 0.0, -0.0, 2.0, 1.0 / 0.0, x / 0.0, 0.0 / 0.0]
+  rows = xs.map(|a| xs.map(|b| compared(a, b)).join(" "))
+  rows.append(xs.sort().map(.to_fixed(1)).join(" ")).join("\n")
+))

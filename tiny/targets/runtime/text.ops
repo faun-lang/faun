@@ -101,6 +101,32 @@ fn number_text(number, exact) {
     return copy_range(at, end - at, 1);
 }
 
+# The same at the end of a text, which this takes.
+fn append_number(text, number, exact) {
+    end = stack(24) + 24;
+    if exact {
+        digits = unpack(number, stack(16));
+        if load(digits) > 1 {
+            digits = number_text(number, 1);
+            text = concat(text, digits, 1);
+            discard(digits);
+            return text;
+        }
+        at = write_number(number, digits, end);
+    } else {
+        at = write_word(end, number);
+    }
+    n = load(text);
+    size = end - at;
+    if load32(text - 8) == 1 && slt(n + size + 23, load(text - 16)) {
+        store(text, n + size);
+    } else {
+        text = move_items(text, size, 1);
+    }
+    copy(text + 8 + n, at, size);
+    return text;
+}
+
 # The digits start with the units. Round a tie to an even digit.
 fn round_digits(digits, n, first) {
     last = load8(digits + first - 1);
@@ -260,12 +286,11 @@ fn fixed_text(bits, places) {
     return copy_range(at, end - at, 1);
 }
 
-# Compiled code has already compared everything except NaNs and zeros.
+# Compiled code has already compared everything except NaNs and the two zeros.
 fn compare_f64(a, b) {
     nan_a = (a << 1) > 0xffe0000000000000;
     nan_b = (b << 1) > 0xffe0000000000000;
     if nan_a | nan_b { return 1 + nan_a - nan_b; }
-    if a == b { return 1; }
     if a >> 63 { return 0; }
     return 2;
 }

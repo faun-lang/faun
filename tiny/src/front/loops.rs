@@ -279,8 +279,7 @@ impl Front<'_, '_> {
         };
         if op == Flatten && self.types.item(ty).is_some() && ty != TEXTS {
             self.end_args()?;
-            let list = self.ssa.host(Host::Flatten, &[v], ty);
-            return Some((list, ty));
+            return Some(self.flattened(v, ty));
         }
         if op == Join {
             return self.join_lists(xs, ty, next);
@@ -321,32 +320,20 @@ impl Front<'_, '_> {
         self.list_with(list, (v, ty))
     }
 
-    /// Flatten a list that has the separator between every two pieces.
-    fn join_lists(&mut self, (v, t): Value, ty: Ty, next: u16) -> Option<Value> {
+    fn join_lists(&mut self, lists: Value, ty: Ty, next: u16) -> Option<Value> {
         let separator = self.expr(next)?;
         let separator = self.materialize(separator);
         self.end_args()?;
         let ty = self.types.common(ty, separator.1)?;
         (ty == TEXT || self.types.item(ty).is_some()).then_some(())?;
-        let count = self.bound(v);
-        let [zero, one, two] = [0, 1, 2].map(|n| self.ssa.int(n));
-        let size = self.ssa.binary(Bin::Mul, count, two, U64);
-        let last = self.ssa.binary(Bin::Ne, count, zero, BOOL);
-        let size = self.ssa.binary(Bin::Sub, size, last, U64);
-        let all = self.ssa.host(Host::Array, &[size], t);
-        let (header, i) = self.ssa.loop_start(count, zero, []);
-        let (piece, _) = self.read((v, t), i)?;
-        let at = self.ssa.binary(Bin::Mul, i, two, U64);
-        self.ssa.store(all, at, piece);
-        let after = self.ssa.binary(Bin::Add, at, one, U64);
-        let more = self.ssa.binary(Bin::Lt, after, size, BOOL);
-        let yes = self.ssa.start();
-        self.ssa.store(all, after, separator.0);
-        let no = self.ssa.start();
-        self.ssa.join(more, (yes, []), (no, []), []);
-        self.ssa.loop_end(header, i, []);
-        let joined = self.ssa.host(Host::Flatten, &[all], ty);
+        let joined = self.ssa.host(Host::Flatten, &[lists.0, separator.0], ty);
         Some((joined, ty))
+    }
+
+    /// Join lists with nothing between them.
+    fn flattened(&mut self, lists: Val, ty: Ty) -> Value {
+        let nothing = self.ssa.literal([], ty);
+        (self.ssa.host(Host::Flatten, &[lists, nothing], ty), ty)
     }
 
     fn sublist(&mut self, xs: Value, op: Op, next: u16) -> Option<Value> {
@@ -1465,7 +1452,7 @@ impl Front<'_, '_> {
             return Some((dst, ty));
         }
         self.ssa.refine(dst, ROWS);
-        Some((self.ssa.host(Host::Flatten, &[dst], ty), ty))
+        Some(self.flattened(dst, ty))
     }
 
     fn finish_fold(&mut self, body: &mut Loop, result: Value, times: bool) -> Option<Value> {
