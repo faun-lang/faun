@@ -788,6 +788,14 @@ fn fold_new_trees_and_share_repeated_subtrees() {
 }
 
 #[test]
+fn two_folds_share_one_tree_builder() {
+    no_record_pointer(include_str!("../tests/programs/fusion/two_weights.fn"));
+    no_record_pointer(include_str!("../tests/programs/fusion/two_folds.fn"));
+    let source = include_str!("../tests/programs/fusion/tree.fn");
+    no_record_pointer(&source.replace("weight(grow(n))", "(t = grow(n) weight(t) + weight(t))"));
+}
+
+#[test]
 fn fold_a_tree_after_an_unrelated_loop() {
     let source = include_str!("../tests/programs/fusion/tree.fn");
     let (trees, _) = source.split_once("main!").unwrap();
@@ -823,7 +831,8 @@ fn keep_a_tree_with_other_uses_or_a_partial_fold() {
     let source = include_str!("../tests/programs/fusion/tree.fn");
     let (trees, _) = source.split_once("main!").unwrap();
     for use_of_tree in [
-        "weight(t) + weight(t)",
+        "weight(t) + weight(t) + weight(t)",
+        "weight(t) + (if n == 0 then 0 else weight(t))",
         "if n == 0 then 0 else weight(t)",
         "n.times(0, |x| x + weight(t))",
     ] {

@@ -1,0 +1,20 @@
+# run: 0, 1, 4, 8
+Tree : [Empty, Node(Tree, Tree)]
+
+grow : Nat -> Tree
+grow(0) -> Empty
+grow(n) -> Node(grow(n - 1), grow(n - 1))
+
+left : Tree -> Nat
+left(Empty) -> 1
+left(Node(a, b)) -> 99999 * left(a) + left(b)
+
+right : Tree -> Int
+right(Empty) -> -1
+right(Node(a, b)) -> right(a) + 999999 * right(b)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(4)
+  t = grow(n)
+  "${left(t)} ${right(t)}"
+))

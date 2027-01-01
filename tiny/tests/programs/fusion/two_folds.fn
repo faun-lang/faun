@@ -1,0 +1,20 @@
+# run: 0, 1, 6, 10
+Tree : [Leaf(U32), Branch(Tree, Tree)]
+
+build : (Nat, U32) -> Tree
+build(0, n) -> Leaf(n)
+build(d, n) -> Branch(build(d - 1, n * 2), build(d - 1, n * 2 + 1))
+
+count : Tree -> Nat
+count(Leaf(_)) -> 1
+count(Branch(a, b)) -> count(a) + count(b)
+
+sum : Tree -> Nat
+sum(Leaf(n)) -> n.to_nat()
+sum(Branch(a, b)) -> sum(a) + sum(b)
+
+main!(host) -> host.run!(|{args}| (
+  depth = args.get(1).try_map(Nat.from_utf8).ok_or(10)
+  tree = build(depth, 0)
+  "${count(tree)} ${sum(tree)}"
+))

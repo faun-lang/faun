@@ -1070,6 +1070,12 @@ returns a weight. At each constructor it follows the tag tests of `weight`
 and uses the answers for the children. Two equal calls in the same block
 share one answer.
 
+If two folds read the tree, the builder can return both answers. In
+[two_folds.fn](tests/programs/fusion/two_folds.fn) it returns the leaf
+count and the sum of the leaves. Each recursive call passes both numbers
+back in registers. The first fold must immediately follow the builder
+so that its instruction can hold the extra result.
+
 The calls can have branches, loops and other work between them. Every
 path out of that work must reach the fold. The fused call stays where
 the tree was made. The fold must read every recursive field. A fold that
