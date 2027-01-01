@@ -2,8 +2,8 @@
 use super::{DefId, Derived, Front, Value, boxed::untyped};
 use crate::{
     check::{
-        BOOL, END_LIST, END_RECORD, ERRORS, Flat, INT, NAMED, NAT, NUM, PAIR, RECORD, RESULT, TEXT,
-        TEXTS, TUPLES, Ty, U16, U32, U64, Word, numerals, scalar,
+        BOOL, END_LIST, END_RECORD, ERRORS, Flat, INT, NAMED, NAT, NUM, PAIR, RECORD, RESULT,
+        SMALL, TEXT, TEXTS, TUPLES, Ty, U16, U32, U64, Word, numerals, scalar,
     },
     index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
     ssa::{Bin, Inst, Val, narrow, wide},
@@ -668,7 +668,8 @@ impl<'a> Front<'a, '_> {
             return Some(self.ssa.bind(Inst::Num(fixed), c.ty));
         };
         if fixed != 0 {
-            let fixed = self.ssa.int(fixed);
+            let ty = if fixed < SMALL { NUM } else { U64 };
+            let fixed = self.ssa.bind(Inst::Num(fixed), ty);
             word = self.ssa.binary(Bin::Or, word, fixed, U64);
         }
         let value = self.ssa.binary(Bin::To, word, word, c.ty);

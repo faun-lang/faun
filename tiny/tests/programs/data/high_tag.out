@@ -1,0 +1,4 @@
+> 0 arguments
+[Empty, Full(1, 65535, 255, True, True, True, True, True), Full(4294967295, 65535, 255, True, True, True, True, True)]
+> 2 arguments
+[Empty, Full(3, 65535, 255, True, True, True, True, True), Full(4294967295, 65535, 255, True, True, True, True, True)]
