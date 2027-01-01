@@ -68,7 +68,7 @@ impl Loops {
                 });
             }
         }
-        if !self.all.is_empty() || self.often {
+        if !self.all.is_empty() || self.often && repeats(&f.code) {
             // An outer loop starts before those in it. Several jumps can go back
             // to one header.
             self.all
@@ -400,6 +400,24 @@ impl Loops {
         }
         std::mem::swap(&mut f.repr, &mut self.repr);
     }
+}
+
+/// Whether two instructions that `choose` can share may be the same. They have the
+/// same operation and first operand, or two that look the same here.
+#[expect(clippy::as_conversions, reason = "an operation has a small number")]
+fn repeats(code: &[(Val, Inst)]) -> bool {
+    let mut seen = [0_u64; 4];
+    code.iter().any(|&(_, inst)| {
+        let key = match inst {
+            Inst::Length(x) => x.index(),
+            Inst::Binary(op, a, _) if !op.compares() => a.index() * 29 + op as usize + 1,
+            _ => return false,
+        };
+        let (word, bit) = (&mut seen[key / 64 % 4], 1 << (key % 64));
+        let found = *word & bit != 0;
+        *word |= bit;
+        found
+    })
 }
 
 /// Whether the first instruction of `code` gives a length that only the next one
