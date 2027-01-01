@@ -397,7 +397,8 @@ impl Writer {
         let states = readers
             .iter()
             .flat_map(|r| r.f.repr[r.state.index()..][..r.next.len()].iter().copied());
-        let first = self.start(inputs.chain(states).chain(size.map(|_| Repr::WORD)));
+        let types = inputs.chain(states).chain(size.map(|_| Repr::WORD));
+        let first = self.start(types.clone());
         for (i, x) in make[..arity].iter_mut().enumerate() {
             *x = first + i;
         }
@@ -406,7 +407,7 @@ impl Writer {
         let index = size.map(|_| acc + width);
         let next = self.stream_step(p, readers, &mut make, acc, index)?;
         let args = self.ssa.arguments(next);
-        self.stream_back(p, header, args);
+        self.stream_back(p, header, args, types);
         self.stream_results(readers, acc, index)
     }
 
@@ -493,12 +494,16 @@ impl Writer {
         Some(())
     }
 
-    fn stream_back(&mut self, p: &Producer<'_>, header: BlockId, mut args: Args) {
+    fn stream_back(
+        &mut self,
+        p: &Producer<'_>,
+        header: BlockId,
+        mut args: Args,
+        types: impl Iterator<Item = Repr>,
+    ) {
         if p.skip.is_some() {
             self.end(End::Jump(BlockId::new(6), args), true);
-            let params = self.ssa.blocks[header.index()].params();
-            let types: Vec<_> = params.map(|v| self.ssa.repr[v.index()]).collect();
-            self.start(types.into_iter());
+            self.start(types);
             args = self.ssa.arguments(self.ssa.blocks[6].params());
         }
         self.end(End::Jump(header, args), true);
