@@ -26,9 +26,9 @@ const WIDE = 0x80000000;
 const FIELDS = 0xffff;
 # The first free record with no words. One word more is the next list.
 const RECORDS = 2416;
-# The structure waiting to be freed and its link to its parents.
+# How many structures wait to be freed, then two words for each.
 const PENDING = 2936;
-const LINK = 2944;
+const PENDING_MAX = 4;
 # How many fields and items `release` looks at before it leaves the rest.
 const PART = 4096;
 # The longest list that it frees without `release_part`, when it can.
@@ -83,13 +83,14 @@ fn piece(head, bytes) {
 
 # Free a part of what waits for it. Then take a value from a list, if it has one.
 fn reclaim(head) {
-    value = load(heap + PENDING);
-    if !value { return 0; }
-    link = load(heap + LINK);
-    store(heap + PENDING, 0);
+    count = load(heap + PENDING);
+    if !count { return 0; }
+    store(heap + PENDING, count - 1);
+    at = heap + PENDING + count * 16;
+    value = load(at - 8);
     kind = load32(value - 4);
     if kind - LIST - 1 < RECORD - LIST - 1 { value = release_other(value, kind, -1); }
-    if value { release_part(value, link); }
+    if value { release_part(value, load(at)); }
     value = load(head);
     if value { store(head, load(value - 8)); }
     return value;
@@ -441,7 +442,7 @@ fn release_part(value, link) {
             }
             part = part - 1;
             if !part {
-                if !load(heap + PENDING) {
+                if load(heap + PENDING) < PENDING_MAX {
                     if kind == LIST { store(value, left); }
                     else { store32(value - 4, kind & ~FIELDS | left); }
                     return postpone(value, link);
@@ -510,8 +511,11 @@ fn release_part(value, link) {
 }
 
 fn postpone(value, link) {
-    store(heap + PENDING, value);
-    store(heap + LINK, link);
+    count = load(heap + PENDING);
+    at = heap + PENDING + count * 16;
+    store(at + 8, value);
+    store(at + 16, link);
+    store(heap + PENDING, count + 1);
     return 0;
 }
 
@@ -534,7 +538,7 @@ fn release_other(list, kind, most) {
     if kind >= WIDE { return release_wide(list, kind); }
     size = load(list);
     if STRESS { if most == PART { most = 3; } }
-    if size > most && kind && !load(heap + PENDING) {
+    if size > most && kind && load(heap + PENDING) < PENDING_MAX {
         return postpone(list, 0);
     }
     if kind & 0xff00 { count_numbers(list, 0, size, 0); }
