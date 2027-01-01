@@ -715,8 +715,14 @@ impl Shapes {
                 .extend_from_within(b.range().start + a.len()..b.range().end);
             a = Args::new(start..self.fields.len());
         }
+        // A `Nat` can point to a large number. One constructor can have a `U64`
+        // where another has a `Nat`, and the bits of the first could look the same.
+        let tagged = matches!(self.fields[a.range().start].1, Repr::NUMERAL | Repr::HALF);
         for (a, b) in a.range().zip(b.range()) {
             let (x, y) = (self.fields[a].1, self.fields[b].1);
+            if tagged && [(x, y), (y, x)].contains(&(Repr::WORD, Repr::NAT)) {
+                return Shape::Whole;
+            }
             if !replaces(y, x) {
                 if !replaces(x, y) {
                     return Shape::Whole;

@@ -1,0 +1,17 @@
+# Two constructors with a U64 and a Nat in the same place.
+# run: 5, 1000
+V : [A(U64), B(Nat)]
+
+make : Nat -> V
+make(n) if n % 2 == 0 then A(U64.wrap(n) * 0x9e3779b97f4a7c15)
+make(n) -> B(n * 0x1000000000000000)
+
+read : V -> Nat
+read(A(x)) -> (x >> 5).to_nat() % 1000
+read(B(y)) -> y % 1000
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(1000)
+  (last, sum) = List.range(n).fold((B(0), 0), |(v, sum), i| (make(i), sum + read(v)))
+  "${sum + read(last)}"
+))
