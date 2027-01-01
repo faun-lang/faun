@@ -181,6 +181,31 @@ fn a_program_that_only_exits_stays_small() {
     }
 }
 
+/// Other code is slow until the program clears the vector registers, so no jump
+/// out of the loop can skip that.
+#[test]
+fn a_vector_loop_ends_by_clearing_its_registers() {
+    const CLEAR: [u8; 3] = [0xc5, 0xf8, 0x77]; // vzeroupper
+    let folder = Folder::new("vectors");
+    folder.write(
+        "main.fn",
+        "step : (List(F64), List(F64)) -> List(F64)
+step(xs, ys) -> xs.map2(ys, |x, y| x * 0.5 + y)
+main!(host) -> host.run!(|{args}| (
+  xs = List.range(args.size() * 99).map(|i| F64.round_of_nat(i))
+  9.times(xs, |ys| step(xs, ys)).sum().to_fixed(3)
+))
+",
+    );
+    let built = folder.run(&["build", "--target", "x86_64-linux", "main.fn", "-o", "out"]);
+    assert_eq!(built.0, 0, "{}", built.2);
+    let code = fs::read(folder.0.join("out")).unwrap();
+    let ends = (5..code.len()).filter(|&i| code[i..].starts_with(&CLEAR));
+    let skipped = |&i: &usize| code[i - 2] == 0xeb || code[i - 5] == 0xe9;
+    assert!(ends.clone().next().is_some());
+    assert_eq!(ends.filter(skipped).count(), 0);
+}
+
 /// The program collects its output, but not while it waits for more input.
 #[test]
 fn map_lines_answers_each_line() {
