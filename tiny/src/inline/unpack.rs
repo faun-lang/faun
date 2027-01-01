@@ -1254,7 +1254,7 @@ impl super::Functions {
                 }
             } else {
                 let bound = if ty.exact() || ty == Repr::WORD {
-                    let bound = Range::natural(self.out.bounds[base + i].bits());
+                    let bound = Range::natural(self.out.bounds[base + i].most());
                     bound.map(|b| b.signed(ty))
                 } else {
                     None

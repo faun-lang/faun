@@ -569,7 +569,7 @@ impl Function {
             && single
             && let Some(index) = f.search(id)
         {
-            let known = sizes.get(index.index()).is_some_and(|s| s.bits() <= 61);
+            let known = sizes.get(index.index()).is_some_and(|s| s.small());
             let ty = if known { Repr::NUMERAL } else { Repr::WORD };
             self.state = State::Inline(Some((index, ty)));
             return false;
@@ -1065,7 +1065,9 @@ impl Writer {
             v = x;
         }
         if v.index() < self.params.len() && self.ssa.repr[v.index()] != Repr::INT {
-            self.bounds[self.params.start + v.index()].bits()
+            64 - self.bounds[self.params.start + v.index()]
+                .most()
+                .leading_zeros()
         } else {
             64
         }
@@ -1078,7 +1080,7 @@ impl Writer {
         }
         // Exact literals outside the immediate range start at 2^61.
         self.ssa.repr[b.index()] == Repr::NAT
-            && bound.bits() <= 61
+            && bound.small()
             && matches!(self.ssa.definition(b), Some(Inst::Numeral(..)))
     }
 

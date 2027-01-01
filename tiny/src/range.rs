@@ -9,12 +9,13 @@ pub(crate) const FIELDS: usize = 128;
 #[derive(Default)]
 pub(crate) struct Contents {
     pub(crate) templates: Vec<Ty>,
-    pub(crate) widths: Vec<u32>,
+    /// The most that each slot can hold, without its sign.
+    pub(crate) most: Vec<u64>,
 }
 
 impl Contents {
     fn range(&self, i: usize) -> Option<Range> {
-        Range::natural(*self.widths.get(i)?)
+        Range::natural(*self.most.get(i)?)
     }
 
     pub(crate) fn field(&self, repr: Repr, i: usize) -> Option<Range> {
@@ -30,6 +31,16 @@ impl Contents {
         let template = self.templates.get(app).copied().unwrap_or(t);
         (wide(template) * 17 + i) % FIELDS
     }
+}
+
+/// Whether a test against `by` bounds the word `v` more than being an index does. The
+/// comparison of a word with an integer has a sign, so it says less.
+fn limits(f: &Ssa, all: &[Range], v: Val, by: Val) -> bool {
+    let most = all[by.index()];
+    f.repr[v.index()] == Repr::WORD
+        && f.repr[by.index()].unborrowed() != Repr::INT
+        && most.min >= 0
+        && most.max < Range::INDEX.max
 }
 
 /// Bounds of an integer, which lie within `LIMIT`, or [`Range::ANY`].
@@ -84,9 +95,11 @@ impl Tests {
 
     /// Go to the arms of a test, which are of no use without a large number.
     fn branch(&mut self, f: &Ssa, all: &[Range], from: usize, arms: [BlockId; 2]) {
-        let large = |v: Val| f.repr[v.index()].number() && !all[v.index()].small();
+        let large = |v: Val, by: Val| {
+            !all[v.index()].small() && (f.repr[v.index()].number() || limits(f, all, v, by))
+        };
         let test = f.blocks[from].test(&f.code);
-        let useful = test.is_some_and(|(_, a, b, ..)| large(a) || large(b));
+        let useful = test.is_some_and(|(_, a, b, ..)| large(a, b) || large(b, a));
         for to in arms {
             self.jump(from, to);
             if !useful {
@@ -122,6 +135,9 @@ impl Tests {
             Bin::Lt | Bin::Le | Bin::Ge | Bin::Gt => (b, a),
             Bin::Eq | Bin::Ne if taken == (op == Bin::Eq) => {
                 for (v, by) in [(a, b), (b, a)] {
+                    if f.repr[v.index()] == Repr::WORD && !limits(f, all, v, by) {
+                        continue;
+                    }
                     self.narrow(f, all, block, v, operand(f, all, by));
                 }
                 return;
@@ -130,7 +146,8 @@ impl Tests {
         };
         // Below a small number an integer can still be large.
         let most = operand(f, all, by);
-        if most.small() && f.repr[v.index()].unborrowed() == Repr::NAT {
+        let natural = f.repr[v.index()].unborrowed() == Repr::NAT;
+        if most.small() && (natural || limits(f, all, v, by)) {
             self.narrow(f, all, block, v, Range::new(0, most.max.max(0)));
         }
     }
@@ -138,7 +155,7 @@ impl Tests {
     /// Use the bounds of `v` from a test at the start of this block on.
     fn narrow(&mut self, f: &mut Ssa, all: &mut [Range], block: usize, v: Val, range: Range) {
         let repr = f.repr[v.index()];
-        if !repr.number() || all[v.index()].small() || !range.small() {
+        if !(repr.number() || repr == Repr::WORD) || all[v.index()].small() || !range.small() {
             return;
         }
         self.open.push((f.tested.len(), all[v.index()]));
@@ -179,11 +196,14 @@ impl Range {
         Self { min, max }
     }
 
-    pub(crate) fn natural(bits: u32) -> Option<Self> {
-        (bits <= 61).then(|| Self::new(0, (1 << bits) - 1))
+    /// The most that a small number can be.
+    pub(crate) const MOST: u64 = (LIMIT - 1).cast_unsigned();
+
+    pub(crate) fn natural(most: u64) -> Option<Self> {
+        (most <= Self::MOST).then(|| Self::new(0, most.cast_signed()))
     }
 
-    /// An integer can have a sign before as many bits as a natural.
+    /// An integer can also be as far below zero.
     pub(crate) fn signed(self, ty: Repr) -> Self {
         let min = if ty == Repr::INT { -self.max } else { 0 };
         Self::new(min, self.max)
@@ -469,26 +489,40 @@ fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) 
     {
         if f.repr[p.index()].number() && !all[p.index()].small() {
             let first = operand(f, all, first);
+            let mut walk = (32, 0);
             if first.small()
-                && let Some(next) = replaced(f, all, header..last + 1, p, x, &mut 32)
+                && let Some(next) = replaced(f, all, header..last + 1, p, x, &mut walk)
             {
-                all[p.index()] = first.join(next);
-                found |= f.repr[p.index()] == Repr::NAT;
+                let mut range = first.join(next);
+                let (_, step) = walk;
+                range.max = range.max.saturating_add(step);
+                if f.repr[p.index()] == Repr::INT {
+                    range.min = range.min.saturating_sub(step);
+                }
+                if range.small() {
+                    all[p.index()] = range;
+                    found |= f.repr[p.index()] == Repr::NAT;
+                }
             }
         }
     }
     found
 }
 
-/// The bounds of the small numbers that `x` can be, if it's always `p` or one of
-/// those. `p` belongs to the loop of these `blocks`. Look at up to `limit` jumps.
+/// How far a loop can move a number that changes by less than 2^8 in each step. It
+/// would take 2^49 steps to go further.
+const COUNT: i64 = 1 << 57;
+
+/// The bounds of the small numbers that `x` can be, if it's always `p`, one of those
+/// or one step from them. `p` belongs to the loop of these `blocks`. Look at up to
+/// `walk.0` jumps and steps, and set `walk.1` to how far the steps can lead.
 fn replaced(
     f: &Ssa,
     all: &[Range],
     blocks: std::ops::Range<usize>,
     p: Val,
     x: Val,
-    limit: &mut u32,
+    walk: &mut (u32, i64),
 ) -> Option<Range> {
     if x == p {
         return Some(Range::NONE);
@@ -496,6 +530,17 @@ fn replaced(
     let range = operand(f, all, x);
     if range.small() {
         return Some(range);
+    }
+    if let Some(Inst::Binary(op @ (Bin::Add | Bin::Sub), a, b)) = f.earlier(x) {
+        let near = |v: Val| operand(f, all, v).bits() <= 8;
+        let from = match op {
+            _ if near(b) => a,
+            Bin::Add if near(a) => b,
+            _ => return None,
+        };
+        walk.0 = walk.0.checked_sub(1)?;
+        walk.1 = COUNT;
+        return replaced(f, all, blocks, p, from, walk);
     }
     let params = |i: usize| f.blocks[i].params();
     let join = (blocks.start + 1..blocks.end).find(|&i| params(i).any(|v| v == x))?;
@@ -506,15 +551,8 @@ fn replaced(
             && to.index() == join
         {
             // A loop inside this one can change `x` in other ways.
-            *limit = limit.checked_sub(1).filter(|_| i < join)?;
-            range = range.join(replaced(
-                f,
-                all,
-                blocks.clone(),
-                p,
-                f.args(args)[at],
-                limit,
-            )?);
+            walk.0 = walk.0.checked_sub(1).filter(|_| i < join)?;
+            range = range.join(replaced(f, all, blocks.clone(), p, f.args(args)[at], walk)?);
         }
     }
     Some(range)

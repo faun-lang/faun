@@ -1623,7 +1623,7 @@ main!(h) -> (
     let program = build("main.fn", text).unwrap();
     let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
     assert!(walk.ranges[0].small());
-    assert_eq!(walk.ranges[1], crate::range::Range::new(0, 31));
+    assert_eq!(walk.ranges[1], crate::range::Range::new(0, 19));
     assert!(!walk.ranges[2].small());
 
     // No program runs long enough for small steps to add up to a large number.
@@ -2698,7 +2698,9 @@ fn bound_what_loops_replace() {
             "if xs.get(i) == Ok(3) then (if i > 5 then i else 7) else found",
             true,
         ),
-        ("if xs.get(i) == Ok(3) then found + 1 else found", false),
+        ("if xs.get(i) == Ok(3) then found + 1 else found", true),
+        ("if xs.get(i) == Ok(3) then found + 300 else found", false),
+        ("if xs.get(i) == Ok(3) then found + found else found", false),
         ("List.range(i).fold(found, |sum, j| sum + j * found)", false),
     ] {
         let text = format!(
