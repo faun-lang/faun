@@ -529,6 +529,8 @@ struct Writer {
     statuses: Vec<(Val, Val)>,
     /// Whether to put those results together.
     whole: bool,
+    /// Whether this is a step of an unrolled loop, which compares numbers from before it.
+    unrolling: bool,
     /// What the values of the function being copied are called here.
     names: Vec<Val>,
     /// The position of the current search if all its values fit in a small natural.
@@ -958,6 +960,18 @@ impl Writer {
         }
     }
 
+    /// Two numbers. In an unrolled loop they can come from any block before it.
+    fn numbers(&self, a: Val, b: Val) -> Option<(i64, i64)> {
+        let number = |v: Val| match self.ssa.earlier(v)? {
+            Inst::Num(n) if n >= 0 && self.ssa.repr[v.index()] != Repr::DOUBLE => Some(n),
+            _ => None,
+        };
+        if self.unrolling {
+            return Some((number(a)?, number(b)?));
+        }
+        Some((self.number(a)?, self.number(b)?))
+    }
+
     /// A natural still fits in as many bits after conversion to a word.
     fn bits(&self, mut v: Val) -> u32 {
         if let Some(Inst::Binary(Bin::To, x, _)) = self.ssa.definition(v)
@@ -1106,10 +1120,7 @@ impl Writer {
                 .fold_word(op, a, b)
                 .map_or_else(|| self.combine(op, a, b).unwrap_or(inst), Inst::Num);
         }
-        let Some(a) = self.number(a) else {
-            return inst;
-        };
-        let Some(b) = self.number(b) else {
+        let Some((a, b)) = self.numbers(a, b) else {
             return inst;
         };
         let test = match op {

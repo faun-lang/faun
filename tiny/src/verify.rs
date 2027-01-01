@@ -2340,6 +2340,33 @@ main!(host) -> (
 }
 
 #[test]
+fn decide_checks_in_unrolled_steps() {
+    let text = "order = [2, 0, 3, 1]
+word : (List(U32), Nat) -> U32
+word(words, i) -> words.get(i).ok_or(0)
+main!(host) -> (
+  n = host.args!().size()
+  start = List.range(4).map(|i| U32.wrap(i * n))
+  mixed = 7.times(start, |words| order.map(|i| word(words, i) + 1))
+  host.exit!(U8.wrap(mixed.map(.to_nat()).sum()))
+)";
+    assert!(verify("main.fn", text));
+    for f in build("main.fn", text).unwrap().functions.values() {
+        let number = |v: Val| {
+            f.code
+                .iter()
+                .any(|c| c.0 == v && matches!(c.1, Inst::Num(_)))
+        };
+        for &(_, inst) in &f.code {
+            let Inst::Binary(op, a, b) = inst else {
+                continue;
+            };
+            assert!(!(op.compares() && number(a) && number(b)), "{inst:?}");
+        }
+    }
+}
+
+#[test]
 fn do_sixteen_bytes_at_once() {
     let vectors = |byte: &str| {
         let text = format!(

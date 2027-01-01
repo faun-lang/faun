@@ -1418,7 +1418,9 @@ frees it at the definition. It prefers a register that no call changes
 between the definition and the use. After that it takes one that the function
 already changes, or one that callers expect every call to change. A pure
 instruction whose result nobody has used yet is skipped. When no register is
-free the value gets a stack slot. The emitter writes most functions without a
+free the value gets a stack slot. On x86-64 a value that the instruction right before
+its only use computes can stay in `rax` or `xmm0` instead, which nothing else
+holds from one instruction to the next. The emitter writes most functions without a
 frame, and starts again with one if a value gets a slot. A function with stack
 arguments or more than 64 values has a frame from the start.
 

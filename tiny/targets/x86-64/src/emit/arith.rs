@@ -515,7 +515,7 @@ impl Code {
             Bin::Div => 0x5e,
             _ => 0x51, // sqrt, with both operands the same
         };
-        if matches!(op, Bin::Add | Bin::Mul) && b == home {
+        if matches!(op, Bin::Add | Bin::Mul) && (b == home || b == Loc::Double(out)) {
             (a, b) = (b, a);
         }
         let right = Self::double_source(b);

@@ -32,6 +32,8 @@ type Memory = Rm;
 pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
+/// Whether the scratch register can pass a value on to the next instruction.
+const PASSES_ON: bool = true;
 const VECTORS: bool = true;
 /// Where a shift reads how far to go.
 const AMOUNT: u8 = RCX;
@@ -40,7 +42,7 @@ const EQUAL: u8 = 4;
 const BELOW: u8 = 2;
 const BELOW_EQUAL: u8 = 6;
 const LESS_EQUAL: u8 = 14;
-const RESULT: u8 = RAX;
+pub(super) const RESULT: u8 = RAX;
 /// What a copy between two places in memory can use.
 const SCRATCH: u8 = R14;
 const RESULTS: [Loc; 4] = [

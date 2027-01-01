@@ -225,7 +225,9 @@ impl Writer {
             if let Some((item, _)) = item {
                 self.names[item.index()] = items[step];
             }
+            self.unrolling = true;
             self.append_step(f, i..last + 1, items.len().min(1), calls);
+            self.unrolling = false;
             let end = self.names.len();
             for x in f.args(next) {
                 self.names.push(self.names[x.index()]);

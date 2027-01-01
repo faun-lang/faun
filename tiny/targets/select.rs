@@ -2,8 +2,8 @@
 //! backwards, starting with the uses of a result.
 use super::memory::TAG;
 use super::{
-    ARGS, BELOW, BELOW_EQUAL, BITS, Code, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, Miss, REGS,
-    RESULT, RESULTS, argument,
+    ARGS, BELOW, BELOW_EQUAL, BITS, Code, DOUBLES, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, Miss,
+    REGS, RESULT, RESULTS, WORDS, argument,
 };
 use super::{Mask, SPARE, Start};
 use crate::runtime::{ARGC, Callee, GLOBALS};
@@ -173,8 +173,9 @@ impl Code {
     }
 
     /// Find homes for the operands of arithmetic. `plain` arithmetic can't fail.
-    fn operands(&mut self, op: Bin, [a, b]: [Val; 2], result: Val, plain: bool) {
+    fn operands(&mut self, op: Bin, [a, b]: [Val; 2], result: Val, plain: bool, before: Insts<'_>) {
         self.homes.after = self.homes.live;
+        let frame = self.homes.frame;
         let home = self.homes.loc(result);
         let mut near = home.register().unwrap_or(0);
         // The slow path of exact arithmetic reads both operands after the
@@ -194,6 +195,52 @@ impl Code {
         if apart {
             self.homes.release(home);
         }
+        // Nothing else reads an operand that has just got a slot.
+        if super::PASSES_ON && self.homes.frame != frame {
+            self.pass_on(Inst::Binary(op, a, b), result, before, frame);
+        }
+    }
+
+    /// Leave an operand without a register in the scratch register if the instruction
+    /// right before computes it.
+    fn pass_on(&mut self, inst: Inst, result: Val, before: Insts<'_>, frame: i32) {
+        let Inst::Binary(op, a, b) = inst else { return };
+        let last = before.iter().rev().find(|c| !matches!(c.1, Inst::Num(_)));
+        let Some(&(v, made)) = last.filter(|c| c.0 == a || c.0 == b) else {
+            return;
+        };
+        // Subtraction and division need the result apart from the right operand.
+        let home = self.homes.loc(result).register();
+        let apart = home.is_some_and(|r| (WORDS | DOUBLES) >> r & 1 != 0);
+        if (v == a || apart || !matches!(op, Bin::Sub | Bin::Div))
+            && self.simple(result, inst)
+            && self.simple(v, made)
+        {
+            self.homes.unspill(v, frame);
+        }
+    }
+
+    /// Whether an instruction leaves the scratch register alone until it has read
+    /// its operands, and can give its result there.
+    fn simple(&self, v: Val, inst: Inst) -> bool {
+        let homes = &self.homes;
+        match inst {
+            Inst::Read(..) | Inst::Field(..) => !homes.vector(v),
+            Inst::Host(Host::RotateRight, _) => true,
+            Inst::Binary(op, _, b) if homes.double(v) => {
+                matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Div) && !homes.vector(b)
+            }
+            Inst::Binary(Bin::Shl | Bin::Shr, _, n) => {
+                !homes.ty(v).number() && matches!(homes.loc(n), Loc::Num(_))
+            }
+            Inst::Binary(op, a, b) => {
+                matches!(
+                    op,
+                    Bin::Add | Bin::Sub | Bin::Mul | Bin::And | Bin::Or | Bin::Xor
+                ) && [a, b, v].iter().all(|&v| !homes.ty(v).number())
+            }
+            _ => false,
+        }
     }
 
     fn arithmetic(&mut self, op: Bin, a: Val, b: Val, result: Val, before: Insts<'_>) {
@@ -203,7 +250,7 @@ impl Code {
         let plain = [a, b, result].iter().all(|&v| self.homes.small(v))
             && !matches!(op, Bin::Shl | Bin::Shr)
             && (op, self.homes.ty(result)) != (Bin::Sub, Repr::NAT);
-        self.operands(op, [a, b], result, plain);
+        self.operands(op, [a, b], result, plain, before);
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),
             Bin::To if self.homes.ty(a).exact() && self.homes.ty(result).exact() => {
@@ -503,8 +550,7 @@ impl Code {
 
     fn reserve_function(&mut self, id: usize) {
         if self.functions.len() <= id {
-            self.functions
-                .resize(id + 1, (0, super::WORDS | super::DOUBLES, None));
+            self.functions.resize(id + 1, (0, WORDS | DOUBLES, None));
         }
     }
 
