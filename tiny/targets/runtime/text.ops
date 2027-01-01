@@ -286,12 +286,11 @@ fn fixed_text(bits, places) {
     return copy_range(at, end - at, 1);
 }
 
-# Compiled code has already compared everything except NaNs and zeros.
+# Compiled code has already compared everything except NaNs and the two zeros.
 fn compare_f64(a, b) {
     nan_a = (a << 1) > 0xffe0000000000000;
     nan_b = (b << 1) > 0xffe0000000000000;
     if nan_a | nan_b { return 1 + nan_a - nan_b; }
-    if a == b { return 1; }
     if a >> 63 { return 0; }
     return 2;
 }
