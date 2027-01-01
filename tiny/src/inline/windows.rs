@@ -162,6 +162,18 @@ impl Window {
     }
 }
 
+/// The distance from the loop index to a checked position.
+fn offset(f: &Ssa, x: Val, index: Val) -> Option<Val> {
+    let Inst::Binary(Bin::Add, a, b) = definition(f, x)? else {
+        return None;
+    };
+    let (i, gap) = if b == index { (b, a) } else { (a, b) };
+    (i == index
+        && f.repr[gap.index()] == Repr::NAT
+        && matches!(f.repr[x.index()], Repr::NAT | Repr::WORD))
+    .then_some(gap)
+}
+
 fn bounds(
     f: &Ssa,
     path: &[usize],
@@ -185,15 +197,8 @@ fn bounds(
             _ => return None,
         });
         if x != index {
-            let Inst::Binary(Bin::Add, k, y) = definition(f, x)? else {
-                return None;
-            };
-            let (k, y) = if y == index { (y, k) } else { (k, y) };
-            if k != index
-                || !fixed(y)
-                || f.repr[y.index()] != Repr::NAT
-                || !matches!(f.repr[x.index()], Repr::NAT | Repr::WORD)
-            {
+            let y = offset(f, x, index)?;
+            if !fixed(y) {
                 return None;
             }
             if !offsets.contains(&y) {
@@ -229,16 +234,7 @@ impl Writer {
         let order = self.push(Inst::Binary(Bin::Lt, run.index, run.end), Repr::BOOL);
         let order_block = self.block();
         self.start(std::iter::empty());
-        let offset = run
-            .offsets
-            .iter()
-            .copied()
-            .reduce(|a, b| self.push(Inst::Binary(Bin::Max, a, b), Repr::NAT));
-        let high = offset.map_or(run.end, |v| {
-            self.push(Inst::Binary(Bin::Add, run.end, v), Repr::NAT)
-        });
-        let limit = self.push(run.limit, Repr::WORD);
-        let fits = self.push(Inst::Binary(Bin::Le, high, limit), Repr::BOOL);
+        let fits = self.fits_window(&run);
         let guard = self.block();
 
         let start = self.window(f, &run);
@@ -263,6 +259,20 @@ impl Writer {
         self.ssa.blocks[done.index()].end = End::Jump(self.block(), fast);
         self.finish(slow);
         true
+    }
+
+    /// The largest offset covers every read up to the end.
+    fn fits_window(&mut self, run: &Window) -> Val {
+        let offset = run
+            .offsets
+            .iter()
+            .copied()
+            .reduce(|a, b| self.push(Inst::Binary(Bin::Max, a, b), Repr::NAT));
+        let high = offset.map_or(run.end, |v| {
+            self.push(Inst::Binary(Bin::Add, run.end, v), Repr::NAT)
+        });
+        let limit = self.push(run.limit, Repr::WORD);
+        self.push(Inst::Binary(Bin::Le, high, limit), Repr::BOOL)
     }
 
     fn fallback(&mut self, f: Body<'_>, id: usize, ty: Repr) -> Args {
@@ -317,15 +327,21 @@ impl Writer {
         let done = self.block();
         self.ssa.blocks[header.index()].end = End::Branch(test, step, done);
         if let Some((from, cond, yes)) = miss {
-            self.start(std::iter::empty());
-            let no = self.block();
-            self.ssa.blocks[from.index()].end = End::Branch(cond, yes, no);
-            self.start(std::iter::empty());
-            let join = End::Jump(self.block(), Args::default());
-            self.ssa.blocks[done.index()].end = join;
-            self.ssa.blocks[no.index()].end = join;
+            self.stop_early(from, cond, yes);
         }
         start
+    }
+
+    /// The unequal pair and the end of the interval return the same value.
+    fn stop_early(&mut self, from: BlockId, cond: Val, yes: BlockId) {
+        let done = self.block();
+        self.start(std::iter::empty());
+        let no = self.block();
+        self.ssa.blocks[from.index()].end = End::Branch(cond, yes, no);
+        self.start(std::iter::empty());
+        let join = End::Jump(self.block(), Args::default());
+        self.ssa.blocks[done.index()].end = join;
+        self.ssa.blocks[no.index()].end = join;
     }
 
     fn step(&mut self, f: Body<'_>, run: &Window) -> Option<(BlockId, Val, BlockId)> {
