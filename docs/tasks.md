@@ -107,6 +107,8 @@ Step(ask, answer) : [
   Until(U64, Task(answer)),
   Readable(U32, Task(answer)),
   Writable(U32, Task(answer)),
+  MoreToRead(U32, Task(answer)),
+  AskedToStop({}, Task(answer)),
   Receive(U32, Nat, Task(answer)),
   Send(U32, Sent, Task(answer)),
 ]
@@ -117,8 +119,25 @@ contains the functions above, the timers and the loop that waits in `epoll` on L
 in `poll` on macOS. It also uses `wrap` and `unwrap` from the compiler, to keep tasks of
 different types in one list.
 
-A library function that waits first tries to pause. `pause_task!` returns its second
-argument when no task is running, and the function then blocks in the system call:
+A library function that waits is a request. Its type names a constructor of `Step`, and its
+body is for calls where no task is running:
+
+```ruby ignore
+until! : U64 => Answer where Waits(Until)
+until!(time) -> (
+  sleeping!(time)
+  Fine
+)
+```
+
+In a task the body does not run. The task pauses with `Until(time, task)`, and `until!`
+returns what the loop resumes it with. A request that is passed a handle has its number
+in `Step`, since the task keeps the handle. Only a target's package can declare one.
+
+`receive!` is a request for a whole read. The loop reads once there is something to read,
+and resumes the task with the bytes. `send!` is one for a write, which the loop tries at
+once. Some functions do something else where no task is running. For them, `take_turn!`
+fails with `Alone` there, as its body returns `NoTask`:
 
 ```ruby ignore
 write_some!(OutputPipe(handle), bytes) -> take_turn!({}) is (
@@ -128,31 +147,14 @@ write_some!(OutputPipe(handle), bytes) -> take_turn!({}) is (
 )
 ```
 
-A function that waits can also be a request. Its type names a constructor of `Step`, and
-its body is for calls where no task is running:
-
-```ruby ignore
-until! : U64 => Answer where Waits(Until)
-until!(time) -> (
-  sleeping!(time)
-  Go(Fired)
-)
-```
-
-In a task the body does not run. The task pauses with `Until(time, task)`, and `until!`
-returns what the loop resumes it with. A request that is passed a handle has its number
-in `Step`, since the task keeps the handle. Only a target's package can declare one.
-Some waits are not requests yet and use `pause_task!`.
-
-`receive!` is a request for a whole read. The loop reads once there is something to read,
-and resumes the task with the bytes. `send!` is one for a write, which the loop tries at
-once.
+What starts tasks or uses a shared state pauses with `pause_task!`. It returns its second
+argument when no task is running.
 
 The Barb pass [pausing.rs](../src/barb/src/pausing.rs) splits a function at each call that
 can pause. The rest of the function becomes a value, with a tag for the place and the
 locals that are read afterwards. That value is the paused task, so a task needs no stack
 of its own. In a program without tasks, the compiler replaces `pause_task!` with its second
-argument.
+argument. It leaves out of the loop what answers a request that the program never makes.
 
 Each thread has one loop, which keeps all of its tasks in one table. A task pauses to ask
 the loop for something, such as to wait for a socket or to take a shared state. When a task

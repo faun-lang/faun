@@ -285,6 +285,8 @@ Step(ask, answer) : [
   # These have the number of the handle that they wait for.
   Readable(U32, Task(answer)),
   Writable(U32, Task(answer)),
+  MoreToRead(U32, Task(answer)),
+  AskedToStop({}, Task(answer)),
   # Reads up to so many bytes from a stream of a connection.
   Receive(U32, Nat, Task(answer)),
   # Writes to one.

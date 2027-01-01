@@ -31,13 +31,15 @@
 //! numbers, of any type and also of a task, for a test to tell states apart.
 //!
 //! [`sites`] finds what waits and what each wait keeps, [`states`] writes the types and the
-//! copies, [`alone`] is what is left outside tasks, and [`wrapped`] and [`keys`] write the
-//! last three.
+//! copies, [`alone`] is what is left outside tasks, [`unasked`] leaves out what a loop does
+//! for requests that the program never makes, and [`wrapped`] and [`keys`] write the last
+//! three.
 
 mod alone;
 mod keys;
 mod sites;
 mod states;
+mod unasked;
 mod wrapped;
 
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
@@ -89,7 +91,8 @@ pub(crate) fn split(program: &mut Program) {
     let starts = started(program);
     let waits = waiting(program, &pauses, &starts);
     wrapped::define(program);
-    if let Some(routines) = Routines::of(program, pause, &pauses, starts, waits.clone()) {
+    if let Some(mut routines) = Routines::of(program, pause, &pauses, starts, waits.clone()) {
+        unasked::leave_out(program, &mut routines);
         let sites = sites::find(program, &routines);
         states::write(program, &routines, sites);
     }

@@ -77,7 +77,6 @@ import calls {
   register!,
   watch_stops!,
   poller_of,
-  wait_for_stop_alone!,
   changes!,
 }
 
@@ -796,11 +795,7 @@ StopRequests : [StopRequests].(
   # Waits for a request to stop the program. While a task waits for one, none stops the
   # program. Once every task that waited was told of one, the next does.
   wait! : StopRequests => Result({}, [Stopped])
-  wait!(_) -> wait_for_stop!({}) is (
-    Ok(_) then Ok({})
-    Error(Stopped) then Error(Stopped)
-    Error(Alone) then wait_for_stop_alone!({}).set_error(Stopped)
-  )
+  wait!(_) -> wait_for_stop!({})
 
   # Has the watcher report the first request under the key. No request stops the
   # program until the returned value is closed. To be told of another, close it
