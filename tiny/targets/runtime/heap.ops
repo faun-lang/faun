@@ -399,10 +399,17 @@ fn release_part(value, link) {
                 continue;
             }
             if size != LIST && size >> 30 != 1 {
-                if !release_other(child, size, PART) { continue; }
+                child = release_other(child, size, PART);
+                if !child { continue; }
             }
-            if !left { discard_kind(value, kind); }
-            else if kind == LIST {
+            if !left {
+                # A copy, so that only this path saves the child around a call.
+                next = child;
+                discard_kind(value, kind);
+                value = next;
+                break;
+            }
+            if kind == LIST {
                 store(value, left);
                 store(value - 8, link);
                 link = value;
