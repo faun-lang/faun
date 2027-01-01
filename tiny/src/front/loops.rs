@@ -627,8 +627,9 @@ impl Front<'_, '_> {
             Sort | SortOn | StepBy | Min | Max | Get | First | Last | KeepWhile
         );
         // A named part can escape. Reading its length costs less than clipping it again.
+        // A stateful map can also reuse its storage for the output list.
         let named = self.has_name(v);
-        if !(whole || named && matches!(op, Size | IsEmpty))
+        if !(whole || named && matches!(op, Size | IsEmpty | MapWithState))
             && let Some((list, start, bound)) = self.ssa.part(v, named)
         {
             return ((list, t), Some(start), bound);

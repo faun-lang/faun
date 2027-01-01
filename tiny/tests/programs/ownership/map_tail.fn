@@ -1,0 +1,14 @@
+# count: 0, 1, 2, 5
+rotate : List(Nat) -> List(Nat)
+rotate([first, *rest]) -> (
+  (last, prefix) = rest.map_with_state(first, |prev, x| (x, prev))
+  [last, *prefix]
+)
+rotate(xs) -> xs
+
+main!(host) -> host.run!(|{args}| (
+  xs = List.range(args.size() - 1).map(|i| i + 1)
+  ys = rotate(xs)
+  zs = rotate(rotate(ys))
+  "${xs} ${ys} ${zs}"
+))
