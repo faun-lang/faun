@@ -227,6 +227,11 @@ impl Repr {
         self.packed().then_some(wide(kind))
     }
 
+    /// Leave only this many fields in each packed item.
+    pub(crate) fn keep_fields(&mut self, n: u32) {
+        self.0 = self.0 & 0x8000 | Self::of(self.ty() & !7 | n).0;
+    }
+
     /// All fields of a packed item have the same width.
     pub(crate) fn compact(&mut self, bytes: u8) {
         if let 1 | 2 | 4 = bytes {
