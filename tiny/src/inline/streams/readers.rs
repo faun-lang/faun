@@ -21,6 +21,22 @@ impl Reader<'_> {
         })
     }
 
+    fn seeded(mut self, direct: bool) -> Option<Self> {
+        if self.record() {
+            self.initial = self.seed.fields(self.initial)?;
+            self.next = self.f.fields(self.next)?;
+        }
+        if direct
+            && !self
+                .initial
+                .iter()
+                .all(|&v| matches!(self.seed.op(v), Some(Inst::Num(_))))
+        {
+            return None;
+        }
+        Some(self)
+    }
+
     fn record(&self) -> bool {
         self.f.repr[self.state.index()].is_record()
     }
@@ -102,7 +118,7 @@ impl Functions {
         }
         let index = Val::new(inputs.len());
         let (next, result) = f.walk_step(walk, index)?;
-        let mut reader = Reader {
+        Reader {
             f,
             seed,
             initial,
@@ -110,20 +126,8 @@ impl Functions {
             result,
             state: Val::new(1),
             index,
-        };
-        if reader.record() {
-            reader.initial = seed.fields(initial)?;
-            reader.next = f.fields(next)?;
         }
-        if read.arity() != 1
-            && !reader
-                .initial
-                .iter()
-                .all(|&v| matches!(seed.op(v), Some(Inst::Num(_))))
-        {
-            return None;
-        }
-        Some(reader)
+        .seeded(read.arity() != 1)
     }
 }
 
