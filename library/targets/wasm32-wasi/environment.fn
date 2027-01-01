@@ -37,7 +37,7 @@ Environment : [Environment(List(List(U8)))].(
   get(Environment(entries), name) -> (
     prefix = started(name)
     entries.find(|entry| is_of(entry, prefix))
-      .map(|entry| entry.drop(prefix.size()))
+      .map(.drop(prefix.size()))
       .set_error(Missing)
   )
   expect Environment.empty.insert("HOME", "/root".to_utf8()).get("HOME")
@@ -93,7 +93,7 @@ is_of(entry, prefix) -> entry.keep(prefix.size()) == prefix
 entry : (Str, List(U8)) -> List(U8)
 entry(name, value) -> (
   written = started(name).concat(value)
-  if name == "" | name.to_utf8().contains('=') then written.append(0) else written
+  if name.is_empty() | name.to_utf8().contains('=') then written.append(0) else written
 )
 
 expect Environment.empty.insert("", [49]).entries() == [['=', 49, 0]]

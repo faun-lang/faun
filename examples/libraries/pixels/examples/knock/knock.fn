@@ -94,7 +94,7 @@ looped!(host, poller, window, room) -> poller.wait!() is (
     waiting = next
       .close_socket!(stream)
       .add!(Accept(listener, {})).add!(After(Duration.of_seconds(1), {}))
-    refreshed!(host, waiting, window, {lit: room.lit + 1, *room})
+    refreshed!(host, waiting, window, {lit: .add(1), *room})
   )
   Fired(next, Accepted(listener, Error(_), _)) then
     looped!(host, next.add!(Accept(listener, {})), window, room)

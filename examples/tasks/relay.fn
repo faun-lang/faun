@@ -57,7 +57,7 @@ until_end!(client) -> client.read_some!(4096)? is (
 
 send_from! : (Host, Shared(News), TcpStream, Nat) => Result({}, _)
 send_from!(host, news, client, seen) -> (
-  lines = news.read_when!(|state| state.after(seen))?
+  lines = news.read_when!(.after(seen))?
   host.monotonic_clock.within!(second, |_| client.write_pieces!(lines))?
   send_from!(host, news, client, seen + lines.size())
 )

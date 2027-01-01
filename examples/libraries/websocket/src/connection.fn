@@ -100,7 +100,7 @@ Connection(k) : {
   ping : (Connection(k), List(U8), k) -> Result(List(List(U8)), [Closed, TooLong])
     where Masking(k)
   ping(_, payload, _) if payload.size() > 125 then Error(TooLong)
-  ping(connection, payload, key) -> Ok(sent(connection, PingFrame, payload, key)?)
+  ping(connection, payload, key) -> sent(connection, PingFrame, payload, key)
 
   # Returns the pieces to write that close this end, with a code and a reason, of
   # which up to 123 bytes are sent. Nothing can be sent after. There are none

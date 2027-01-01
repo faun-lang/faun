@@ -153,7 +153,7 @@ expect read_section(
 ) == Error(TooLong)
 
 add_line : (List(Header), List(U8), Folding) -> Result(List(Header), [MalformedHeader])
-add_line([*before, (name, value)], line is [' ' | '\t', *_], JoinFolded) -> (
+add_line([*before, (name, value)], line is [' ' | '\t', *], JoinFolded) -> (
   is_field_value(line) else return Error(MalformedHeader)
   Ok(before.append((name, "${value} ${text_of(trimmed(line))}")))
 )

@@ -72,7 +72,7 @@ Handshake : {key: Str, protocols: List(Str)}.(
     is_upgrade(headers) else return Error(NotAnUpgrade)
     values(headers, "sec-websocket-accept") == [accept_key(key)]
       else return Error(WrongKey)
-    values(headers, "sec-websocket-extensions") == []
+    values(headers, "sec-websocket-extensions").is_empty()
       else return Error(UnofferedExtension)
     values(headers, "sec-websocket-protocol") is (
       [] then Ok("")
@@ -95,7 +95,7 @@ values(headers, name) ->
 # The values of a header that is a list, separated by commas.
 tokens : (Headers, Str) -> List(Str)
 tokens(headers, name) -> values(headers, name)
-  .flat_map(|value| value.split(","))
+  .flat_map(.split(","))
   .map(.trim())
   .drop_if(.is_empty())
 

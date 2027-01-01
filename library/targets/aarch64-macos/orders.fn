@@ -113,7 +113,7 @@ going!(queue, world, program!, is_right, Waiting, moment, others, tally) -> (
   if tally.known.contains(known) return
     others_going!(queue, world, program!, is_right, others, tally)
   next = futures(world, moment)
-  tally = {known: tally.known.insert(known), states: tally.states + 1, *tally}
+  tally = {known: .insert(known), states: .add(1), *tally}
   if next.is_empty() return
     {states: tally.states, ends: tally.ends, outcome: Error(Stuck(moment.seen.so_far))}
   others_going!(queue, world, program!, is_right, others.concat(next), tally)
@@ -126,7 +126,7 @@ going!(
   if tally.known.contains(known) return
     others_going!(queue, world, program!, is_right, others, tally)
   first = {tasks: came(moment.tasks, {task, depth: 0, wait: Turn}), *moment}
-  tally = {known: tally.known.insert(known), *tally}
+  tally = {known: .insert(known), *tally}
   others_going!(
     queue, world, program!, is_right, others.append(moment).append(first), tally
   )
@@ -151,9 +151,8 @@ ended(is_right, seen, {states, ends, *}) -> {
   states,
   ends: ends + 1,
   outcome: if !is_right then Error(Wrong(seen.so_far))
-    else
-      (if seen.sockets.any(|socket| !(socket is Free)) then Error(LeftOpen(seen.so_far))
-        else Ok({})),
+    if seen.sockets.any(|socket| !(socket is Free)) then Error(LeftOpen(seen.so_far))
+      else Ok({}),
 }
 
 # Everything that decides what the program does next, but not how it got here.
@@ -165,10 +164,10 @@ key({tasks, seen}, all_wait) ->
 did : (Call, Seen) -> (Answer, Seen)
 did(OpenCall, seen) -> seen.sockets.find_index(|socket| socket is Free) is (
   Ok(at) then
-    (Did([], first_pretended + at), {sockets: seen.sockets.set(at, Connecting), *seen})
+    (Did([], first_pretended + at), {sockets: .set(at, Connecting), *seen})
   Error(_) then (
     Did([], first_pretended + seen.sockets.size()),
-    {sockets: seen.sockets.append(Connecting), *seen},
+    {sockets: .append(Connecting), *seen},
   )
 )
 did(ConnectCall(number), seen) -> socket(seen, number) is (
@@ -179,8 +178,7 @@ did(ConnectCall(number), seen) -> socket(seen, number) is (
 did(ReadCall(number, count), seen) -> socket(seen, number) is (
   Has([], 0) then (Did([], 0), seen)
   Has(bytes, 0) then (
-    read = bytes.keep(count)
-    left = bytes.drop(count)
+    (read, left) = bytes.split_at(count)
     (
       Did(read, read.size()),
       with(seen, number, if left.is_empty() then Quiet else Has(left, 0)),
@@ -197,8 +195,7 @@ did(InputCall(0), seen) -> (Did([], if seen.typed is Untyped then 0 else 1), see
 did(InputCall(count), seen) -> seen.typed is (
   Line([]) then (Did([], 0), seen)
   Line(bytes) then (
-    read = bytes.keep(count)
-    left = bytes.drop(count)
+    (read, left) = bytes.split_at(count)
     (
       Did(read, read.size()),
       {typed: if left.is_empty() then Untyped else Line(left), *seen},
@@ -212,7 +209,7 @@ socket(seen, number) -> seen.sockets.get(number - first_pretended).ok_or(Free)
 
 with : (Seen, Nat, Socket) -> Seen
 with(seen, number, socket) ->
-  {sockets: seen.sockets.set(number - first_pretended, socket), *seen}
+  {sockets: .set(number - first_pretended, socket), *seen}
 
 # Each thing that may happen next.
 futures : (World, Moment) -> List(Moment)
@@ -247,15 +244,13 @@ futures(world, moment) -> (
     )
     # In any order, which is that of where the tasks are and not of who waited first.
     Turn then [after(moment, awaited, "turn", seen)]
-    Stops then
-      (
-        if world.can_stop & !seen.was_stopped then (
-          # Everything that waits for it is told.
-          next = after(moment, awaited, "asked to stop", {was_stopped: True, *seen})
-          [{tasks: stops_told(next.tasks), *next}]
-        )
-        else []
+    Stops
+      if world.can_stop & !seen.was_stopped then (
+        # Everything that waits for it is told.
+        next = after(moment, awaited, "asked to stop", {was_stopped: True, *seen})
+        [{tasks: stops_told(next.tasks), *next}]
       )
+      else []
     Changed(_) | Unread(_) then []
   ))
 )
@@ -268,7 +263,7 @@ resolved(wait, _) -> wait
 
 after : (Moment, Awaited, Str, Seen) -> Moment
 after(moment, awaited, what, seen) ->
-  {tasks: came(moment.tasks, awaited), seen: {so_far: seen.so_far.append(what), *seen}}
+  {tasks: came(moment.tasks, awaited), seen: {so_far: .append(what), *seen}}
 
 shown : List(U8) -> Str
 shown(bytes) -> Str.from_utf8(bytes).map(.trim()).ok_or("bytes")

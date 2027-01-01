@@ -2,7 +2,7 @@ export {is_hex_digit, hex_value, hex}
 
 is_hex_digit : U8 -> Bool
 is_hex_digit(byte) ->
-  byte.is_ascii_digit() | (byte.to_ascii_lower() >= 'a' & byte.to_ascii_lower() <= 'f')
+  byte.is_ascii_digit() | (byte.to_ascii_lower() is 'a'..'f')
 expect "09afAF".to_utf8().all(is_hex_digit) & !"/:`g@G".to_utf8().any(is_hex_digit)
 
 # The number a hexadecimal digit stands for.

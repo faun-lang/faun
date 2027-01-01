@@ -47,7 +47,7 @@ say_lines!(room, name, bytes) -> bytes.find_index(|byte| byte == '\n') is (
 
 tell! : (Host, Shared(Room), TcpStream, Nat) => Result({}, _)
 tell!(host, room, client, seen) -> (
-  events = room.read_when!(|state| state.after(seen))?
+  events = room.read_when!(.after(seen))?
   host.monotonic_clock.within!(Duration.of_seconds(5), |_|
     client.write_pieces!(events.map(|event| "${text_of(event)}\n".to_utf8()))
   )?
@@ -66,7 +66,7 @@ relay_from!(host, room, unread) -> host.stdin.read_some!(4096)? is (
 )
 
 print_events! : (Host, Shared(Room), Nat) => Result({}, _)
-print_events!(host, room, seen) -> room.read_when!(|state| state.after(seen)) is (
+print_events!(host, room, seen) -> room.read_when!(.after(seen)) is (
   Ok(events) then (
     host.print_lines!(events.map(text_of))
     print_events!(host, room, seen + events.size())

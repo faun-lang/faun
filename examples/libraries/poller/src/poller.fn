@@ -235,7 +235,7 @@ Poller(c) : [Poller(Tools, List(Socket), Polling(Operation(c), c))].(
     key = stops_key + 1 + state.counter
     (result, watching) = window.watch_with!(watcher, U64.wrap(key))
     tools = {watcher: watching, monotonic, opened, stops}
-    counted = {counter: state.counter + 1, *state}
+    counted = {counter: .add(1), *state}
     result is (
       Ok(watched) then (
         (waiting, started) = wait_for_window(counted, key, value)
@@ -306,7 +306,7 @@ with_input!(Poller(tools, sockets, state), input) ->
 # Starts an operation on one side of a slot, or says at once why it cannot.
 begin : (Poller(c), Nat, Operation(c), U64) -> (Poller(c), Started)
 begin(Poller(tools, sockets, state), side, operation, deadline) -> (
-  if !operation.is_possible(state) return
+  operation.is_possible(state) else return
     (Poller(tools, sockets, notified(state, operation.ended(Closed))), Over)
   if is_busy(state, side) & !operation.is_sending() return
     (Poller(tools, sockets, notified(state, operation.ended(Busy))), Over)

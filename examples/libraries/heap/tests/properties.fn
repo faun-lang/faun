@@ -26,7 +26,7 @@ agrees([], heap, sorted) -> keys_of(heap.to_list()) == sorted
 agrees([Ok(key), *rest], heap, sorted) ->
   agrees(rest, heap.push(key, {}), sorted.append(key).sort())
 agrees([Error(_), *rest], heap, sorted) -> heap.pop() is (
-  Error(Empty) then sorted == [] & agrees(rest, heap, sorted)
+  Error(Empty) then sorted.is_empty() & agrees(rest, heap, sorted)
   Ok({key, rest: left, *}) then
     sorted.first() == Ok(key) & agrees(rest, left, sorted.drop(1))
 )

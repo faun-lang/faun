@@ -41,7 +41,7 @@ expect [
 ].all(|(method, target)| read_target(method, target).is_error())
 
 has_port : Str -> Bool
-has_port(authority) -> authority.split(":") is [_, *_, port]
+has_port(authority) -> authority.split(":") is [_, *, port]
   & U16.from_str(port).is_ok()
   & !port.starts_with("+")
 

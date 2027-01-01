@@ -699,7 +699,7 @@ narrowed(word)
   if (word & 0x7fffffffffffffff) - 0x3810000000000000 < 0x0fe0000000000000 then (
     magnitude = (word & 0x7fffffffffffffff) - 0x3800000000000000
     rounded = (magnitude + 0xfffffff + ((magnitude >> 29) & 1)) >> 29
-    F32(U32.wrap((((word >> 32) & 0x80000000) | rounded).to_nat()))
+    F32(U32.wrap(((word >> 32) & 0x80000000) | rounded))
   )
   else wrap32(convert(binary64, binary32, unpack(binary64, U64.to_nat(word))))
 

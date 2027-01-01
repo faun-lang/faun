@@ -16,16 +16,12 @@ Sound : [Sound].(
   connect!(_) -> (
     server = variable!("PULSE_SERVER=".to_utf8(), 0)
     runtime = variable!("XDG_RUNTIME_DIR=".to_utf8(), 0)
-    server_path(server, runtime) is Ok(path) else return Error(Missing)
-    connected!(path) is (
-      Ok(LocalSocket(socket)) then (
-        # The server asks for the program's user after it accepts the connection.
-        # What was written before then says it only with this option, `SO_PASSCRED`.
-        option!(socket, 1, 16, [1, 0, 0, 0])
-        Ok(LocalSocket(socket))
-      )
-      Error(error) then Error(error)
-    )
+    path = server_path(server, runtime)?
+    LocalSocket(socket) = connected!(path)?
+    # The server asks for the program's user after it accepts the connection.
+    # What was written before then says it only with this option, `SO_PASSCRED`.
+    option!(socket, 1, 16, [1, 0, 0, 0])
+    Ok(LocalSocket(socket))
   )
 )
 

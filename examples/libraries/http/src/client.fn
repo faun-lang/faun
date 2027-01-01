@@ -106,7 +106,7 @@ start : (Str, Limits, Request) -> Result(
   (ClientConnection, List(List(U8))), [InvalidTarget, InvalidHeader(Str)]
 )
 start(host, limits, request) -> (
-  last = {headers: request.headers.append(("Connection", "close")), *request}
+  last = {headers: .append(("Connection", "close")), *request}
   ClientConnection.with_limits(host, limits).send(last) is (
     Ok(started) then Ok(started)
     Error(InvalidHeader(name)) then Error(InvalidHeader(name))
@@ -145,7 +145,7 @@ nothing_yet = {status: 0, headers: [], body: []}
 receive! : (ClientConnection, Response, {} => Result(Chunk, e)) =>
   Result(Response, SendFailure(e))
 receive!(connection, response, read!) -> (
-  chunk = read!({}).map_error(|error| Reading(error))?
+  chunk = read!({}).map_error(Reading)?
   (heard, events) = chunk is (
     Data(bytes) then connection.receive(bytes)
     End then connection.receive_end()
@@ -168,7 +168,7 @@ gather(response, events) ->
   events.fold(Gathering(response), |gathered, event| (gathered, event) is (
     (Gathering(_), Responded(next)) then Gathering(next)
     (Gathering(partial), Data(piece)) then
-      Gathering({body: partial.body.concat(piece), *partial})
+      Gathering({body: .concat(piece), *partial})
     (Gathering(whole), Finished(_)) then Gathered(Ok(whole))
     (Gathering(_), Switched(next, _)) then Gathered(Ok(next))
     (Gathering(_), Failed(failure)) then Gathered(Error(Malformed(failure)))
