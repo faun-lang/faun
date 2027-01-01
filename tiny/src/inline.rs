@@ -17,6 +17,7 @@ mod slices;
 mod trees;
 mod unpack;
 mod unroll;
+mod windows;
 use unpack::{Shapes, Source};
 
 /// The most work to copy to any number of callers.
@@ -445,18 +446,33 @@ impl Functions {
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
         }
-        self.emit(id, f.body, emitter);
+        self.emit(id, f.body, f.state != State::Fixed, emitter);
     }
 
     /// Form counted loops and drop the fallback arms of redundant checks.
-    fn emit(&mut self, id: usize, body: u32, emitter: &mut dyn Emitter) {
+    fn emit(&mut self, id: usize, body: u32, open: bool, emitter: &mut dyn Emitter) {
         self.out.whole_results(&mut self.spare);
         flat::flatten(&mut self.out.ssa);
-        self.loops.often = self.table[id].often();
+        let f = self.table[id];
+        let mut windows = false;
+        if f.recursive && !f.framed {
+            // Keep the original as the fallback. Only the guard and counted
+            // loop go into the caller, with the same unpacked arguments.
+            let inline = open && f.sites == [0, 1] && self.shapes.whole_result(f.signature);
+            windows = self.out.windows(id, &mut self.spare, inline);
+            if windows && inline {
+                self.table[id].state = State::Inline(None);
+                self.table[id].body = narrow(self.all.push(&self.out.ssa));
+                std::mem::swap(&mut self.out.ssa, &mut self.spare);
+            }
+        }
+        self.loops.often = f.often();
         if self.loops.run(&mut self.out.ssa, emitter.vectors()) {
             self.out.prune();
         }
-        self.fill_holes(id, body, emitter);
+        if !windows {
+            self.fill_holes(id, body, emitter);
+        }
         self.pass_on(id, body, emitter);
     }
 
