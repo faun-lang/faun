@@ -151,14 +151,21 @@ impl Shapes {
 
     /// Find the records to take apart in a function. Return its new signature, which
     /// is empty if it keeps the old one, or nothing if it has no such record.
-    /// `open` says whether it can have a new one.
-    pub(super) fn find(&mut self, f: Body<'_>, id: usize, open: bool) -> Option<Args> {
+    /// `open` says whether it can have a new one. It has to return the fields in
+    /// `fixed`, if any.
+    pub(super) fn find(
+        &mut self,
+        f: Body<'_>,
+        id: usize,
+        open: bool,
+        fixed: Option<Args>,
+    ) -> Option<Args> {
         let End::Return(results) = f.blocks.last()?.end else {
             unreachable!("a function returns from its last block")
         };
         let results = f.args(results);
         self.moves(f);
-        let returns = open && results.iter().any(|&v| parts(f, v));
+        let returns = fixed.is_some() || open && results.iter().any(|&v| parts(f, v));
         let takes = open && f.blocks[0].params().any(|p| record(f.repr[p.index()]));
         if self.moves.is_empty() && !returns && !takes {
             return None;
@@ -167,10 +174,7 @@ impl Shapes {
         self.limit = limit(f, results);
         let first = Val::new(f.repr.len());
         if returns {
-            for (i, &v) in results.iter().enumerate().filter(|r| parts(f, *r.1)) {
-                self.values[first.index() + i] = Shape::Open;
-                self.moves.push((first + i, v, Pass::Same));
-            }
+            self.give(f, results, fixed);
         } else {
             for &v in results.iter().filter(|v| !record(f.repr[v.index()])) {
                 self.need(v);
@@ -180,7 +184,11 @@ impl Shapes {
             self.take(f);
         }
         let start = self.fields.len();
-        let changed = self.solve(f, id, returns.then_some((first, results)), takes);
+        let changed = self.solve(f, id, returns.then_some((first, results)), takes, &[]);
+        if let Some(fields) = fixed {
+            let found = std::mem::replace(&mut self.values[first.index()], Shape::Fields(fields));
+            assert!(matches!(found, Shape::Fields(a) if a.len() == fields.len()));
+        }
         let apart = |v: Val| self.values[v.index()] != Shape::Whole;
         if !changed && !self.moves.iter().any(|m| apart(m.0)) {
             self.fields.truncate(start);
@@ -192,6 +200,56 @@ impl Shapes {
         Some(self.signature(f.arity(), first))
     }
 
+    /// Expect to return the results in parts, or as the fields in `fixed`.
+    fn give(&mut self, f: Body<'_>, results: &[Val], fixed: Option<Args>) {
+        let first = Val::new(f.repr.len());
+        for (i, &v) in results.iter().enumerate().filter(|r| parts(f, *r.1)) {
+            self.values[first.index() + i] = Shape::Open;
+            self.moves.push((first + i, v, Pass::Same));
+        }
+        if let Some(fields) = fixed {
+            self.values[first.index()] = Shape::Fields(fields);
+            self.limit = usize::MAX;
+        }
+    }
+
+    /// The shape of the only result of a function with this signature.
+    pub(super) fn result(&self, signature: Args) -> Shape {
+        let shape = self.signatures[signature.range()].last();
+        shape.copied().unwrap_or(Shape::Whole)
+    }
+
+    /// The signature of a function that only returns fields.
+    pub(super) fn fixed(&mut self, arity: usize, result: Args) -> Args {
+        let from = self.signatures.len();
+        self.signatures.resize(from + arity, Shape::Whole);
+        self.signatures.push(Shape::Fields(result));
+        Args::new(from..self.signatures.len())
+    }
+
+    /// Add what one function returns to a layout. `known` has the shapes of what
+    /// its callees return, which is `Open` for those that will have this layout.
+    pub(super) fn agree(
+        &mut self,
+        f: Body<'_>,
+        id: usize,
+        layout: Shape,
+        known: &[(usize, Shape)],
+    ) -> Shape {
+        let End::Return(results) = f.blocks[f.blocks.len() - 1].end else {
+            unreachable!("a function returns from its last block")
+        };
+        let results = f.args(results);
+        let first = Val::new(f.repr.len());
+        self.moves(f);
+        self.reset(f, results.len());
+        self.limit = REGISTER_RESULTS;
+        self.values[first.index()] = layout;
+        self.moves.push((first, results[0], Pass::Same));
+        self.solve(f, id, Some((first, results)), false, known);
+        self.values[first.index()]
+    }
+
     /// A conditional update can supply a parameter's shape before we
     /// choose how to pass the arguments.
     fn solve(
@@ -200,8 +258,10 @@ impl Shapes {
         id: usize,
         results: Option<(Val, &[Val])>,
         takes: bool,
+        known: &[(usize, Shape)],
     ) -> bool {
-        let made = self.code(f, id, results);
+        let fixed = results.is_some_and(|r| self.values[r.0.index()] != Shape::Open);
+        let made = self.code(f, id, results, known) || fixed;
         let passing = made && !self.moves.is_empty();
         if passing {
             self.forward(f);
@@ -311,7 +371,13 @@ impl Shapes {
     /// Find the records that the instructions make, and the parameters that they
     /// need whole. Return whether they make any. `results` has what a function
     /// that returns records returns, after the shape of the first result.
-    fn code(&mut self, f: Body<'_>, id: usize, results: Option<(Val, &[Val])>) -> bool {
+    fn code(
+        &mut self,
+        f: Body<'_>,
+        id: usize,
+        results: Option<(Val, &[Val])>,
+        known: &[(usize, Shape)],
+    ) -> bool {
         let repr = |v: Val| f.repr[v.index()].owned();
         let mut made = false;
         self.passed.clear();
@@ -323,15 +389,21 @@ impl Shapes {
                         self.read(p, i, repr(v), repr(p).ty());
                     }
                 }
-                Inst::Call(to, args) if to.index() == id => {
+                Inst::Call(to, args) if to.index() == id && !f.split(&f.code[at + 1..]) => {
                     self.recursive(f, f.args(args));
-                    if let Some((first, results)) = results {
-                        let more = results_after(&f.code[at + 1..]);
-                        for i in (0..=more).filter(|&i| parts(f, v + i)) {
-                            self.values[(v + i).index()] = Shape::Open;
-                            let pass = Pass::of(f.repr[results[i].index()], repr(v + i));
-                            self.moves.push((v + i, first + i, pass));
-                        }
+                    if let Some(results) = results {
+                        self.returned(f, at, results);
+                    }
+                }
+                Inst::Call(to, args)
+                    if let Some((_, shape)) = known.iter().find(|k| k.0 == to.index())
+                        && !f.split(&f.code[at + 1..]) =>
+                {
+                    f.args(args).iter().for_each(|&x| self.need(x));
+                    self.values[v.index()] = *shape;
+                    if *shape == Shape::Open {
+                        let first = Val::new(f.repr.len());
+                        self.moves.push((v, first, Pass::Same));
                     }
                 }
                 // The status answers these.
@@ -345,6 +417,18 @@ impl Shapes {
             }
         }
         made
+    }
+
+    /// The results of a recursive call are like those of the function.
+    fn returned(&mut self, f: Body<'_>, at: usize, (first, results): (Val, &[Val])) {
+        let v = f.code[at].0;
+        let more = results_after(&f.code[at + 1..]);
+        for i in (0..=more).filter(|&i| parts(f, v + i)) {
+            self.values[(v + i).index()] = Shape::Open;
+            let repr = f.repr[(v + i).index()].owned();
+            let pass = Pass::of(f.repr[results[i].index()], repr);
+            self.moves.push((v + i, first + i, pass));
+        }
     }
 
     /// Keep the shape of a record that this instruction makes.
@@ -786,6 +870,12 @@ pub(super) struct Source<'a> {
 }
 
 impl Body<'_> {
+    /// Whether the call before `code` already returns the only result of a function
+    /// like this in parts. It can come from a function copied here.
+    fn split(self, code: &[(Val, Inst)]) -> bool {
+        results_after(code) > 0 && self.result().is_some()
+    }
+
     /// Match all fields in layout order.
     fn reads(self, block: &Block, x: Val, fields: &[(u32, Repr)]) -> Option<Args> {
         let start = block
@@ -946,7 +1036,11 @@ impl Writer {
         let mut code = code.iter();
         while let Some(&(v, inst)) = code.next() {
             match inst {
-                Inst::Call(to, args) if !from.signature.is_empty() && to.index() == from.id => {
+                Inst::Call(to, args)
+                    if !from.signature.is_empty()
+                        && to.index() == from.id
+                        && !body.split(code.as_slice()) =>
+                {
                     let more = self.call(body, 0, (v, to, args), from.signature, from.shapes);
                     code = code.as_slice()[more..].iter();
                 }

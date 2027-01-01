@@ -854,12 +854,13 @@ fn arrive(
 }
 
 // Find how far a loop needs the old value of each parameter. A next value computed
-// after that can replace it.
+// after that can replace it. A function that calls itself last is a loop from block 0.
 pub(super) fn needed(f: &Ssa, header: usize, last: usize) -> [Val; REGS.len()] {
     let start = |i: usize| Val::new(wide(f.blocks[i].params.start));
     let first = start(header);
     let mut next = first + f.blocks[header].params.len();
     let mut needed = [next; REGS.len()];
+    let later = later(f, header, last);
     for (at, block) in (header..=last).zip(&f.blocks[header..]) {
         next = next.max(Val::new(wide(block.params.end)));
         let mut read = |x: Val, next: Val| {
@@ -879,16 +880,57 @@ pub(super) fn needed(f: &Ssa, header: usize, last: usize) -> [Val; REGS.len()] {
                 f.args(args).iter().for_each(|&x| read(x, next));
                 (to.index() <= at && at != last).then(|| start(to.index()))
             }
-            End::Branch(_, yes, no) => {
-                (at != header && yes.max(no).index() > last).then_some(first)
-            }
-            End::Return(_) => None,
+            End::Branch(..) | End::Return(_) => None,
         };
         if let Some(from) = again {
             (needed.iter_mut().filter(|n| **n >= from)).for_each(|n| *n = next);
         }
+        // A loop's header has only its test.
+        let exit = if at == header && header > 0 {
+            usize::MAX
+        } else {
+            exit(block, last)
+        };
+        let later = needed.iter_mut().zip(&later).filter(|n| *n.1 >= exit);
+        later.for_each(|n| *n.0 = next);
     }
     needed
+}
+
+// The first block after `last` that this one goes to.
+fn exit(block: &Block, last: usize) -> usize {
+    let to = match block.end {
+        End::Jump(to, _) => [to, to],
+        End::Branch(_, yes, no) => [yes, no],
+        End::Return(_) => return usize::MAX,
+    };
+    let after = to.map(BlockId::index).into_iter().filter(|&b| b > last);
+    after.min().unwrap_or(usize::MAX)
+}
+
+// The last block after `last` that reads each parameter of a function. That block can
+// be anywhere for a loop, or if the code goes back from there.
+fn later(f: &Ssa, header: usize, last: usize) -> [usize; REGS.len()] {
+    let rest = || f.blocks.iter().enumerate().skip(last + 1);
+    let back = |b: &Block| matches!(b.end, End::Jump(to, _) if to.index() <= last);
+    if header > 0 || rest().any(|b| back(b.1)) {
+        return [usize::MAX - 1; REGS.len()];
+    }
+    let mut later = [0; REGS.len()];
+    for (at, block) in rest() {
+        let mut read = |x: Val| {
+            if let Some(n) = later.get_mut(x.index()) {
+                *n = at;
+            }
+        };
+        for (_, inst) in &f.code[block.range()] {
+            inst.inputs(&f.operands, &mut read);
+        }
+        if let End::Jump(_, args) | End::Return(args) = block.end {
+            f.args(args).iter().copied().for_each(read);
+        }
+    }
+    later
 }
 
 // Find what follows a loop's header, and the two numbers that it compares.

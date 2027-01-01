@@ -1,0 +1,14 @@
+# run: 0, 3, 40
+# One recursive call changes `last`, and the other passes it on.
+
+halve : (Nat, List(Nat), Bool) -> Bool
+halve(n, items, last) -> (
+  n > 0 else return last
+  items.get(0).ok_or(1) < 1 else return halve(n - 1, items.drop(1), n == 1)
+  halve(n / 2, items, last)
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${halve(40, List.range(n), n == 1)} ${halve(n, List.range(n).drop(1), False)}"
+))

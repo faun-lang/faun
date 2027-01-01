@@ -147,8 +147,8 @@ deeply. About 1% of the programs use something that tiny-core rejects.
 
 With `--data` it makes the programs of [fuzz_data.py](fuzz_data.py) instead.
 These rebuild trees in helpers, map lists of records again and again, compute
-sequences from earlier terms, and run loops over lists that are long enough for
-vectors.
+sequences from earlier terms, call functions in cycles, and run loops over lists that
+are long enough for vectors.
 
 To see whether it finds a kind of bug, run it on a compiler that has one. If
 a few hundred programs don't show the bug, add what they lack.
@@ -1265,7 +1265,13 @@ The caller reads just the fields the function uses, even if a branch would have
 skipped some. That's only possible for a type with one constructor, since another
 variant may not have the field.
 
-A function keeps its signature if another in the same cycle calls it and came first.
+In a cycle of functions, one caller comes before the function that it calls. The
+function then takes its parameters whole, but it can still return fields. In a parser
+where `value` calls `array` and `array` calls `value`, either can return what the other
+did. So the compiler first looks at every function whose result could become the result
+of `value`. If all of them make their records themselves, they agree on the fields, and
+each returns those once its turn comes.
+
 The node of a tree stays a record, because another node usually stores it.
 
 ### Filling a field later

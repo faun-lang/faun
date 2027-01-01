@@ -1,0 +1,4 @@
+> 1
+Ok(([], [])) Error(Bad)
+> 3
+Ok(([], [1, 2])) Error(Bad)

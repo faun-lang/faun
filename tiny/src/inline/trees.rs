@@ -167,7 +167,7 @@ impl Body<'_> {
         })
     }
 
-    fn result(self) -> Option<Repr> {
+    pub(super) fn result(self) -> Option<Repr> {
         let End::Return(args) = self.blocks.last()?.end else {
             return None;
         };
