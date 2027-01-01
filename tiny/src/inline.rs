@@ -255,7 +255,7 @@ pub(crate) struct Functions {
     /// The number that each of them gives, if it's computed while compiling.
     numbers: Vec<Option<i64>>,
     /// Caller and instruction of each possible tree or list fold.
-    trees: Vec<(usize, usize)>,
+    folds: Vec<(usize, usize)>,
     arrays: bool,
     projects: bool,
     /// Whether any function has an instruction that `Ssa::cuts` accepts.
@@ -318,7 +318,7 @@ impl Functions {
                                 && matches!(f.code[i - 1],(y, Inst::Call(..)) if x == y)
                                 && f.repr[x.index()].streamable()))
                     {
-                        self.trees.push((id, i));
+                        self.folds.push((id, i));
                     }
                 }
             }

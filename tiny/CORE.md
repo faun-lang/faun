@@ -1078,6 +1078,23 @@ reads an item. The length keeps its value number as the second result.
 The caller adds the index to the first number at each read. The builder
 still checks that the length fits, even though it no longer allocates.
 
+### Folding a list as it grows
+
+In [`value(series(n, 1, []))`](tests/programs/fusion/append.fn), each
+recursive call adds one number to a list. The [inliner](src/inline/streams.rs)
+makes one loop that passes the state of the fold in place of the list.
+It starts with 7. Where the builder would append `x`, the loop passes
+`v * 3 + x` to the next step. If the caller needs the length too,
+the loop counts the items and returns both answers.
+
+The builder starts with an empty list. The next call in the same block
+must read it from start to finish. No other use can need more than the
+length. Both steps must use arithmetic with no other calls or effects.
+The loop copies only the calculations that feed the test, the next
+arguments or the fold. For [a list of points](tests/programs/records/selected_fields.fn)
+that leaves just the calculation of `y`. If the reader might skip the
+fold, or the builder needs an earlier item, the list stays.
+
 ### Folding a tree as it grows
 
 In [weight(grow(n))](tests/programs/fusion/tree.fn), only `weight` reads
@@ -1101,20 +1118,6 @@ For a natural sum such as `n.times(seed, |s| s + weight(grow(k)))`,
 the builder checks whether the step reads `s` only for the final addition.
 If so, it keeps the test for zero steps. For a positive count, it emits
 `seed + n * weight(grow(k))`. The two calls can then fuse as usual.
-
-### Folding a list as it grows
-
-In [selected_fields.fn](tests/programs/records/selected_fields.fn),
-`points(n, [])` appends one point per tail call. The next call folds
-those points in the same order. The [inliner](src/inline/streams.rs)
-replaces the list argument with the running sum. At each append it
-computes the fields that the fold reads and adds `p.y` to the sum.
-The caller also reads the length, so the loop counts the points and
-returns both numbers.
-
-The calls must be adjacent in one block. The first must start with an
-empty list, and apart from the length only the fold can read the result.
-Both steps must use simple arithmetic, with no other calls or effects.
 
 ### Repeating a map
 
@@ -1465,8 +1468,9 @@ the front end makes it before inference ends. `Builder::resolve` finds which wor
 hold pointers once the arguments of the type are known.
 
 A recursive function can build a list of points for another function that sums
-only their `y` coordinates. [Before inlining](src/inline/columns.rs), every read
-of a field reserves a slot for it in all lists of that width. `Words` gives the
+only their `y` coordinates. If the sum needs the points in reverse order,
+the list must stay. [Before inlining](src/inline/columns.rs), every read of a
+field reserves a slot for it in all lists of that width. `Words` gives the
 offset of an item once we know the number of slots. A pointer field keeps the
 whole item.
 
