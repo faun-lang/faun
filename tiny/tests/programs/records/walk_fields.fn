@@ -1,0 +1,10 @@
+# run: 0, 1, 2, 3, 11, 1024
+Point = {x: U32, y: U32, z: U32}
+total : (List(Point), U32) -> U32
+total([], sum) -> sum
+total([p, *ps], sum) -> total(ps, sum + p.y)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  ps = List.range(n).map(|i| {x: U32.wrap(i * 3), y: U32.wrap(i + 10), z: U32.wrap(i * 4)})
+  "${total(ps, 0)}"
+))
