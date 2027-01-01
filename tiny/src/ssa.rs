@@ -461,14 +461,8 @@ pub fn literal(data: &mut Vec<u8>, items: &[i64], stride: u8) -> usize {
 
 /// The record types with more than one constructor. Field 0 of such a record says
 /// which constructor it has. A target can keep that in the header, as it fits a byte.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Tagged([u64; 32]);
-
-impl Default for Tagged {
-    fn default() -> Self {
-        Self([0; 32])
-    }
-}
 
 impl Tagged {
     pub(crate) fn set(&mut self, ty: Ty, tagged: bool) {

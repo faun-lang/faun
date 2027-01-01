@@ -189,7 +189,6 @@ pub(crate) struct Functions {
     shapes: Shapes,
     loops: Loops,
     share: Program,
-    tagged: crate::ssa::Tagged,
 }
 
 impl Functions {
@@ -257,7 +256,7 @@ impl Functions {
         types: &crate::check::Types,
         tagged: crate::ssa::Tagged,
     ) {
-        self.tagged = tagged;
+        self.out.tagged = tagged;
         emitter.tagged(&tagged);
         let first_worker = self.table.len();
         self.fuse();
@@ -522,6 +521,7 @@ fn replaces(value: Repr, other: Repr) -> bool {
 /// Writes one function, with others copied into it.
 #[derive(Default)]
 struct Writer {
+    tagged: crate::ssa::Tagged,
     ssa: Ssa,
     /// Every record that this makes, in order, with its fields.
     records: Vec<(Val, Args)>,

@@ -105,12 +105,9 @@ impl Code {
             Inst::Result(i) => self.result(home, wide(i)),
             Inst::Global(slot) => self.global(value, slot),
             Inst::Argc => self.global(value, 0),
-            Inst::Field(base, i) => {
-                let (offset, size) = self.place(base, value, i);
-                self.load_field(value, base, offset, size);
-            }
+            Inst::Field(base, i) => self.load_field(value, base, self.place(base, value, i)),
             Inst::Move(x) => self.pass(x, home),
-            Inst::Length(base) => self.load_field(value, base, 0, self.width(value)),
+            Inst::Length(base) => self.load_field(value, base, (0, 8)),
             Inst::Record(_) | Inst::Refill(..) => self.record(f, inst, value),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
@@ -396,13 +393,11 @@ impl Code {
 
     /// The offset of a field and its size.
     pub(super) fn place(&self, record: Val, value: Val, i: u32) -> (i32, u8) {
-        match wide(i).checked_sub(self.tags(record)) {
-            Some(i) => (field(i), self.width(value)),
-            None => (TAG, 1),
-        }
+        let i = wide(i).checked_sub(self.tags(record));
+        i.map_or((TAG, 1), |i| (field(i), self.width(value)))
     }
 
-    fn load_field(&mut self, value: Val, base: Val, offset: i32, size: u8) {
+    fn load_field(&mut self, value: Val, base: Val, (offset, size): (i32, u8)) {
         self.homes.read(base, 0);
         let from = Self::memory_at(self.input(base, RESULT), offset);
         self.load(self.homes.loc(value), from, size);
@@ -444,14 +439,7 @@ impl Code {
         let old = old.map(|x| self.homes.read(x, wanted));
         let to = old.and_then(Loc::register).unwrap_or(RESULT);
         self.give(v, to);
-        for (i, &x) in (0..).zip(fields) {
-            if !self.homes.small(x) {
-                let end = self.position();
-                let test = self.check(x);
-                let operands = [Loc::Reg(to), Loc::None, Loc::None];
-                self.leave_with(Exact::MarkField, operands, operands[0], end, &[test], i);
-            }
-        }
+        self.mark_large(to, fields);
         let mut mask = 0;
         for (i, &x) in fields.iter().enumerate().rev() {
             mask =
@@ -460,20 +448,34 @@ impl Code {
                 self.write_item(self.homes.loc(x), Self::memory_at(to, field(i)), 8);
             }
         }
-        let tag = match tag.first().map(|&x| self.homes.loc(x)) {
-            Some(Loc::Num(n)) => usize::try_from(n).unwrap(),
-            Some(tag) => {
-                self.write_item(tag, Self::memory_at(to, TAG), 1);
-                0
-            }
-            None => 0,
-        };
+        let tag = tag.first().map_or(0, |&x| self.known_tag(to, x));
         if let Some(old) = old {
             self.describe(to, mask, fields.len(), tag);
             self.bring(old, RESULT);
         } else {
             self.allocate(mask, fields.len(), tag);
         }
+    }
+
+    /// Note which fields of a new record have a large number.
+    fn mark_large(&mut self, record: u8, fields: &[Val]) {
+        for (i, &x) in (0..).zip(fields) {
+            if !self.homes.small(x) {
+                let end = self.position();
+                let test = self.check(x);
+                let operands = [Loc::Reg(record), Loc::None, Loc::None];
+                self.leave_with(Exact::MarkField, operands, operands[0], end, &[test], i);
+            }
+        }
+    }
+
+    /// The tag to put in a new header. Write one that isn't constant after that.
+    fn known_tag(&mut self, record: u8, tag: Val) -> usize {
+        if let Loc::Num(n) = self.homes.loc(tag) {
+            return usize::try_from(n).unwrap();
+        }
+        self.write_item(self.homes.loc(tag), Self::memory_at(record, TAG), 1);
+        0
     }
 
     pub(super) fn start_program(&mut self) {

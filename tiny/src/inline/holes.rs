@@ -7,8 +7,7 @@ use super::{Body, Function, Functions, State, Writer, results_after};
 use crate::{
     Emitter,
     ssa::{
-        Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, RESULTS, Repr, Tagged,
-        Val, narrow,
+        Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, RESULTS, Repr, Val, narrow,
     },
 };
 
@@ -23,7 +22,6 @@ struct Site {
 /// The function that fills a field, and the result that it stores there.
 #[derive(Clone, Copy)]
 struct Filler {
-    tagged: Tagged,
     id: FunId,
     result: usize,
 }
@@ -155,7 +153,6 @@ impl Functions {
             return;
         }
         let filler = Filler {
-            tagged: self.tagged,
             id: FunId::new(self.table.len()),
             result,
         };
@@ -261,7 +258,7 @@ impl Writer {
             self.names[empty] = self.push(Inst::Num(0), f.repr[empty].owned());
             self.code(f, 0, 0, rest, None);
             // Items follow a length, but fields start at the pointer.
-            let before = 1 + i64::from(filler.tagged.has(f.repr[record.index()]));
+            let before = 1 + i64::from(self.tagged.has(f.repr[record.index()]));
             let offset = self.push(Inst::Num(8 * (i64::from(field) - before)), Repr::WORD);
             let at = Inst::Binary(Bin::Add, self.names[record.index()], offset);
             self.push(at, Repr::WORD)
