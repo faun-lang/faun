@@ -339,7 +339,8 @@ impl Builder {
             *v = to(*v);
         }
         ssa.rename(to);
-        for (v, _) in &mut self.open {
+        let typed = self.open.iter_mut().chain(&mut self.replaced);
+        for v in typed.map(|(v, _)| v).chain(&mut self.optional) {
             *v = to(*v);
         }
         let arithmetic = std::mem::take(&mut self.arithmetic);
