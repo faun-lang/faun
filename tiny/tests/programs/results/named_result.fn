@@ -1,0 +1,12 @@
+# A signature can name its result type. Every error keeps what it is there.
+Parsed = Result(Nat, [Bad(Nat), End])
+
+parse : Nat -> Parsed
+parse(0) -> Error(End)
+parse(1) -> Error(Bad(7))
+parse(n) -> Ok(n)
+
+main!(host) -> (
+  host.println!("${parse(0).inspect()} ${parse(1).inspect()} ${parse(3).inspect()}")
+  host.exit!(0)
+)
