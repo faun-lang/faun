@@ -1,0 +1,40 @@
+# Tasks that wait, and are told to stop.
+import faun.host {Host, run_with!, Fifo, both!, first!, within!, sleep!, yield!}
+
+main!(host) -> (
+  run_with!(Fifo.new, |_| program!(host))
+  host.exit!(0)
+)
+
+program! : Host => {}
+program!(host) -> (
+  both = both!(|_| named!(host, 20, "slow"), |_| named!(host, 5, "quick"))
+  host.println!("both: ${both}")
+  failed = both!(|_| named!(host, 3600000, "hour"), |_| (
+    sleep!(milliseconds(5))?
+    within!(milliseconds(5), |_| named!(host, 3600000, "inner"))
+  ))
+  host.println!("failed: ${failed}")
+  winner = first!(|_| named!(host, 9, "slow"), |_| named!(host, 3, "quick"))
+  host.println!("first: ${winner}")
+  turns = both!(|_| count!(host, "a", 3), |_| count!(host, "b", 3))
+  host.println!("turns: ${turns}")
+)
+
+count! : (Host, Str, Nat) => Result({}, [Stopped, TimedOut])
+count!(_, _, 0) -> Ok({})
+count!(host, name, left) -> (
+  host.println!("  ${name}${left}")
+  yield!({})?
+  count!(host, name, left - 1)
+)
+
+named! : (Host, Nat, Str) => Result(Str, [Stopped, TimedOut])
+named!(host, count, name) -> (
+  result = sleep!(milliseconds(count))
+  host.println!("  ${name}: ${result}")
+  result.map(|_| name)
+)
+
+milliseconds : Nat -> U64
+milliseconds(count) -> U64.wrap(count * 1000000)

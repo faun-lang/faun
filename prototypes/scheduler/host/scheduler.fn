@@ -1,0 +1,206 @@
+# What a scheduler is, and the usual one. Nothing here has an effect, and a task is only its
+# number.
+
+export {Id, Event.*, Action.*, Scheduler, Fifo}
+
+Id = Nat
+
+# What happened.
+Event : [
+  Started(Id),
+  # A task asks: to wait for some nanoseconds, for a turn, for two tasks that it started, or
+  # for a system call.
+  Slept(Id, U64),
+  Yielded(Id),
+  Forked(Id, Id, Id),
+  Called(Id),
+  # The call would have waited. The task continues once the system says that it is ready.
+  Blocked(Id),
+  # A task ended, and whether that stops the one beside it.
+  Ended(Id, Bool),
+  # What the clock reads, and after a wait also which tasks are ready.
+  Time(U64),
+  Woke(U64, List(Id)),
+]
+
+# What to do next.
+Action : [
+  # Continue a task, with the call it asked for if it did, or tell it to stop.
+  Resume(Id),
+  Stop(Id),
+  # Continue a task with what two others returned, and whether the second ended first.
+  Join(Id, Id, Id, Bool),
+  Look,
+  # Wait until a task is ready, or until a time at the latest.
+  Wait,
+  WaitUntil(U64),
+  Finish,
+].(
+  equals : (Action, Action) -> Bool
+  inspect : Action -> Str
+)
+
+Scheduler(s) = where s.decide : (s, Event) -> (s, Action)
+
+Doing : [
+  Free,
+  Goes,
+  Sleeps(U64),
+  Blocks,
+  # The two tasks, how many of them still run, and whether the second ended first.
+  Joins(Id, Id, Nat, Bool),
+]
+
+Asking : [Nobody, Sleeper(Id, U64)]
+
+Info = {parent: Id, is_told: Bool, doing: Doing}
+
+no_info : Info
+no_info = {parent: 0, is_told: False, doing: Free}
+
+# Tasks continue in the order in which they became ready.
+Fifo : {
+  infos: List(Info),
+  ready: List(Id),
+  timers: SortedMap((U64, Id), {}),
+  # The sleep that needs to know what time it is.
+  asking: Asking,
+  # How many tasks wait for the system.
+  blocked: Nat,
+  # How many turns there were since the last wait.
+  turns: Nat,
+}.(
+  new : Fifo
+  new = Fifo({
+    infos: [], ready: [], timers: SortedMap.empty, asking: Nobody, blocked: 0, turns: 0,
+  })
+
+  decide : (Fifo, Event) -> (Fifo, Action)
+  decide(fifo, event) -> event is (
+    Started(id) then
+      next(fifo.with_info(id, {doing: Goes, *no_info}).with_ready(id))
+    Yielded(id) then next(fifo.with_ready(id))
+    Slept(id, _) if fifo.info(id).is_told then (fifo, Stop(id))
+    Slept(id, duration) then
+      (Fifo({asking: Sleeper(id, duration), *fifo}), Look)
+    Forked(parent, one, two) then (
+      is_told = fifo.info(parent).is_told
+      child = {parent, is_told, doing: Goes}
+      after = fifo
+        .with_doing(parent, Joins(one, two, 2, False))
+        .with_info(one, child)
+        .with_info(two, child)
+        .with_ready(one)
+        .with_ready(two)
+      next(after)
+    )
+    Ended(0, _) then (fifo, Finish)
+    Ended(id, stops) then ended(fifo, id, stops)
+    Called(id) if fifo.info(id).is_told then (fifo, Stop(id))
+    Called(id) if fifo.turns < most_turns then
+      (Fifo({turns: fifo.turns + 1, *fifo}), Resume(id))
+    Called(id) then next(fifo.with_ready(id))
+    Blocked(id) then
+      next(Fifo({blocked: fifo.blocked + 1, *fifo}).with_doing(id, Blocks))
+    Time(now) then next(asked(fifo, now))
+    Woke(now, ids) then
+      next(woken(ids.fold(Fifo({turns: 0, *fifo}), unblocked), now))
+  )
+
+  info : (Fifo, Id) -> Info
+  info(fifo, id) -> fifo.infos.get(id).ok_or(no_info)
+
+  # A new number is at most one past the last.
+  with_info : (Fifo, Id, Info) -> Fifo
+  with_info(fifo, id, info) ->
+    if id < fifo.infos.size() then Fifo({infos: fifo.infos.set(id, info), *fifo})
+    else Fifo({infos: fifo.infos.append(info), *fifo})
+
+  with_doing : (Fifo, Id, Doing) -> Fifo
+  with_doing(fifo, id, doing) ->
+    Fifo({infos: fifo.infos.update(id, |info| {doing, *info}), *fifo})
+
+  with_ready : (Fifo, Id) -> Fifo
+  with_ready(fifo, id) -> Fifo({ready: fifo.ready.append(id), *fifo})
+)
+
+# How many turns the tasks have before the system is asked what else is ready.
+most_turns : Nat
+most_turns = 64
+
+next : Fifo -> (Fifo, Action)
+next(fifo) -> fifo.ready is (
+  [_, *_] if fifo.turns >= most_turns & has_waits(fifo) then
+    (fifo, WaitUntil(0))
+  [id, *ready] then (
+    after = Fifo({ready, turns: fifo.turns + 1, *fifo})
+    (after, if after.info(id).is_told then Stop(id) else Resume(id))
+  )
+  [] then fifo.timers.first() is (
+    Ok(((time, _), _)) then (fifo, WaitUntil(time))
+    Error(_) if fifo.blocked > 0 then (fifo, Wait)
+    # Nothing is left that could continue. If a task still waits, the loop reports it.
+    Error(_) then (fifo, Finish)
+  )
+)
+
+has_waits : Fifo -> Bool
+has_waits(fifo) -> fifo.blocked > 0 | !fifo.timers.is_empty()
+
+unblocked : (Fifo, Id) -> Fifo
+unblocked(fifo, id) -> Fifo({blocked: fifo.blocked - 1, *fifo})
+  .with_doing(id, Goes)
+  .with_ready(id)
+
+asked : (Fifo, U64) -> Fifo
+asked(fifo, now) -> fifo.asking is (
+  Nobody then fifo
+  Sleeper(id, duration) then (
+    time = now + duration
+    after = Fifo({
+      asking: Nobody, timers: fifo.timers.insert((time, id), {}), *fifo
+    })
+    after.with_doing(id, Sleeps(time))
+  )
+)
+
+woken : (Fifo, U64) -> Fifo
+woken(fifo, now) -> fifo.timers.first() is (
+  Ok(((time, id), _)) if time <= now then (
+    after = Fifo({timers: fifo.timers.remove((time, id)), *fifo})
+    woken(after.with_doing(id, Goes).with_ready(id), now)
+  )
+  _ then fifo
+)
+
+ended : (Fifo, Id, Bool) -> (Fifo, Action)
+ended(fifo, id, stops) -> (
+  parent = fifo.info(id).parent
+  fifo = fifo.with_info(id, no_info)
+  fifo.info(parent).doing is (
+    Joins(one, two, 2, _) then (
+      after = fifo.with_doing(parent, Joins(one, two, 1, id == two))
+      next(if stops then told(after, if id == one then two else one) else after)
+    )
+    Joins(one, two, _, is_second) then
+      (fifo.with_doing(parent, Goes), Join(parent, one, two, is_second))
+    _ then next(fifo)
+  )
+)
+
+# Tells a task to stop, and those that it waits for.
+told : (Fifo, Id) -> Fifo
+told(fifo, id) -> (
+  info = fifo.info(id)
+  info.doing is (
+    Free then fifo
+    Goes then fifo.with_info(id, {is_told: True, *info})
+    Sleeps(time) then (
+      after = fifo.with_info(id, {is_told: True, doing: Goes, *info}).with_ready(id)
+      Fifo({timers: after.timers.remove((time, id)), *after})
+    )
+    Blocks then unblocked(fifo.with_info(id, {is_told: True, *info}), id)
+    Joins(one, two, _, _) then
+      told(told(fifo.with_info(id, {is_told: True, *info}), one), two)
+  )
+)

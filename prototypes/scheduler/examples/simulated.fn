@@ -1,0 +1,41 @@
+# A scheduler of the program's own, in which time passes only when every task waits. Three
+# days of retries end at once.
+import faun.host {Host, run_with!, both!, within!, sleep!, Scheduler, Fifo, Event.*, Action.*}
+
+main!(host) -> (
+  result = run_with!(Simulated({inner: Fifo.new, now: 0}), |_| within!(hours(72), |_| both!(
+    |_| retry!(host, "backup", hours(1), 6),
+    |_| retry!(host, "report", hours(5), 3),
+  )))
+  host.println!("${result}")
+  host.exit!(0)
+)
+
+# Tells the scheduler inside what time it is, and never asks the loop to wait.
+Simulated(s) : {inner: s, now: U64}.(
+  decide : (Simulated(s), Event) -> (Simulated(s), Action) where Scheduler(s)
+  decide(simulated, event) -> (
+    (inner, action) = simulated.inner.decide(event)
+    now = simulated.now
+    action is (
+      Look then Simulated({inner, now}).decide(Time(now))
+      WaitUntil(time) then (
+        later = now.max(time)
+        Simulated({inner, now: later}).decide(Woke(later, []))
+      )
+      _ then (Simulated({inner, now}), action)
+    )
+  )
+)
+
+hours : Nat -> U64
+hours(count) -> U64.wrap(count * 3600000000000)
+
+# Waits twice as long after each try.
+retry! : (Host, Str, U64, Nat) => Result(Str, _)
+retry!(_, name, _, 0) -> Ok("${name} gave up")
+retry!(host, name, delay, tries) -> (
+  host.println!("${name}: ${tries} left")
+  sleep!(delay)?
+  retry!(host, name, delay + delay, tries - 1)
+)

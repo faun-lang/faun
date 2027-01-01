@@ -1,0 +1,93 @@
+# The requests of a task, and the routines that the target or the compiler writes.
+
+export {
+  Step.*, Answer.*, Task, Wrapped, Handle.*, Raw.*, Poller.*,
+  sleep_for!, take_turn!, run_both!,
+  start_task!, resume_task!, wrap, unwrap,
+  clock!, sleep!, exit!, socket!, option!, poller!,
+}
+
+# How far a task got: to its end, or to a request with the rest of the task. `Done` is true
+# for an end that stops the task beside it.
+Step(answer) : [
+  Done(Bool, Wrapped),
+  Sleep(U64, Task(answer)),
+  GoOn({}, Task(answer)),
+  # These have the number of a handle, which the task keeps.
+  Read(U32, Nat, Task(answer)),
+  Write(U32, List(U8), Task(answer)),
+  Accept(U32, Task(answer)),
+  Forget(U32, Task(answer)),
+  Both(Step(answer), Step(answer), Task(answer)),
+]
+
+Answer : [
+  # No task is running, so there is no loop to answer.
+  NoTask,
+  Fine,
+  StopNow,
+  # What two tasks returned, and whether the second ended first.
+  Joined(Wrapped, Wrapped, Bool),
+  # What a system call read, and what it returned.
+  Did(List(U8), Nat),
+]
+
+# An open socket.
+Handle : [Handle(U32)].(
+  read! : (Handle, Nat) => Answer where Waits(Read)
+  read!(_, _) -> NoTask
+
+  write! : (Handle, List(U8)) => Answer where Waits(Write)
+  write!(_, _) -> NoTask
+
+  accept! : Handle => Answer where Waits(Accept)
+  accept!(_) -> NoTask
+
+  # Says that another socket may have the number soon.
+  forget! : Handle => Answer where Waits(Forget)
+  forget!(_) -> NoTask
+
+  close! : Handle => Nat where Consumes(Handle)
+)
+
+sleep_for! : U64 => Answer where Waits(Sleep)
+sleep_for!(_) -> NoTask
+
+take_turn! : {} => Answer where Waits(GoOn)
+take_turn!(_) -> NoTask
+
+run_both! : (Step(Answer), Step(Answer)) => Answer where Waits(Both)
+run_both!(_, _) -> NoTask
+
+Task(answer) : [Task(answer)]
+start_task! : (s, s => Step(answer)) => Step(answer)
+resume_task! : (Task(answer), answer) => Step(answer)
+
+Wrapped : [Wrapped]
+wrap : a -> Wrapped where Consumes(a)
+unwrap : Wrapped -> a
+
+clock! : Nat => U64
+sleep! : (Nat, U64) => Nat
+socket! : (Nat, Nat, Nat) => Nat
+option! : (Raw, Nat, Nat, List(U8)) => Nat
+poller! : Nat => Nat
+exit! : U8 => []
+
+# A descriptor by its number. The calls with `now` fail where they would wait.
+Raw : [Raw(U32)].(
+  write! : (Raw, List(U8)) => Nat
+  receive_now! : (Raw, List(U8), Nat) => (List(U8), Nat)
+  send_now! : (Raw, List(U8)) => Nat
+  accept_from! : (Raw, Nat, Nat, Nat) => Nat
+  close! : Raw => Nat
+  bind! : (Raw, List(U8)) => Nat
+  listen! : (Raw, Nat) => Nat
+  connect! : (Raw, List(U8)) => Nat
+)
+
+# An `epoll`.
+Poller : [Poller(U32)].(
+  watch! : (Poller, Nat, Nat, List(U8)) => Nat
+  events! : (Poller, Nat, Nat) => (List(U8), Nat)
+)

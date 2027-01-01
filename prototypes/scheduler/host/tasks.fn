@@ -1,0 +1,52 @@
+# What a program calls.
+
+import system {Step.*, Answer.*, start_task!, wrap, unwrap, sleep_for!, take_turn!, run_both!, exit!}
+
+export {both!, first!, within!, sleep!, yield!}
+
+# Runs two functions at once. The first `Error` stops the other and is returned.
+both! : ({} => Result(a, e), {} => Result(b, e)) => Result((a, b), e)
+both!(one!, two!) -> (
+  one = start_task!({}, |_| ended(one!({})))
+  two = start_task!({}, |_| ended(two!({})))
+  run_both!(one, two) is (
+    Joined(first, second, is_second_first) then
+      joined(unwrap(first), unwrap(second), is_second_first)
+    _ then exit!(249)
+  )
+)
+
+ended : Result(a, e) -> Step(Answer)
+ended(result) -> Done(result.is_error(), wrap(result))
+
+joined : (Result(a, e), Result(b, e), Bool) -> Result((a, b), e)
+joined(_, Error(error), True) -> Error(error)
+joined(Error(error), _, _) -> Error(error)
+joined(_, Error(error), _) -> Error(error)
+joined(Ok(one), Ok(two), _) -> Ok((one, two))
+
+first! : ({} => a, {} => a) => a
+first!(one!, two!) -> both!(|_| Error(one!({})), |_| Error(two!({}))) is (
+  Error(result) then result
+  Ok((never, _)) then never
+)
+
+# Stops the function after some nanoseconds, and returns `Error(TimedOut)` then.
+within! : (U64, {} => Result(a, _)) => Result(a, _)
+within!(limit, work!) -> first!(
+  |_| work!({}),
+  |_| (
+    sleep!(limit)?
+    Error(TimedOut)
+  ),
+)
+
+sleep! : U64 => Result({}, [Stopped])
+sleep!(duration) -> waited(sleep_for!(duration))
+
+yield! : {} => Result({}, [Stopped])
+yield!(_) -> waited(take_turn!({}))
+
+waited : Answer -> Result({}, [Stopped])
+waited(StopNow) -> Error(Stopped)
+waited(_) -> Ok({})
