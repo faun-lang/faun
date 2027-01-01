@@ -360,12 +360,15 @@ impl Program {
         Ok(())
     }
 
-    /// Only a new record in its memory can use a record after `Renew`.
+    /// Only a new record in its memory can use what `Renew` or `Space` gives.
     fn renewals(f: &Ssa) -> Check {
         for (i, block) in f.blocks.iter().enumerate() {
             for at in block.range() {
-                let Inst::Renew(x, ..) = f.code[at].1 else {
-                    continue;
+                let (v, inst) = f.code[at];
+                let x = match inst {
+                    Inst::Renew(x, ..) => x,
+                    Inst::Space(_) => v,
+                    _ => continue,
                 };
                 let mut seen = HashSet::from([i]);
                 let mut pending = vec![(i, at + 1)];
@@ -469,6 +472,7 @@ impl Program {
             Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
             Inst::Numeral(..) => is(v, INDEX),
             Inst::Argc => is(v, U64),
+            Inst::Space(_) => record(f.ty(v)),
             // A constructor without fields is a literal too.
             Inst::Literal(..) => list(f.ty(v)) || record(f.ty(v)),
             Inst::Move(x) => list(f.ty(x)) && is(x, f.ty(v)),
@@ -1164,7 +1168,9 @@ fn makes_records(text: &str) -> bool {
     let program = build("main.fn", text).unwrap();
     program.functions.values().any(|f| {
         program.function(f).unwrap();
-        code(f).iter().any(|i| matches!(i, Inst::Record(_)))
+        code(f)
+            .iter()
+            .any(|i| matches!(i, Inst::Record(_) | Inst::Refill(..)))
     })
 }
 
@@ -1797,6 +1803,36 @@ fn release_a_record_and_take_its_fields_at_once() {
                 .iter()
                 .any(|i| matches!(i, Inst::Effect(Host::Hold, _)))
         );
+    }
+}
+
+#[test]
+fn take_the_memory_of_a_node_before_making_its_children() {
+    // The calls are in the block of the record, or in a loop before it.
+    let two = "Tree : [Leaf, Node(Tree, Tree)]
+make : Nat -> Tree
+make(0) -> Leaf
+make(n) -> Node(make(n - 1), make(n - 1))
+main!(h) -> h.exit!(if make(h.args!().size()) is Leaf then 0 else 1)";
+    let many = "Box : {a: Nat, b: Nat, c: Nat, d: Nat}
+Tree : {inner: Box, outer: Box, under: List(Tree)}
+make : Nat -> Tree
+make(n) -> (
+  under = List.range(n).map(|_| make(n - 1))
+  inner = Box({a: n, b: n + 1, c: n + 2, d: n + 3})
+  Tree({inner, outer: Box({a: n + 4, b: n + 5, c: n + 6, d: n + 7}), under})
+)
+main!(h) -> h.exit!(U8.wrap(make(h.args!().size()).under.size()))";
+    for text in [two, many] {
+        let program = build("main.fn", text).unwrap();
+        let early = program.functions.values().any(|f| {
+            program.function(f).unwrap();
+            let code = code(f);
+            let space = code.iter().position(|i| matches!(i, Inst::Space(_)));
+            let call = |i: &Inst| matches!(i, Inst::Call(..));
+            space.is_some_and(|at| at < code.iter().position(call).unwrap())
+        });
+        assert!(early, "{text}");
     }
 }
 

@@ -578,6 +578,8 @@ pub enum Inst {
     /// memory if nothing else referred to it. The third mask has the fields that stay
     /// the same.
     Renew(Val, u16, u16, u16, u8),
+    /// Memory for a new record with this many words.
+    Space(u8),
     /// Make a record in the memory that comes first. The rest are its fields. Those
     /// with these bits are there already.
     Refill(Args, u16),
@@ -627,6 +629,7 @@ impl Inst {
             | Self::Numeral(..)
             | Self::Num(_)
             | Self::Argc
+            | Self::Space(_)
             | Self::Global(_)
             | Self::Result(_) => {}
         }

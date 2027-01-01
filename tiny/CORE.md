@@ -749,6 +749,11 @@ need a release. The new record then gets the same memory, and fields such as `m`
 and `b` stay where they are. If the old record is shared, the program lowers its
 count and copies those fields to new memory. `Refill` writes the other fields.
 
+`Node(make(n - 1), make(n - 1))` would put each node after everything under it, but most
+programs then read the node first. So before a call that gives a
+record, a function takes the `Space` for a record of the same type if every path makes one.
+`Refill` writes the fields when they're there. Scene takes half as long with its nodes in this order.
+
 `TakeItem` does the same for a list read when the next use replaces
 that slot. Both moves end borrows. A borrowed parent can have a count of one even when its
 owner still needs every child.

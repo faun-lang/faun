@@ -1,0 +1,44 @@
+# run: 0, 1, 2, 3, 5
+# Each function can take the memory for a node before it makes the nodes under it.
+Tree : [Leaf, Node(Tree, Nat, Tree)].(
+  make : Nat -> Tree
+  make(0) -> Leaf
+  make(n) -> Node(make(n - 1), n * 1152921504606846976, make(n - 1))
+
+  sum : Tree -> Nat
+  sum(Leaf) -> 0
+  sum(Node(a, n, b)) -> a.sum() + n + b.sum()
+
+  # A leaf on one side needs no new node.
+  prune : (Tree, Nat) -> Tree
+  prune(Leaf, _) -> Leaf
+  prune(Node(a, n, b), least) -> (
+    if n < least return Leaf
+    Node(prune(b, least + 1), n, prune(a, least))
+  )
+)
+
+Place : {x: F64, y: F64, z: F64, w: F64}
+
+Group : {name: Str, size: Nat, here: Place, there: Place, under: List(Group)}.(
+  make : (Nat, Nat) -> (Nat, Group)
+  make(n, seed) -> (
+    (seed, under) = List.range(n).map_with_state(seed + 1, |state, i| make(n - 1 - i, state))
+    size = 1 + under.map(.size).sum()
+    here = Place({x: F64.round_of_nat(seed), y: 1.0, z: 2.0, w: 3.0})
+    (seed, Group({name: "g${seed}", size, here, there: here, under}))
+  )
+
+  text : Group -> Str
+  text(Group({name, size, here, there, under})) -> (
+    rest = under.map(.text()).join(" ")
+    "${name}:${size}:${here.x + there.x}(${rest})"
+  )
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  tree = Tree.make(n)
+  (count, group) = Group.make(n, 0)
+  "${tree.sum()} ${tree.prune(2).sum()} ${tree.sum()} ${count} ${group.text()}"
+))
