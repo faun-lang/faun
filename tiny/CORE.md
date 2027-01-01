@@ -809,33 +809,33 @@ costs four, as much as a branch with two arms and a join. Reading a packed
 item costs one and writing it costs four, however many words it takes.
 A call to the function itself can become a jump and costs one.
 
-A function costing up to 14 is small. One costing up to 100 also gets copied
-if its body can go away and it has only one call or all its calls can
-repeat. A function without branches also qualifies if any call can repeat
-or it updates a list. Copying consecutive updates together lets them share
-the first check for a private list.
+A function costing up to 14 is small and goes into every caller. A larger one
+goes where the copy removes enough to pay for the code it adds.
 
-For a list of packed records, the estimate charges one for each check after
-the first. Even a function with branches can then be worth copying to several
-places. It must edit packed records more than once, call no other function
-and cost at most 100 across all copies.
+- With one call, the original goes away, so the function can cost up to 100.
+- If that call repeats and the function makes two or more calls itself, it can
+  cost up to 220. It saves registers around those calls each time it runs, and
+  a copy leaves that to the caller. The loop in Richards takes in `run` this
+  way, with the code for all four kinds of task. A function without such calls
+  has nothing to save. In a large caller its values could spill.
+- If every call repeats, all the copies together can cost up to 200.
+- A function without branches can cost up to 100 in each place if any call
+  can repeat or it updates a list. Copying consecutive updates together lets
+  them share the first check for a private list.
 
 A function that loops call often has helpers of its own. In Camera Pipe, a loop
-calls `sharpened`, which calls `blurred` three times. If only loops reach a helper
-and its copies cost at most 100 together, they also go into the caller, where
-the loop can compute what they share once.
+calls `sharpened`, which calls `blurred` three times. If only loops reach a helper,
+its calls count as repeated too, and in the caller the loop can compute what
+they share once.
 
 In `walk(n - 1, mix(x, n))`, `mix` can
 repeat each time `walk` calls
 itself. The compiler finds these calls as it walks the blocks backwards
 to find calls inside loops.
 
-Most copies must fit in 200 instructions. A chain of searches and packed
-edits with a single caller can cost up to 200 per search. This keeps
-the edits together without duplicating the code. Even then the body can
-have at most 100 instructions more than that budget, up to 800 in all.
-Counted loops stay separate so they have the registers that the caller's
-values would take.
+Instructions that cost nothing still take space, so a body of more than 440
+instructions stays where it is. Counted loops stay separate so they have the
+registers that the caller's values would take.
 
 When each block jumps to the next, the copy can use the arguments of a
 jump directly in the next block. A parameter remains only when its type
@@ -883,12 +883,9 @@ small natural. A conversion of that position to `Nat` can use it directly.
 A search needs one outside call and a test that still has both arms after
 substitution. For example, the item or fallback in `xs.get(i).ok_or(0)`
 reaches the comparison as a block parameter. After the search, the function can still
-read the item it found. The inliner can copy both into callers when
-their total cost across call sites fits the copy limit.
+read the item it found.
 
 The search tests inside the body, so its back edge jumps without a test.
-A chain of searches can move into a single caller along with the packed
-list edits that use their results.
 
 A caller that reads just the third field of a packed item can leave out the
 others, even if the function returns a default record when the index is too
