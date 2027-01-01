@@ -1217,17 +1217,24 @@ impl Front<'_, '_> {
             self.ssa.loop_end(body.header, body.i, [n]);
             return Some((body.slots[0].0, NAT));
         }
-        // A short-circuit stops the loop by setting the index to its bound.
+        // A short-circuit stops the loop by setting the index to its bound. Only
+        // the other arm advances, so that the test stays next to its branch.
         let one = self.ssa.int(1);
-        let advance = self.ssa.binary(Bin::Add, body.i, one, U64);
-        let yes = self.ssa.start();
+        let stops = matches!(op, FindIndex | Any);
+        let mut advance = Val::NONE;
+        let [yes, no] = [stops, !stops].map(|stop| {
+            let arm = self.ssa.start();
+            if !stop {
+                advance = self.ssa.binary(Bin::Add, body.i, one, U64);
+            }
+            arm
+        });
         let (a, b) = match op {
             KeepWhile => ([advance, advance], [body.bound, body.i]),
             FindIndex => ([body.bound, body.i], [advance, init.0]),
             Any => ([body.bound, test], [advance, test]),
             _ => ([advance, test], [body.bound, test]),
         };
-        let no = self.ssa.start();
         let step = self.ssa.join(test, (yes, a), (no, b), [U64, init.1]);
         self.ssa.loop_jump(body.header, step, [step + 1]);
         self.set_errors(body.slots[0].0, self.errors_of(init.0));

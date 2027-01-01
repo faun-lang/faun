@@ -1,6 +1,6 @@
 //! The least and the greatest value that a number can have.
 use crate::check::{ERRORS, FAILED, TRY, Ty, payload};
-use crate::ssa::{Bin, End, Host, Inst, RESULTS, Repr, Ssa, Val, wide};
+use crate::ssa::{Args, Bin, End, Host, Inst, RESULTS, Repr, Ssa, Val, wide};
 
 pub(crate) type Results = [Range; RESULTS];
 
@@ -188,9 +188,16 @@ pub(crate) fn bound(
                 forwarded.extend(passed);
             } else {
                 for (p, v) in passed {
-                    all[p.index()] = all[p.index()].join(all[v.index()]);
+                    let range = if f.repr[p.index()].number() {
+                        operand(f, &all, v)
+                    } else {
+                        all[v.index()]
+                    };
+                    all[p.index()] = all[p.index()].join(range);
                 }
             }
+        } else if let End::Jump(to, args) = block.end {
+            repeated(f, &mut all, to.index(), i, args);
         }
     }
     if f.constant {
@@ -262,6 +269,68 @@ fn size(f: &Ssa, all: &mut [Range], block: usize, code: &[(Val, Inst)], mut v: V
     if block == 0 && v.index() < f.arity() && large(all, v) {
         all[v.index()] = Range::INDEX;
     }
+}
+
+/// A number that a loop only replaces with small ones is small. The jump back
+/// from block `last` to the loop's `header` passes `args`.
+fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) {
+    let Some(End::Jump(_, init)) = header.checked_sub(1).map(|i| f.blocks[i].end) else {
+        return;
+    };
+    for ((p, &x), &first) in f.blocks[header]
+        .params()
+        .zip(f.args(args))
+        .zip(f.args(init))
+    {
+        if f.repr[p.index()].number() && !all[p.index()].small() {
+            let first = operand(f, all, first);
+            if first.small()
+                && let Some(next) = replaced(f, all, header..last + 1, p, x, &mut 32)
+            {
+                all[p.index()] = first.join(next);
+            }
+        }
+    }
+}
+
+/// The bounds of the small numbers that `x` can be, if it's always `p` or one of
+/// those. `p` belongs to the loop of these `blocks`. Look at up to `limit` jumps.
+fn replaced(
+    f: &Ssa,
+    all: &[Range],
+    blocks: std::ops::Range<usize>,
+    p: Val,
+    x: Val,
+    limit: &mut u32,
+) -> Option<Range> {
+    if x == p {
+        return Some(Range::NONE);
+    }
+    let range = operand(f, all, x);
+    if range.small() {
+        return Some(range);
+    }
+    let params = |i: usize| f.blocks[i].params();
+    let join = (blocks.start + 1..blocks.end).find(|&i| params(i).any(|v| v == x))?;
+    let at = params(join).position(|v| v == x)?;
+    let mut range = Range::NONE;
+    for i in blocks.clone() {
+        if let End::Jump(to, args) = f.blocks[i].end
+            && to.index() == join
+        {
+            // A loop inside this one can change `x` in other ways.
+            *limit = limit.checked_sub(1).filter(|_| i < join)?;
+            range = range.join(replaced(
+                f,
+                all,
+                blocks.clone(),
+                p,
+                f.args(args)[at],
+                limit,
+            )?);
+        }
+    }
+    Some(range)
 }
 
 /// A word without other bounds in exact arithmetic is a length or an index.
