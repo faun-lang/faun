@@ -194,9 +194,13 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn peek_method(&self, owner: &str) -> Option<Op> {
+        self.method_at(self.frame.at, owner)
+    }
+
+    pub(super) fn method_at(&self, at: usize, owner: &str) -> Option<Op> {
         let f = &self.frame;
-        let name = f.tokens.get(f.at + 1)?;
-        if self.kind() != Dot || !matches!(name.kind, Ident | EffectIdent) {
+        let name = f.tokens.get(at + 1)?;
+        if f.tokens[at].kind != Dot || !matches!(name.kind, Ident | EffectIdent) {
             return None;
         }
         lookup(owner, name.text(f.file.source))?.op

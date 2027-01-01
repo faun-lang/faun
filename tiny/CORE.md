@@ -1851,10 +1851,12 @@ the input to the next callback. Each filter opens a branch around the
 rest of the pipeline. A failed test passes the old accumulator to the
 next iteration.
 
-The builder reserves an output array before the loop. If the pipeline
-ends in a sum, the builder shortens the preceding block to drop that
-allocation. Two block parameters carry the index and running sum.
-Otherwise the loop stores the accepted elements and tracks their count.
+Before the loop, the builder looks ahead in the tokens for the operation that ends the
+pipeline. A `sum`, `fold`, `any`, `all`, `count`, `find_index` or `size` takes each item in
+the same loop, so the items need no list. The builder reads the first state of a fold
+before the loop, and its callback after the others. A `find_index` after a filter still gets
+a list, because the filter changes the indexes. At any other end, the loop stores the
+accepted items in an output array and tracks their count. `map2` can also start a pipeline.
 A pipeline can use named callbacks or lambdas that capture scalars.
 Fusion assumes pure, terminating callbacks. It still relies on recognized
 operations.

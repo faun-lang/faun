@@ -815,6 +815,9 @@ struct Input {
     collect: bool,
 }
 
+/// Each test that an item has to pass, and the block where it holds.
+type Filters = Vec<(Val, BlockId)>;
+
 // The values that cross a loop edge.
 struct Loop {
     header: BlockId,
@@ -834,15 +837,18 @@ struct Loop {
 
 impl Front<'_, '_> {
     fn pipeline(&mut self, mut input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
-        let zero = self.ssa.int(0);
         let op = self.inputs_for_loop(&mut input, op, next)?;
-        let (op, init, wanted) = self.loop_seed(op, ty, [zero, input.bound], next)?;
+        if op.joins() {
+            return self.fuse(input, ty, op, next);
+        }
+        let zero = self.ssa.int(0);
+        let (op, init, _) = self.loop_seed(op, ty, [zero, input.bound], next)?;
         if op == FlatMap {
             self.ssa.flat_capacity();
         }
         let output = op.length().map(|length| {
             let dst = self.ssa.host(Host::Array, &[input.bound], LONGS);
-            if op != Map && matches!(length, Length::Input | Length::Minimum) {
+            if matches!(length, Length::Input) {
                 self.set_length(dst, Local(input.bound));
             }
             dst
@@ -851,19 +857,8 @@ impl Front<'_, '_> {
         let mut body = self.begin_loop(init, op, input.bound, zero, output, None)?;
         let acc = self.loop_value(&body)?;
         let read @ (x, _) = (self.loop_item(input, op, body.i)?, self.ssa.mark());
-        match op {
-            Map | KeepIf | Sum => return self.fuse(&body, input, read, op, next),
-            Count | Any | All | FindIndex | KeepWhile => {
-                return self.search(&body, x, op, wanted, init, next);
-            }
-            _ => (),
-        }
         let result = match op {
             Sort | Reverse => x,
-            Map2 => {
-                let y = self.read_at(input.other?, body.i)?;
-                self.apply(&[x, y], next)?
-            }
             _ => self.step_result(op, acc, x, next)?,
         };
         self.end_args()?;
@@ -874,7 +869,7 @@ impl Front<'_, '_> {
             (Sort | SortOn, Some(dst)) => self.sort(&body, input.list, dst, result),
             (MapWithState, _) => self.map_with_state(&body, input, read, result),
             (_, Some(dst)) => self.collect_loop(&body, op, dst, result),
-            _ => self.finish_fold(&mut body, result, op == Times),
+            _ => self.finish_fold(&mut body, result, vec![], op == Times),
         }
     }
 
@@ -948,7 +943,7 @@ impl Front<'_, '_> {
                 }
             }
             TryEach => self.tuple(&[])?,
-            Reverse | Sort | SortOn | Map2 | Count | Attempt | Map | FlatMap | KeepIf => {
+            Size | Reverse | Sort | SortOn | Map2 | Count | Attempt | Map | FlatMap | KeepIf => {
                 (zero, U64)
             }
             KeepWhile => (self.ssa.binary(Bin::To, bound, bound, U64), U64),
@@ -1095,38 +1090,121 @@ impl Front<'_, '_> {
         Some(x)
     }
 
-    fn fuse(
-        &mut self,
-        body: &Loop,
-        input: Input,
-        (mut x, end): (Value, usize),
-        mut op: Op,
-        next: u16,
-    ) -> Option<Value> {
-        let old = x;
-        let mut filters = Vec::new();
-        while !input.collect && op != Sum {
-            let y = self.apply(&[x], next)?;
-            self.end_args()?;
-            if op == Map {
-                x = y;
-            } else {
-                self.types.unify(y.1, BOOL)?;
-                filters.push((y.0, self.ssa.start()));
+    /// The operation that takes the items of the chain that starts with `op`, and where
+    /// its arguments start. It's `op` itself if they have to go to a list.
+    fn chain_end(&self, op: Op) -> (Op, usize) {
+        let start = self.frame.at;
+        let (mut at, mut last, mut filtered) = (start, op, false);
+        loop {
+            match last {
+                Map => (),
+                // Only the first operation can have another list.
+                Map2 if at == start => (),
+                KeepIf => filtered = true,
+                // A filter changes the index, and nothing else changes the size.
+                FindIndex if filtered => break,
+                Size if !filtered => break,
+                Sum | Fold | Count | Any | All | FindIndex | Size => return (last, at),
+                _ => break,
             }
-            if matches!(self.peek_method(ty::LIST), Some(Map | KeepIf | Sum)) {
-                op = self.method(ty::LIST)?;
-            } else {
+            let Some(end) = super::pairs::closed(&self.frame.tokens[at..], 1) else {
                 break;
+            };
+            let Some(next) = self.method_at(at + end + 1, ty::LIST) else {
+                break;
+            };
+            (last, at) = (next, at + end + 4);
+        }
+        (op, start)
+    }
+
+    /// Run a chain such as `xs.map(f).keep_if(g).sum()` in one loop.
+    fn fuse(&mut self, input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
+        let start = self.frame.at;
+        let (last, at) = if input.collect {
+            (op, start)
+        } else {
+            self.chain_end(op)
+        };
+        let zero = self.ssa.int(0);
+        // The first state of a fold comes before the loop.
+        self.frame.at = at;
+        let (last, init, wanted) = self.loop_seed(last, ty, [zero, input.bound], next)?;
+        let output = last
+            .length()
+            .map(|_| self.ssa.host(Host::Array, &[input.bound], LONGS));
+        let mut body = self.begin_loop(init, last, input.bound, zero, output, None)?;
+        let after = std::mem::replace(&mut self.frame.at, start);
+        let acc = self.loop_value(&body)?;
+        let old = self.loop_item(input, op, body.i)?;
+        let end = self.ssa.mark();
+        let (x, filters) = self.through((input, old), body.i, op, next)?;
+        if output.is_some() {
+            return self.finish_fusion(&body, (input, old, end), x, filters);
+        }
+        self.frame.at = after;
+        match last {
+            Sum => self.finish_sum(&body, x, filters),
+            Fold => {
+                let result = self.apply(&[acc, x], next)?;
+                self.end_args()?;
+                self.finish_fold(&mut body, result, filters, false)
+            }
+            _ => {
+                let test = match wanted {
+                    Some(y) => self.equal(x, (y, x.1))?,
+                    None if last == Size => self.ssa.bind(Inst::Num(1), BOOL),
+                    None => self.test(x, next)?,
+                };
+                self.end_args()?;
+                Some(self.search(&body, test, last, init, filters))
             }
         }
-        let x = self.fused_item(x, op)?;
-        let reuse = if op == Map && filters.is_empty() {
-            self.map_over(body, input, old, x.1, end)?
-        } else {
-            None
-        };
-        self.finish_fusion(body, x, op, filters, reuse)
+    }
+
+    /// A test that is `skipped` for the items that a filter skips.
+    fn passes(&mut self, filters: Filters, mut test: Val, skipped: bool) -> Val {
+        for (filter, yes) in filters.into_iter().rev() {
+            let no = self.ssa.start();
+            let skipped = self.ssa.bind(Inst::Num(i64::from(skipped)), BOOL);
+            test = self
+                .ssa
+                .join(filter, (yes, [test]), (no, [skipped]), [BOOL]);
+        }
+        test
+    }
+
+    /// An item after the operations of a chain that change or skip it, and the tests of
+    /// those that skip it, each with the block where it holds.
+    fn through(
+        &mut self,
+        (input, mut x): (Input, Value),
+        i: Val,
+        mut op: Op,
+        next: u16,
+    ) -> Option<(Value, Filters)> {
+        let mut filters = Vec::new();
+        while !input.collect && matches!(op, Map | Map2 | KeepIf) {
+            let y = match input.other {
+                Some(other) if op == Map2 => {
+                    let y = self.read_at(other, i)?;
+                    self.apply(&[x, y], next)?
+                }
+                _ => self.apply(&[x], next)?,
+            };
+            self.end_args()?;
+            if op == KeepIf {
+                self.types.unify(y.1, BOOL)?;
+                filters.push((y.0, self.ssa.start()));
+            } else {
+                x = y;
+            }
+            if !matches!(self.peek_method(ty::LIST), Some(Map | KeepIf)) {
+                break;
+            }
+            op = self.method(ty::LIST)?;
+        }
+        Some((x, filters))
     }
 
     /// Let a loop over a whole list write its results to that list if the items
@@ -1142,7 +1220,8 @@ impl Front<'_, '_> {
         end: usize,
     ) -> Option<Option<Val>> {
         let (source, t) = input.list;
-        let part = input.reversed || input.start.is_some() || input.zipped.is_some();
+        let part =
+            input.reversed || input.start.is_some() || input.zipped.or(input.other).is_some();
         if part || t == RANGE || self.types.item(t) != Some(ty) {
             return Some(None);
         }
@@ -1157,11 +1236,8 @@ impl Front<'_, '_> {
         Some(old)
     }
 
-    fn fused_item(&mut self, (v, t): Value, op: Op) -> Option<Value> {
+    fn finish_sum(&mut self, body: &Loop, (x, t): Value, filters: Filters) -> Option<Value> {
         let mut ty = self.types.root(t);
-        if op != Sum {
-            return self.stored((v, ty));
-        }
         // A recursive sum can reach its own result before its input is known.
         if ty > LAST && !self.types.undecided(ty) {
             self.types.unify(ty, NAT)?;
@@ -1171,76 +1247,68 @@ impl Front<'_, '_> {
         self.types.list(ty)?;
         self.types.number(ty)?;
         self.end_args()?;
-        Some((v, ty))
+        let sum = body.slots[0].0;
+        self.ssa.refine(sum, ty);
+        let step = self.ssa.binary(Bin::Add, sum, x, ty);
+        let step = self.skip(filters, vec![step], &[(sum, ty)]);
+        self.ssa.loop_end(body.header, body.i, step);
+        Some((sum, ty))
     }
 
+    /// The next state, or the same as before for an item that a filter skips.
+    fn skip(&mut self, filters: Filters, mut next: Vec<Val>, state: &[Value]) -> Vec<Val> {
+        for (test, yes) in filters.into_iter().rev() {
+            let no = self.ssa.start();
+            let same = state.iter().map(|s| s.0);
+            let first = self
+                .ssa
+                .join(test, (yes, next), (no, same), state.iter().map(|s| s.1));
+            next = (0..state.len()).map(|i| first + i).collect();
+        }
+        next
+    }
+
+    /// Put each item in the output. `end` is where the loop has read `old`.
     fn finish_fusion(
         &mut self,
         body: &Loop,
-        (x, ty): Value,
-        op: Op,
-        filters: Vec<(Val, BlockId)>,
-        old: Option<Val>,
+        (input, old, end): (Input, Value, usize),
+        x: Value,
+        filters: Filters,
     ) -> Option<Value> {
-        let filtered = !filters.is_empty();
-        let mut step = if op == Sum {
-            if let Some(dst) = body.output {
-                // Drop the tentative array allocation just before the loop.
-                self.ssa.remove_last(body.header, dst);
-            }
-            self.ssa.refine(body.slots[0].0, ty);
-            self.ssa.binary(Bin::Add, body.slots[0].0, x, ty)
-        } else if filtered {
-            self.store(body.output?, body.slots[0].0, (x, ty))?;
-            let one = self.ssa.int(1);
-            self.ssa.binary(Bin::Add, body.slots[0].0, one, U64)
-        } else {
-            self.set_length(body.output?, Local(body.bound));
-            self.put(body.output?, body.i, (x, ty), old)?;
-            body.slots[0].0
-        };
-        for (test, yes) in filters.into_iter().rev() {
-            let no = self.ssa.start();
-            let ty = if op == Sum { ty } else { U64 };
-            step = self
-                .ssa
-                .join(test, (yes, [step]), (no, [body.slots[0].0]), [ty]);
-        }
-        self.ssa.loop_end(body.header, body.i, [step]);
-        if op == Sum {
-            return Some((body.slots[0].0, ty));
-        }
-        if filtered {
-            let length = self.ssa.int(-1);
-            self.ssa.store(body.output?, length, body.slots[0].0);
-        }
-        if !filtered {
+        let (x, ty) = self.stored(x)?;
+        let (output, count) = (body.output?, body.slots[0].0);
+        if filters.is_empty() {
+            let reuse = self.map_over(body, input, old, ty, end)?;
+            self.set_length(output, Local(body.bound));
+            self.put(output, body.i, (x, ty), reuse)?;
+            self.ssa.loop_end(body.header, body.i, [count]);
             self.ssa.mapped = Some(body.header);
+        } else {
+            self.store(output, count, (x, ty))?;
+            let one = self.ssa.int(1);
+            let step = self.ssa.binary(Bin::Add, count, one, U64);
+            let step = self.skip(filters, vec![step], &[(count, U64)]);
+            self.ssa.loop_end(body.header, body.i, step);
+            let length = self.ssa.int(-1);
+            self.ssa.store(output, length, count);
         }
-        self.list_with(body.output?, (x, ty))
+        self.list_with(output, (x, ty))
     }
 
-    fn search(
-        &mut self,
-        body: &Loop,
-        x: Value,
-        op: Op,
-        wanted: Option<Val>,
-        init: Value,
-        next: u16,
-    ) -> Option<Value> {
-        let test = if let Some(y) = wanted {
-            self.equal(x, (y, x.1))?
-        } else {
-            let (test, ty) = self.apply(&[x], next)?;
-            self.types.unify(ty, BOOL)?;
-            test
-        };
-        self.end_args()?;
-        if op == Count {
+    /// Whether the argument holds for an item.
+    fn test(&mut self, x: Value, next: u16) -> Option<Val> {
+        let (test, ty) = self.apply(&[x], next)?;
+        self.types.unify(ty, BOOL)?;
+        Some(test)
+    }
+
+    fn search(&mut self, body: &Loop, test: Val, op: Op, init: Value, filters: Filters) -> Value {
+        let test = self.passes(filters, test, op == All);
+        if matches!(op, Count | Size) {
             let n = self.ssa.binary(Bin::Add, body.slots[0].0, test, U64);
             self.ssa.loop_end(body.header, body.i, [n]);
-            return Some((body.slots[0].0, NAT));
+            return (body.slots[0].0, NAT);
         }
         // A short-circuit stops the loop by setting the index to its bound. Only
         // the other arm advances, so that the test stays next to its branch. The
@@ -1266,7 +1334,7 @@ impl Front<'_, '_> {
         let step = self.ssa.join(test, (yes, a), (no, b), [U64, init.1]);
         self.ssa.loop_jump(body.header, step, [step + 1]);
         self.set_errors(body.slots[0].0, self.errors_of(init.0));
-        Some(body.slots[0])
+        body.slots[0]
     }
 
     fn try_fold(&mut self, body: &Loop, result: Value) -> Option<Value> {
@@ -1470,7 +1538,13 @@ impl Front<'_, '_> {
         Some(self.flattened(dst, ty))
     }
 
-    fn finish_fold(&mut self, body: &mut Loop, result: Value, times: bool) -> Option<Value> {
+    fn finish_fold(
+        &mut self,
+        body: &mut Loop,
+        result: Value,
+        filters: Filters,
+        times: bool,
+    ) -> Option<Value> {
         let next = if let Some(whole) = body.whole {
             self.state_fields(whole, result)?
         } else {
@@ -1490,7 +1564,9 @@ impl Front<'_, '_> {
         {
             return Some((sum, NAT));
         }
-        self.step(body, next.into_iter().map(|n| n.0).collect());
+        let next = next.into_iter().map(|n| n.0).collect();
+        let next = self.skip(filters, next, &body.slots);
+        self.step(body, next);
         self.loop_value(body)
     }
 
@@ -1524,7 +1600,7 @@ impl Front<'_, '_> {
             self.apply(&[state, line], next)?
         };
         self.eat(Comma);
-        Some((self.finish_fold(&mut body, result, false)?, line.0))
+        Some((self.finish_fold(&mut body, result, vec![], false)?, line.0))
     }
 
     // The type of a loop's state after a step.

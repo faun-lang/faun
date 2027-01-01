@@ -34,7 +34,11 @@ impl<T> std::ops::Deref for Few<T> {
 
 /// Where the bracket that `tokens` starts with closes.
 pub(super) fn closing(tokens: &[Token]) -> Option<usize> {
-    let mut depth = 0;
+    closed(tokens, 0)
+}
+
+/// Where the outermost of `depth` open brackets closes.
+pub(super) fn closed(tokens: &[Token], mut depth: i32) -> Option<usize> {
     tokens.iter().position(|t| {
         depth += i32::from(t.kind.is_opening()) - i32::from(t.kind.is_closing());
         depth == 0

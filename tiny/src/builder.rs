@@ -1094,13 +1094,6 @@ impl Builder {
         }
     }
 
-    /// Remove a value from the end of the block before `header`.
-    pub(crate) fn remove_last(&mut self, header: BlockId, v: Val) {
-        let before = &mut self.ssa.blocks[header.index() - 1];
-        before.code.end -= 1;
-        debug_assert_eq!(self.ssa.code[wide(before.code.end)].0, v);
-    }
-
     fn current(&mut self) -> &mut Block {
         self.ssa.blocks.last_mut().unwrap()
     }

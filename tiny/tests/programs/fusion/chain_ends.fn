@@ -1,0 +1,63 @@
+# Chains that end with an operation that gives one value.
+totals : List(Nat) -> {count: Nat, sum: Nat, most: Nat}
+totals(xs) -> xs.map(|x| x * 3).keep_if(|x| x % 2 == 0).fold({count: 0, sum: 0, most: 0}, |t, x| {
+  count: t.count + 1, sum: t.sum + x, most: t.most.max(x)
+})
+
+# The first state is from another chain.
+after : (List(Nat), List(Nat)) -> (Nat, Nat)
+after(xs, ys) -> xs.map(|x| x + 1).fold(
+  (ys.map(|y| y * 2).sum(), ys.keep_if(|y| y > 2).size()),
+  |(a, b), x| (a + x, b * x % 1009),
+)
+
+dot : (List(F64), List(F64)) -> F64
+dot(a, b) -> a.map2(b, |x, y| x * y).sum()
+
+# The second list of `map2` is also from a chain, or the first one is.
+mixed : (List(Nat), List(Nat)) -> List(Nat)
+mixed(xs, ys) -> [
+  xs.map2(ys.map(|y| y * y), |x, y| x + y).map(|x| x * 2).sum(),
+  xs.map(|x| x + 1).map2(ys, |x, y| x * y).keep_if(|x| x % 3 != 1).fold(1, |t, x| (t * 7 + x) % 1009),
+  xs.map2(ys, |x, y| x.distance(y)).keep_if(|x| x > 1).size(),
+  xs.map(|x| ys.map(|y| x * y).keep_if(|z| z > 5).count(|z| z % 2 == 0)).fold(0, |t, n| t * 3 + n),
+  xs.map2(ys, |x, y| x + y).map(|x| x % 5).keep(3).sum(),
+]
+
+names : List(Nat) -> Str
+names(xs) -> xs.map(|x| "<${x * 3}>").keep_if(|name| name.size() > 3).fold("", |t, name| t.concat(name))
+
+lists : List(Nat) -> List(List(Nat))
+lists(xs) -> xs.map(|x| [x, x + 1]).keep_if(|row| row.sum() > 6).fold([], |rows, row| rows.append(row))
+
+checks : List(Nat) -> List(Bool)
+checks(xs) -> [
+  xs.map(|x| x * 2).any(|x| x == 14), xs.map(|x| x * 2).any(|x| x == 15),
+  xs.keep_if(|x| x > 3).all(|x| x > 4), xs.keep_if(|x| x > 4).all(|x| x > 4),
+  xs.keep_if(|x| x > 100).all(|x| x > 200), xs.keep_if(|x| x > 100).any(|x| x > 0),
+  xs.keep_if(|x| x > 2).map(|x| x - 2).keep_if(|x| x < 4).any(|x| x == 4),
+  xs.reverse().map(|x| x + 1).keep_if(|x| x > 2).all(|x| x % 2 == 0),
+]
+
+places : List(Nat) -> List(Result(Nat, [Missing]))
+places(xs) -> [
+  xs.map(|x| x * 2).find_index(|x| x > 8), xs.map(|x| x * 2).find_index(|x| x == 9),
+  xs.keep_if(|x| x > 2).find_index(|x| x > 4), xs.reverse().map(|x| x + 1).find_index(|x| x == 3),
+]
+
+main!(host) -> (
+  n = host.args!().size() + 7
+  xs = List.range(n)
+  ys = xs.map(|x| x * 5 % 8)
+  [xs, xs.keep(0), ys].each!(|list| (
+    {count, sum, most} = totals(list)
+    (a, b) = after(list, ys)
+    host.println!("${count} ${sum} ${most} ${a} ${b} ${mixed(list, ys)}")
+    host.println!("${names(list)} ${lists(list)} ${checks(list)}")
+    host.println!("${places(list).map(|place| place.ok_or(99))} ${list.map(|x| x + 1).size()}")
+    host.println!("${list.with_index().map(|(i, x)| i * x).keep_if(|x| x > 4).size()}")
+    host.println!("${list.zip(ys).map(|(x, y)| x * y).fold(0, |t, x| t * 2 + x)}")
+  ))
+  host.println!("${dot([0.5, 1.5, 2.0], ys.map(F64.round_of_nat))}")
+  host.exit!(0)
+)

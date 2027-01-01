@@ -123,7 +123,11 @@ mod tests {
             loads("main.fn", include_str!("../tests/programs/fusion/chain.fn")),
             (1, 1)
         );
-        for (tail, expected) in [("", 0), (".keep_if(|x| x < 5)", 1)] {
+        for (tail, expected) in [
+            ("", 0),
+            (".keep_if(|x| x < 5)", 0),
+            (".keep_if(|x| x < 5).append(1)", 2),
+        ] {
             let text =
                 format!("main!(h) -> h.exit!(U8.wrap(List.range(10).map(|x| x + 1){tail}.size()))");
             assert_eq!(loads("main.fn", &text).0, expected);
