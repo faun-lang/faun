@@ -1825,6 +1825,13 @@ A tail jump shuffles arguments into the registers and slots that the callee
 expects. A jump to another function discards the current frame. A jump to
 the same function keeps it and lands just after the prologue.
 
+If the function starts with a short test, the jump back [repeats it](targets/flow.rs)
+and goes straight to the rest of the loop, which saves a jump on each step. The emitter writes
+the start of the function last. So the tail call leaves room, and the machine code of the
+test is copied there once it's known. It has at most 15 bytes, or five instructions on arm64, and
+no addresses relative to its own place. If the exit isn't written yet, leaving
+the loop goes through the original test.
+
 ### Copying helpers on demand
 
 The [list operations](targets/runtime/lists.ops), [heap](targets/runtime/heap.ops),

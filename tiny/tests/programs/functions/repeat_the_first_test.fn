@@ -1,0 +1,51 @@
+# Each of these starts with a short test, which its tail calls can repeat.
+gcd : (U64, U64) -> U64
+gcd(a, 0) -> a
+gcd(a, b) -> gcd(b, a % b)
+
+# Both arms go on.
+collatz : (U64, U64) -> U64
+collatz(1, steps) -> steps
+collatz(n, steps) if n % 2 == 0 then collatz(n / 2, steps + 1)
+collatz(n, steps) -> collatz(3 * n + 1, steps + 1)
+
+# The test is false in the loop.
+climb : (U64, U64) -> U64
+climb(x, n) -> if x >= n then x else climb(x * 2 + 1, n)
+
+# An index past the end leaves the loop.
+find : (List(Nat), Nat, Nat) -> Nat
+find(xs, x, i) -> xs.get(i) is (
+  Ok(y) if x == y then i else find(xs, x, i + 1)
+  Error(_) then i + 100
+)
+
+halve : (F64, Nat) -> Nat
+halve(x, n) -> if x < 1.0 then n else halve(x / 2.0, n + 1)
+
+meet : (F64, F64, Nat) -> Nat
+meet(x, y, n) -> if x > y then n else meet(x * 1.5, y * 1.25, n + 1)
+
+# The tail call swaps its arguments.
+swap : (Nat, Nat, Nat) -> (Nat, Nat)
+swap(a, b, n) -> if n == 0 then (a, b) else swap(b, a + 1, n - 1)
+
+pick : (List(Nat), Nat) -> Nat
+pick([], n) -> n
+pick([x], n) -> n + x
+pick([x, *rest], n) -> if n > 50 then n else pick(rest, n + x)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() + 6
+  words = List.range(n).map(|i| U64.wrap(i))
+  [
+    words.map(|w| gcd(w * 12, 18)).inspect(),
+    words.map(|w| collatz(w + 1, 0)).inspect(),
+    words.map(|w| climb(w, 20)).inspect(),
+    List.range(n).map(|i| find([3, 1, 4, 0], i, 0)).inspect(),
+    List.range(n).map(|i| halve(F64.round_of_nat(i * i), 0)).inspect(),
+    List.range(n).map(|i| meet(1.0, F64.round_of_nat(i * i), 0)).inspect(),
+    List.range(n).map(|i| swap(i, 10, i)).inspect(),
+    List.range(n).map(|i| pick(List.range(i * 4), i)).inspect(),
+  ].join("\n")
+))

@@ -618,6 +618,9 @@ impl Code {
             self.start = Start::Watched;
         }
         if target.0 == self.caller {
+            if self.room != 0 {
+                self.leave_room();
+            }
             let back = self.back(None);
             self.labels.push(back);
             self.again(f, index, args);

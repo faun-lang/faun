@@ -7,8 +7,8 @@
 use crate::System;
 use crate::encode::{
     ADD, EQUAL, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF,
-    LOAD_SHORT, NO_BORROW, OR, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
-    STORE_HALF, STORE_SHORT, WIDE, X0, X17, ZERO, shifted_left,
+    LOAD_SHORT, NO_BORROW, OR, POP_PAIR, PUSH_PAIR, ROOM, ROTATE, SP, STORE, STORE_BYTE,
+    STORE_DOUBLE, STORE_HALF, STORE_SHORT, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{Callee, Helper, Own as Exact};
@@ -67,6 +67,7 @@ mod select;
 #[path = "../../update.rs"]
 mod update;
 use choose::Choice;
+pub(crate) use flow::Test;
 use flow::{Loop, Miss};
 use link::Start;
 use memory::Dead;
@@ -112,6 +113,9 @@ pub(super) struct Code {
     pub(crate) vectors: bool,
     /// Whether the instruction after a division gives its other result.
     paired: bool,
+    /// The room that tail calls to this function leave for its first test, and that test.
+    room: usize,
+    test: Option<Test>,
     /// The function that the code comes from.
     caller: usize,
     start: Start,

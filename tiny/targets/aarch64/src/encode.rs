@@ -1,10 +1,13 @@
 //! Encode A64 instructions. Code is written from its end to its start, so each
 //! function here puts an instruction before those already written. A position
 //! is a number of instructions from the end.
-use crate::emit::Code;
+use crate::emit::{Code, Test};
 use crate::homes::Loc;
 use crate::runtime::Callee;
 use faun_tiny::ssa::{narrow, wide};
+
+/// How many instructions of a function's first test to repeat.
+pub(crate) const ROOM: usize = 5;
 
 /// Scratch, and the first result of a call.
 pub(super) const X0: u8 = 0;
@@ -316,6 +319,32 @@ impl Code {
     pub(super) fn back(&mut self, condition: Option<u8>) -> usize {
         self.put(condition.map_or(0x1400_0000, |cc| 0x5400_0000 | bits(cc)));
         self.position()
+    }
+
+    /// Leave room below a jump for `repeat_test`.
+    pub(super) fn leave_room(&mut self) {
+        self.out.resize(self.position() + ROOM + 1, 0xd420_0000); // brk
+    }
+
+    /// The function starts here. In place of the jump to it at `back`, repeat the short
+    /// code up to its first conditional jump, and jump to the arm that led here if that
+    /// goes on. This saves a jump on each step.
+    pub(super) fn repeat_test(&mut self, back: usize, test: Test) {
+        let start = self.position();
+        let code = start - test.start;
+        self.out.copy_within(test.start..start, back - code);
+        // The arm below the test is the rest of the loop, unless the other one starts
+        // before this jump.
+        let (cc, next, other) = match test.to {
+            Some(to) if to > back => (test.cc, to, test.end),
+            // Repeat the test if its jump isn't complete yet.
+            to => (test.cc ^ 1, test.end, to.unwrap_or(start)),
+        };
+        let at = back - code;
+        self.out[at - 1] = 0x5400_0000 | bits(cc);
+        self.patch(at, next);
+        self.out[at - 2] = 0x1400_0000;
+        self.patch(at - 1, other);
     }
 
     /// Jump if a register is zero, or if it isn't.
