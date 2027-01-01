@@ -20,11 +20,14 @@ mod unroll;
 mod windows;
 use unpack::{Shapes, Source};
 
-/// The most work to copy to every caller.
+/// The most work to copy to any number of callers.
 const SMALL: usize = 14;
-/// The limit for a single call or calls that all repeat.
+/// The most work to copy to a single caller that runs it once.
 const LARGE: usize = 100;
-/// Limit the space for copying a body, including instructions that cost nothing.
+/// The same when the call repeats and the body makes calls of its own. Such a body
+/// saves registers for them each time it runs.
+const SINGLE: usize = 220;
+/// The most work in all the copies of a body whose calls repeat.
 const COPY_LIMIT: usize = 2 * LARGE;
 
 /// Visit blocks backwards so a back edge marks the loop before its first call.
@@ -534,12 +537,13 @@ impl Function {
         self.recursive || self.sites[1] + self.spread != 0
     }
 
-    fn cost(&mut self, f: Body<'_>, id: usize) -> (usize, bool) {
+    /// The work in a body and how many calls it makes to other functions.
+    fn cost(&mut self, f: Body<'_>, id: usize) -> (usize, usize) {
         // After substitution the arm that made a recursive call can be gone.
         self.recursive = false;
         // A call can spill registers, and a write can need a private copy.
         // Charge each as much as a branch with two arms and a join.
-        let mut edits = 0;
+        let (mut edits, mut calls) = (0, 0);
         let size = f
             .code
             .iter()
@@ -560,42 +564,45 @@ impl Function {
                     self.recursive = true;
                     1
                 }
-                Inst::Call(..)
-                | Inst::Host(..)
-                | Inst::Store(..)
-                | Inst::StoreBytes(..)
-                | Inst::Replace(..) => 4,
+                Inst::Call(..) => {
+                    calls += 1;
+                    4
+                }
+                Inst::Host(..) | Inst::Store(..) | Inst::StoreBytes(..) | Inst::Replace(..) => 4,
                 _ => 1,
             })
             .sum::<usize>()
             + f.blocks.len();
-        (size, edits > 1)
+        (size, calls)
     }
 
-    /// Each search and the edits it feeds can move through a single
-    /// caller together. Bound the total body even for a long chain.
-    fn limits(&self, f: Body<'_>, single: bool) -> Option<(usize, usize)> {
-        if self.constant || self.framed || f.code.len() > 4 * COPY_LIMIT {
-            return None;
+    /// The most work to copy to every caller. A copy removes a call, so it can
+    /// be larger where calls repeat or where the function has no other caller.
+    fn most(&self, f: Body<'_>, calls: usize) -> usize {
+        let [once, repeated] = self.sites;
+        match once + repeated {
+            1 if repeated == 1 && calls > 1 => SINGLE,
+            1 => LARGE,
+            0 => SMALL,
+            _ if f.straight_line(repeated) => LARGE,
+            n if once == 0 || self.looped() => SMALL.max(COPY_LIMIT / wide(n)),
+            _ => SMALL,
         }
-        let (exit, searches) = f.after_search()?;
-        let limit = if single { searches * COPY_LIMIT } else { 0 };
-        (f.code.len() <= COPY_LIMIT.max(limit + LARGE)).then_some((exit, limit))
     }
 
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
     fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, sizes: &[sizes::Size]) -> bool {
-        let [once, repeated] = self.sites;
-        let Some((exit, chain_limit)) = self.limits(f, once + repeated == 1) else {
+        if self.constant || self.framed || f.code.len() > 2 * SINGLE || f.counts() {
             return true;
-        };
-        let (size, chain) = self.cost(f, id);
+        }
+        let single = self.sites[0] + self.sites[1] == 1;
+        let (size, calls) = self.cost(f, id);
         let called = fixed || self.recursive;
         if self.recursive
             && !fixed
             && size <= LARGE
-            && once + repeated == 1
+            && single
             && let Some(index) = f.search(id)
         {
             let known = sizes.get(index.index()).is_some_and(|s| s.bits() <= 61);
@@ -603,21 +610,8 @@ impl Function {
             self.state = State::Inline(Some((index, ty)));
             return false;
         }
-        if size <= SMALL
-            || self.recursive && !fixed && once + repeated == 1 && f.code.len() <= SMALL
-            || !called && chain && size <= chain_limit
-            || size <= LARGE
-                && !called
-                && (once == 0
-                    || once + repeated == 1
-                    || self.looped() && size * wide(once + repeated) <= LARGE
-                    || f.straight_line(repeated)
-                    || size * wide(once + repeated) <= COPY_LIMIT
-                        && exit != 0
-                        && f.reads_after(exit)
-                    || size * wide(once + repeated) <= LARGE
-                        && chain
-                        && !f.code.iter().any(|i| matches!(i.1, Inst::Call(..))))
+        if size <= if called { SMALL } else { self.most(f, calls) }
+            || self.recursive && !fixed && single && f.code.len() <= SMALL
         {
             self.state = State::Inline(None);
             return called;
@@ -1472,37 +1466,11 @@ struct Calls<'a> {
 }
 
 impl Body<'_> {
-    /// The end of the last search and how many searches precede the return.
-    /// Keep counted loops in their own functions.
-    fn after_search(self) -> Option<(usize, usize)> {
-        let mut count = 0;
-        let mut exit = 0;
-        for (i, b) in self.blocks.iter().enumerate() {
-            if let End::Jump(to, _) = b.end
-                && to.index() <= i
-            {
-                if matches!(self.blocks[to.index()].end, End::Branch(..)) {
-                    return None;
-                }
-                exit = b.range().end;
-                count += 1;
-            }
-        }
-        Some((exit, count))
-    }
-
-    /// A search may read the item it found before returning it.
-    fn reads_after(self, exit: usize) -> bool {
-        self.code[exit..].iter().all(|i| {
-            matches!(
-                i.1,
-                Inst::Num(_)
-                    | Inst::Binary(..)
-                    | Inst::Field(..)
-                    | Inst::Literal(..)
-                    | Inst::Length(..)
-                    | Inst::Read(..)
-            )
+    /// Whether a loop here counts. Keep such loops in their own functions.
+    fn counts(self) -> bool {
+        self.blocks.iter().enumerate().any(|(i, b)| {
+            matches!(b.end, End::Jump(to, _) if to.index() <= i
+                && matches!(self.blocks[to.index()].end, End::Branch(..)))
         })
     }
 
