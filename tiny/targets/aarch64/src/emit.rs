@@ -26,6 +26,8 @@ pub(super) type Memory = (u8, i32);
 pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
+/// With this many registers, few values need the scratch register.
+const PASSES_ON: bool = false;
 const VECTORS: bool = false;
 /// A shift reads how far to go from any register.
 const AMOUNT: u8 = 0;
@@ -34,7 +36,7 @@ const FRAMED: bool = true;
 const BELOW: u8 = NO_BORROW ^ 1;
 const BELOW_EQUAL: u8 = 9;
 const LESS_EQUAL: u8 = 13;
-const RESULT: u8 = X0;
+pub(super) const RESULT: u8 = X0;
 /// What a copy between two places in memory can use.
 const SCRATCH: u8 = X17;
 const RESULTS: [Loc; 4] = [

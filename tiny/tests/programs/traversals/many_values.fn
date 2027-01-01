@@ -1,0 +1,47 @@
+# Steps that need more values at once than there are registers.
+
+Words = {
+  a: U32, b: U32, c: U32, d: U32, e: U32, f: U32, g: U32, h: U32, i: U32, j: U32, k: U32,
+}
+
+turn : (Words, U32) -> Words
+turn({a, b, c, d, e, f, g, h, i, j, k}, x) -> (
+  s = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25)
+  choice = (e & f) ^ (!e & g)
+  # The right operand of each subtraction is the value computed just before it.
+  t = h - (s - (choice - (k * 3 - (x >> 2))))
+  u = (a & b) ^ (a & c) ^ (b & c) ^ (i - (j - (a << 3)))
+  {a: t + u, b: a, c: b, d: c, e: d + t, f: e, g: f, h: g, i: h ^ j, j: i - t, k: j + (u >> 7)}
+)
+
+Doubles = {
+  a: F64, b: F64, c: F64, d: F64, e: F64, f: F64, g: F64, h: F64, i: F64, j: F64, k: F64,
+  l: F64, m: F64, n: F64, o: F64, p: F64,
+}
+
+blend : (Doubles, F64) -> Doubles
+blend({a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p}, x) -> (
+  s = a - (b / (c - (d / (e * e + 1.0))) - (f - x * g))
+  t = (h - (i - (j - (k - l * x)))) / (m * m + 2.0)
+  u = (n + o * (p - (a - b * x))) / 3.0
+  {
+    a: s / 4.0, b: a, c: b + 2.0, d: c, e: d - t, f: e, g: f, h: g - (u - s), i: h, j: i / 2.0,
+    k: j, l: k - t, m: l, n: m - (s - (t - u)), o: n / 5.0, p: o,
+  }
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() + 9
+  words = List.range(n).fold(
+    {a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11},
+    |words, x| turn(words, U32.wrap(x * 2654435769)),
+  )
+  doubles = List.range(n).fold(
+    {
+      a: 1.0, b: 2.0, c: 3.0, d: 4.0, e: 5.0, f: 6.0, g: 7.0, h: 8.0, i: 9.0, j: 10.0, k: 11.0,
+      l: 12.0, m: 13.0, n: 14.0, o: 15.0, p: 16.0,
+    },
+    |doubles, x| blend(doubles, F64.round_of_nat(x)),
+  )
+  "${words.inspect()}\n${doubles.inspect()}"
+))

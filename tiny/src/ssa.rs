@@ -285,6 +285,12 @@ impl Ssa {
         (x == v).then_some(inst)
     }
 
+    /// The definition of a value in any block before the current one.
+    pub(crate) fn earlier(&self, v: Val) -> Option<Inst> {
+        let at = self.code.binary_search_by_key(&v, |c| c.0).ok()?;
+        Some(self.code[at].1)
+    }
+
     fn producer(&self, v: Val) -> Option<(Host, &[Val])> {
         let at = self.code.binary_search_by_key(&v, |c| c.0).ok()?;
         let Inst::Host(op, args) = self.code[at].1 else {
