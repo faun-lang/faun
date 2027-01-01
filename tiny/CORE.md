@@ -805,6 +805,11 @@ the first. Even a function with branches can then be worth copying to several
 places. It must edit packed records more than once, call no other function
 and cost at most 100 across all copies.
 
+A function that loops call often has helpers of its own. In Camera Pipe, a loop
+calls `sharpened`, which calls `blurred` three times. If only loops reach a helper
+and its copies cost at most 100 together, they also go into the caller, where
+the loop can compute what they share once.
+
 In `walk(n - 1, mix(x, n))`, `mix` can
 repeat each time `walk` calls
 itself. The compiler finds these calls as it walks the blocks backwards
