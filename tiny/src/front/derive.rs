@@ -728,10 +728,8 @@ impl Front<'_, '_> {
     /// A comparison of values that aren't numbers.
     pub(super) fn ordering(&mut self, op: Bin, a: Value, b: Value) -> Option<Value> {
         let (code, expected, op) = match op {
-            Bin::Eq | Bin::Ne => {
-                let equal = self.equal(a, b)?;
-                (equal, i64::from(op == Bin::Eq), Bin::Eq)
-            }
+            Bin::Eq => return Some((self.equal(a, b)?, BOOL)),
+            Bin::Ne => (self.equal(a, b)?, 0, Bin::Eq),
             _ => (self.compare(a, b)?, EQUAL, op),
         };
         let expected = self.ssa.int(expected);
