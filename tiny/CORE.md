@@ -1058,7 +1058,9 @@ place(xs, x, i) -> xs.get(i) is (
 ```
 
 every path returns a record that `place` has just made. So it
-[returns the fields](src/inline/unpack.rs) instead, in up to four registers. The
+[returns the fields](src/inline/unpack.rs) instead. Up to four go in registers, and
+up to four more in a fixed place in memory. A function that takes a record of the
+same type stops at four, since it can often write the new one over the old one. The
 tag counts as a field, and a variant with fewer fields than another fills the rest
 with zeros and empty lists. Its callers know about this, because they come later.
 Each makes the record again right after the call. Usually it only reads fields, so
@@ -1087,7 +1089,7 @@ record, the compiler can still pass its fields. It checks that the function read
 every field of the layout built in the recursive call. It passes them in
 declaration order, so they can meet the fields of another record or go
 straight to the caller. [Rotating a triple](tests/programs/records/rotate_fields.fn)
-then needs no allocation. A result too wide for the registers still needs
+then needs no allocation. A result with more than eight fields still needs
 a record at the exit. If the recursive step builds a record for both
 the next call and an exit, the exit can build it from those same fields.
 The recursive path then needs no allocation. The compiler skips this

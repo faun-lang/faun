@@ -1,0 +1,50 @@
+# A function can return more fields than fit in registers without making a record.
+
+Parts = {name: Str, hits: Nat, ratio: F64, seen: List(Nat), big: Int}
+
+measure : (Str, Nat) -> Parts
+measure(name, n) -> {
+  name,
+  hits: n * 2,
+  ratio: F64.round_of_nat(n) / 4.0,
+  seen: List.range(n),
+  big: n.to_int() - 2.pow(80),
+}
+
+split : (Nat, Nat) -> Result((Nat, Str, F64, List(Nat), U8, Bool, Nat), [Odd(Nat)])
+split(n, k) ->
+  if n % 2 == 1 then Error(Odd(n + k))
+  else Ok((n / 2, "s${k}", 0.5, [n, k], U8.wrap(n * 77), n > k, n * k))
+
+# Each step uses what the one before returned.
+turn : (Nat, Nat, Nat, Nat, Nat) -> Result((Nat, Nat, Nat, Nat, Nat), [Stuck])
+turn(0, a, b, c, d) -> if a == 99 then Error(Stuck) else Ok((a, b, c, d, a + b))
+turn(n, a, b, c, d) -> (
+  (a, b, c, d, e) = turn(n - 1, b, c, d, a + 1)?
+  (b, a, d, c, f) = turn(n - 1, a, b, c, d + e)?
+  Ok((a, b, c, d, e + f))
+)
+
+show : Result((Nat, Str, F64, List(Nat), U8, Bool, Nat), [Odd(Nat)]) -> Str
+show(Ok((a, b, c, d, e, f, g))) -> "${a} ${b} ${c} ${d.sum()} ${e.to_nat()} ${f} ${g}"
+show(Error(Odd(n))) -> "odd ${n}"
+
+main!(host) -> host.run!(|{args}| (
+  one = args.size() + 1
+  first = measure("a", one * 3)
+  second = measure("b${one}", 5)
+  kept = List.range(3)
+    .map(|i| measure("k${i}", i + one))
+    .map(|k| "${k.name} ${k.ratio} ${k.seen.size()} ${k.big}")
+    .join(", ")
+  turned = turn(6, one, 2, 3, 4) is (
+    Ok((a, b, c, d, e)) then "${a} ${b} ${c} ${d} ${e}"
+    Error(Stuck) then "stuck"
+  )
+  stuck = turn(0, 98 + one, 2, 3, 4).is_error()
+  "${first.name} ${first.hits} ${first.ratio} ${first.seen.size()} ${first.big}
+  ${second.name} ${second.seen.sum()} ${second.hits}
+  ${kept}
+  ${show(split(one * 6, one))}, ${show(split(one * 6 + 1, one))}
+  ${turned} ${stuck}"
+))

@@ -230,7 +230,7 @@ impl Program {
     fn function(&self, f: &Ssa) -> Check {
         require!(!f.repr.contains(&Repr::PENDING), "an open type");
         require!(f.result(0).is_some(), "the last block must return a value");
-        require!(f.result(4).is_none(), "at most four results");
+        require!(f.result(8).is_none(), "at most eight results");
         let mut all = HashSet::new();
         for b in &f.blocks {
             let values = f.code[b.range()].iter().map(|c| c.0);
