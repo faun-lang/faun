@@ -8,6 +8,9 @@
 //!   what that task is resumed with. Where nothing was started it returns `alone`.
 //! - `resume_task!(task, answer)` goes on from a pause, and returns as `start_task!` does.
 //!
+//! A function that is `where Waits(Request)` also pauses, and `start_task!` then returns
+//! `Request` with its arguments and the task. Its body is for where nothing was started.
+//!
 //! Every function between a start and a pause gets a copy that takes what to do next as a
 //! value, `After(T)`: one constructor for each place a waiting call is bound, whose
 //! fields are the locals read later and what the caller does next. Each copy returns a
