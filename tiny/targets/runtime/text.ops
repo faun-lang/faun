@@ -364,20 +364,28 @@ fn hex_text(bytes) {
     return text;
 }
 
-# Keep empty parts, including the last.
+# If the parts escape, keep just their ends until we copy each one.
+# A short input has at most 65 parts. For a longer one, count them first
+# and use the result itself as space for their ends.
 fn split_text(text, separator) {
-    places = split_places(text, 0, load(text), separator);
-    count = load(places) - 1;
+    size = load(text);
+    ends = 0;
+    if size <= 64 { ends = stack(520); }
+    count = find_places(text + 8, size, separator, ends, text + 8);
     parts = array(count, 8);
-    at = 8;
+    if !ends {
+        ends = parts + 8;
+        find_places(text + 8, size, separator, ends, text + 8);
+    }
+    start = 0;
+    at = 0;
     while count {
-        start = load(places + at);
-        size = load(places + at + 8) - load(separator) - start;
-        store(parts + at, copy_part(text, start, size));
+        next = load(ends + at);
+        store(parts + 8 + at, copy_part(text, start, next - load(separator) - start));
+        start = next;
         at = at + 8;
         count = count - 1;
     }
-    discard(places);
     return parts;
 }
 

@@ -1,0 +1,11 @@
+# run: 0, 1, 63, 64, 65, 128
+parts : Str -> (List(Str), List(Str))
+parts(text) -> (text.split(":"), text.split("::"))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  text = List.repeat(":", n).join("")
+  (ones, pairs) = parts(text)
+  last = pairs.last().ok_or("missing")
+  "${ones.size()} ${pairs.size()} [${last}]"
+))
