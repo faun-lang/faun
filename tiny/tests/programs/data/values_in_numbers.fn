@@ -1,0 +1,123 @@
+# run: 0, 1, 2, 5, 12, 33
+# Types whose values fit in a number, in every place that a value can be.
+Color : [Red, Green, Black].(
+  compare : (Color, Color) -> Order
+  inspect : Color -> Str
+  hash_into : (Color, h) -> h where Hasher(h)
+)
+
+Truth : [Free, Set(Bool)].(
+  compare : (Truth, Truth) -> Order
+  inspect : Truth -> Str
+  hash_into : (Truth, h) -> h where Hasher(h)
+)
+
+Step : [Match, Range(U8, U8), Paint(Color, Truth), Far(U32, U16), Half(U16), Stop].(
+  equals : (Step, Step) -> Bool
+  inspect : Step -> Str
+)
+
+# Two values are equal if they round to the same ten.
+Near : [Near(U8)].(
+  equals : (Near, Near) -> Bool
+  equals(Near(a), Near(b)) -> a / 10 == b / 10
+)
+
+Pair : [Pair(Near, Color)].(
+  equals : (Pair, Pair) -> Bool
+)
+
+Only : [Only].(
+  inspect : Only -> Str
+)
+
+Cell = {color: Color, truth: Truth, size: Nat}
+Mark = {color: Color, set: Bool}
+Tile = {step: Step, mark: Mark, size: Nat}
+
+favorite : Color
+favorite = Green
+
+table : List(Step)
+table = [Match, Range('a', 'z'), Paint(Black, Set(True)), Far(4294967295, 65535), Stop, Half(9)]
+
+color : Nat -> Color
+color(n) if n % 3 == 0 then Red
+color(n) -> if n % 3 == 1 then Green else Black
+
+truth : Nat -> Truth
+truth(n) if n % 3 == 0 then Free
+truth(n) -> Set(n % 2 == 0)
+
+step : Nat -> Step
+step(n) -> n % 6 is (
+  0 then Match
+  1 then Range(U8.wrap(n), U8.wrap(n + 7))
+  2 then Paint(color(n), truth(n + 1))
+  3 then Far(U32.wrap(n * 123456789), U16.wrap(n * 77))
+  4 then Stop
+  _ then Half(U16.wrap(n * 1001))
+)
+
+weight : Step -> Nat
+weight(Match) -> 1
+weight(Range(low, high)) if low < high then (high - low).to_nat()
+weight(Range(low, _)) -> low.to_nat()
+weight(Paint(Black, Set(True))) -> 1000
+weight(Paint(_, Set(b))) -> if b then 20 else 30
+weight(Paint(Red | Green, Free)) -> 5
+weight(Paint(_, _)) -> 6
+weight(Far(a, b)) -> a.to_nat() + b.to_nat()
+weight(Half(a)) -> a.to_nat()
+weight(Stop) -> 7
+
+checked : Nat -> Result(Color, [Odd, Large(Nat)])
+checked(n) if n > 30 then Error(Large(n))
+checked(n) if n % 2 == 1 then Error(Odd)
+checked(n) -> Ok(color(n))
+
+stepped : Nat -> Result(Step, [Odd])
+stepped(n) -> if n % 2 == 1 then Error(Odd) else Ok(step(n))
+
+painted : (Color, Nat) -> Color
+painted(c, 0) -> c
+painted(Red, n) -> painted(Green, n - 1)
+painted(Green, n) -> painted(Black, n - 1)
+painted(Black, n) -> painted(Red, n - 1)
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  numbers = List.range(n)
+  colors = numbers.map(color)
+  truths = numbers.map(truth)
+  steps = numbers.map(step)
+  host.println!("${colors} ${truths}")
+  host.println!("${steps} ${table}")
+  host.println!("${colors.sort()} ${truths.sort()} ${colors == colors.sort()}")
+  host.println!("${steps.fold(0, |sum, s| sum + weight(s))} ${table.map(weight)}")
+  host.println!("${numbers.map(checked)} ${numbers.map(stepped)}")
+  host.println!("${favorite} ${painted(favorite, n)} ${favorite < painted(Red, n)}")
+  counts = colors.fold(Map.empty, |m, c| m.update_or(c, 0, .add(1)))
+  host.println!("${counts.get(Red)} ${counts.get(Green)} ${counts.get(Black)}")
+  seen = truths.fold(Set.empty, |s, t| s.insert(t))
+  host.println!("${seen.size()} ${seen.contains(Set(True))}")
+  sorted = truths.fold(SortedMap.empty, |m, t| m.insert(t, t))
+  host.println!("${sorted.first()}")
+  host.println!("${steps.count(|s| s == step(n))} ${table.contains(Half(9))} ${steps == table}")
+  cells = numbers.map(|i| {color: color(i), truth: truth(i), size: i * 36893488147419103232})
+  cells = cells.update(1, |c| {color: Red, truth: Set(True), *c})
+  host.println!("${cells}")
+  host.println!("${cells.sort_on(.color).map(.size)} ${cells.count(|c| c.color is Red)}")
+  host.println!("${List.repeat(Black, n).set(0, Red).append(favorite)}")
+  host.println!("${colors.zip(truths)} ${colors.get(2)} ${steps.last()}")
+  host.println!("${Near(12) == Near(19)} ${Pair(Near(12), Red) == Pair(Near(19), color(n))}")
+  host.println!("${[Near(1), Near(25)] == [Near(3), Near(20)]} ${[Only, Only]}")
+  host.println!("${colors.sort_on(|c| (c, 1))} ${truths.sort().get(n / 2)} ${truths.zip(colors).sort()}")
+  nested = [colors, [Red], colors.reverse()]
+  host.println!("${nested} ${nested.map(.size())} ${nested.flatten()}")
+  host.println!("${(Red, truth(n), Ok(color(n)))}")
+  tiles = numbers.map(|i| {step: step(i), mark: {color: color(i), set: i % 2 == 0}, size: i})
+  more = tiles.update(n / 2, |t| {mark.color: Black, *t}).append({step: Stop, mark: {color: Red, set: n > 2}, size: n})
+  host.println!("${more} ${more == tiles} ${more.map(.mark).count(|m| m.color == Black)}")
+  host.exit!(0)
+)

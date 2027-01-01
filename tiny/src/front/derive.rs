@@ -4,7 +4,7 @@ use super::{Arg, DefId, Errors, Front, Value};
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_RECORD, ERRORS, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT,
-        TRY, Ty, U32, U64, integer, payload, scalar, word_equality,
+        TRY, Ty, U64, integer, payload, scalar, word_equality,
     },
     index::Constructor,
     ssa::{Bin, Host, Inst, Val},
@@ -147,14 +147,9 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn order(&mut self, code: Val) -> Option<Value> {
         let t = self.order_type()?;
-        let [less, equal, greater] = [0, 1, 2].map(|i| self.ssa.literal([i], t));
-        let zero = self.ssa.int(0);
-        let one = self.ssa.int(EQUAL);
-        let test = self.ssa.binary(Bin::Eq, code, one, BOOL);
-        let more = self.ssa.select(test, equal, greater, t);
-        let test = self.ssa.binary(Bin::Eq, code, zero, BOOL);
-        let v = self.ssa.select(test, less, more, t);
-        // A pattern reads the number without the value.
+        // Its constructors come in the same order.
+        let v = self.ssa.binary(Bin::To, code, code, t);
+        // A pattern can test the word that it came from.
         self.known.push(((v, 0), code));
         Some((v, t))
     }
@@ -357,9 +352,9 @@ impl<'a> Front<'a, '_> {
             let (v, t) = self.invoke_values(own, &[a, b])?;
             let order = self.order_type()?;
             self.types.unify(t, order)?;
-            let code = self.field_of(v, 0, U32);
+            let code = self.case_of(v, order);
             if derived == Derived::Compare {
-                return Some((code, U64));
+                return Some((self.word(code), U64));
             }
             let equal = self.ssa.int(EQUAL);
             return Some((self.ssa.binary(Bin::Eq, code, equal, BOOL), BOOL));
@@ -429,21 +424,33 @@ impl<'a> Front<'a, '_> {
         if payload(t).is_some() {
             return self.derive_result(derived, (a, t), (b, u));
         }
-        let pairs = Pairs { a, b, u };
         if matches!(t, RECORD..=END_RECORD) {
-            let template = self.types.template(t);
-            let all: Vec<_> = self.constructors(template).collect();
-            if derived == Derived::Compare {
-                self.ordered(t, all.is_empty())?;
-            }
-            if all.is_empty() {
-                let fields = self.fields(t)?.iter().enumerate();
-                let fields: Vec<_> = fields.map(|(i, f)| (i, f.1)).collect();
-                return self.derive_fields(derived, pairs, &fields);
-            }
-            return self.derive_cases(derived, pairs, owner, &all);
+            let pairs = Pairs { a, b, u };
+            return self.derive_record(derived, pairs, owner, t);
         }
         self.derive_list(derived, (a, t), (b, u))
+    }
+
+    /// Compare or hash values of a declared type.
+    fn derive_record(&mut self, derived: Derived, pairs: Pairs, owner: Ty, t: Ty) -> Option<Value> {
+        let template = self.types.template(t);
+        let all: Vec<_> = self.constructors(template).collect();
+        if derived == Derived::Compare {
+            self.ordered(t, all.is_empty())?;
+        }
+        if derived != Derived::HashInto && self.by_number(t, derived) {
+            let (op, out) = match derived {
+                Derived::Equals => (Bin::Eq, BOOL),
+                _ => (Bin::Order, U64),
+            };
+            return Some((self.ssa.binary(op, pairs.a, pairs.b, out), out));
+        }
+        if all.is_empty() {
+            let fields = self.fields(t)?.iter().enumerate();
+            let fields: Vec<_> = fields.map(|(i, f)| (i, f.1)).collect();
+            return self.derive_fields(derived, pairs, &fields);
+        }
+        self.derive_cases(derived, pairs, owner, &all)
     }
 
     /// Fail if values of a type have no order. A `plain` record has a declaration, but
@@ -499,6 +506,15 @@ impl<'a> Front<'a, '_> {
 
     pub(super) fn order_of(&mut self, x: Val, y: Val) -> Val {
         self.ssa.binary(Bin::Order, x, y, U64)
+    }
+
+    /// The index of a constructor as a word. It can have the type of its value, and a
+    /// block has to pass each parameter on as it is.
+    fn word(&mut self, index: Val) -> Val {
+        if self.ssa.ssa().repr[index.index()].ty() < RECORD {
+            return index;
+        }
+        self.ssa.binary(Bin::To, index, index, U64)
     }
 
     fn hash_word(&mut self, word: Val, hasher: Value) -> Option<Value> {
@@ -561,12 +577,13 @@ impl<'a> Front<'a, '_> {
         if all.len() == 1 {
             return self.derive_case(derived, pairs, t, all[0]);
         }
-        let x = self.field_of(pairs.a, 0, U32);
+        let x = self.case_of(pairs.a, t);
         if derived == Derived::HashInto {
-            let (b, u) = self.hash_word(x, (pairs.b, pairs.u))?;
+            let word = self.word(x);
+            let (b, u) = self.hash_word(word, (pairs.b, pairs.u))?;
             return self.derive_chain(derived, Pairs { b, u, ..pairs }, t, all);
         }
-        let y = self.field_of(pairs.b, 0, U32);
+        let y = self.case_of(pairs.b, t);
         let test = self.ssa.binary(Bin::Eq, x, y, BOOL);
         let yes = self.ssa.start();
         let same = self.derive_chain(derived, pairs, t, all)?;
@@ -610,6 +627,10 @@ impl<'a> Front<'a, '_> {
         t: Ty,
         c: &Constructor<'a>,
     ) -> Option<Value> {
+        self.unpack(pairs.a, c)?;
+        if derived != Derived::HashInto {
+            self.unpack(pairs.b, c)?;
+        }
         let mut args = self.parameters_of(c.ty, t)?;
         let fields = c.fields.iter().enumerate();
         let mut fields: Vec<_> = fields

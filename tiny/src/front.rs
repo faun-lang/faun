@@ -581,7 +581,7 @@ impl<'a, 's> Front<'a, 's> {
         let mut tagged = Tagged::default();
         for index in [0, 256] {
             for c in self.files.iter().flat_map(|f| &f.constructors) {
-                if c.index == index && c.variants != 1 {
+                if c.index == index && c.variants != 1 && !self.types.plain(c.ty) {
                     tagged.set(c.ty, index == 0);
                 }
             }

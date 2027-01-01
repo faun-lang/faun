@@ -1,5 +1,5 @@
 //! A range travels as its length. A materialized list starts with its length.
-use super::{Arg, Front, Length::Local, Value, boxed::untyped};
+use super::{Arg, Derived, Front, Length::Local, Value, boxed::untyped};
 use crate::builder::Item;
 use crate::check::{
     BOOL, END_RECORD, F64, FAILED, INT, INTS, LAST, LONGS, NAT, NATS, NUM, NUMS, RANGE, RECORD,
@@ -92,6 +92,7 @@ impl Front<'_, '_> {
     fn replace(&mut self, list: Val, at: Val, (x, t): Value, old: Option<Val>) -> Option<()> {
         let Some(n) = self.packed(t) else {
             let ty = self.types.layout(t);
+            let ty = self.types.stored(ty);
             self.ssa.replace_field((list, at, 0), x, ty);
             return Some(());
         };
@@ -105,6 +106,7 @@ impl Front<'_, '_> {
             let field = self.ssa.word_of(x, i.into());
             if old.is_none_or(|old| !self.ssa.same_word(field, old, i.into())) {
                 let ty = self.types.layout(word.ty);
+                let ty = self.types.stored(ty);
                 self.ssa.replace_field((list, first, i), field, ty);
             }
         }
@@ -1371,6 +1373,7 @@ impl Front<'_, '_> {
         self.require_owner(key, "compare")?;
         let sort = match key {
             BOOL | U8 | U16 | U32 | U64 => Host::Sort,
+            _ if self.by_number(key, Derived::Compare) => Host::Sort,
             _ if integer(key) || variable(key) => {
                 if key != INT {
                     self.types.unify(key, NAT)?;
