@@ -1,8 +1,21 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
-use super::{ARGS, Code, DOUBLES, EQUAL, FRAMED, Homes, Insts, Loc, Mask, REGS, RESULTS, WORDS};
+use super::{
+    ARGS, Code, DOUBLES, EQUAL, FRAMED, Homes, Insts, Loc, Mask, REGS, RESULTS, ROOM, WORDS,
+};
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, Block, BlockId, End, Host, Inst, Repr, Ssa, Val, narrow, wide};
+
+/// A comparison of two words at the start of a function, and the jump after it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Test {
+    pub(crate) cc: u8,
+    /// Where the jump goes, unless that code comes after the function.
+    pub(crate) to: Option<usize>,
+    /// The positions around the jump.
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+}
 
 /// A loop, from its last block until its header is written.
 pub(super) struct Loop {
@@ -82,8 +95,10 @@ impl Code {
         self.frame &= end == 0;
         self.labels.resize(f.blocks.len(), 0);
         self.needs.resize(f.blocks.len(), 0);
+        self.room = if repeats(f, &self.homes) { ROOM } else { 0 };
         for (index, block) in f.blocks.iter().enumerate().rev() {
             self.frame |= end == index + 1;
+            self.test = None;
             if self.chooses(f, index) {
                 continue;
             }
@@ -152,6 +167,11 @@ impl Code {
         while self.labels.len() > f.blocks.len() {
             let back = self.labels.pop().unwrap();
             self.patch(back, self.position());
+            if let Some(test) = self.test
+                && self.position() - test.start <= self.room
+            {
+                self.repeat_test(back, test);
+            }
         }
         if let Some(registers) = self.incoming(&places) {
             self.functions[self.caller].2 = Some(registers);
@@ -616,7 +636,18 @@ impl Code {
         self.go_on(next);
         let skip = u8::from(next == yes);
         if let Some((cc, [a, b], before)) = self.fused(code, test) {
+            let end = self.position();
             self.skip(away != [false; 2], cc ^ skip, other);
+            // Numbers in the image have an address that depends on the place of the code.
+            let fixed = |v| matches!(self.homes.loc(v), Loc::Num(_) | Loc::Wide(_));
+            if !self.homes.double(a) || !fixed(a) && !fixed(b) {
+                self.test = Some(Test {
+                    cc: cc ^ skip,
+                    to: (away == [false; 2]).then(|| self.labels[other.index()]),
+                    start: self.position(),
+                    end,
+                });
+            }
             return self.set_flags(before, a, b);
         }
         if away == [false; 2] && next == yes {
@@ -931,6 +962,21 @@ fn later(f: &Ssa, header: usize, last: usize) -> [usize; REGS.len()] {
         }
     }
     later
+}
+
+/// Whether a function starts with only a comparison, and the values it needs. A tail
+/// call to this function can then repeat that code.
+fn repeats(f: &Ssa, homes: &Homes) -> bool {
+    let block = &f.blocks[0];
+    let [before @ .., (_, Inst::Binary(..))] = &f.code[block.range()] else {
+        return false;
+    };
+    let simple = |&(v, inst): &(Val, Inst)| match inst {
+        Inst::Num(_) | Inst::Length(_) | Inst::Field(..) => true,
+        Inst::Binary(Bin::Add | Bin::Sub, ..) => !homes.ty(v).exact() && !homes.double(v),
+        _ => false,
+    };
+    matches!(block.end, End::Branch(..)) && before.iter().all(simple)
 }
 
 // Find what follows a loop's header, and the two numbers that it compares.

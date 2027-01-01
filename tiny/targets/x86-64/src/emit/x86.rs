@@ -1,7 +1,10 @@
 //! Encode x86-64 instructions on 64-bit registers, slots and doubles.
 //! Code is written from its end to its start, so each function here puts an
 //! instruction before those already written. A position is a distance from the end.
-use super::{Code, homes::Loc, narrow, wide};
+use super::{Code, flow::Test, homes::Loc, narrow, wide};
+
+/// How many bytes of a function's first test to repeat.
+pub(crate) const ROOM: usize = 15;
 
 pub(super) const RAX: u8 = 0;
 pub(super) const RCX: u8 = 1;
@@ -299,6 +302,37 @@ impl Code {
             None => self.put([0xe9]),
         }
         at
+    }
+
+    /// Leave room below a jump for `repeat_test`.
+    pub(super) fn leave_room(&mut self) {
+        self.out.slice(&[0xcc; ROOM + 6]);
+    }
+
+    /// The function starts here. In place of the jump to it at `back`, repeat the short
+    /// code up to its first conditional jump, and jump to the arm that led here if that
+    /// goes on. This saves a jump on each step.
+    pub(super) fn repeat_test(&mut self, back: usize, test: Test) {
+        let start = self.out.position();
+        let code = start - test.start;
+        let end = self.out.bytes.len();
+        // The jump's opcode is one byte before its distance.
+        let to = end - (back + 1);
+        self.out
+            .bytes
+            .copy_within(end - start..end - test.start, to);
+        // The arm below the test is the rest of the loop, unless the other one starts
+        // before this jump.
+        let (cc, next, other) = match test.to {
+            Some(to) if to > back => (test.cc, to, test.end),
+            // Repeat the test if its jump isn't complete yet.
+            to => (test.cc ^ 1, test.end, to.unwrap_or(start)),
+        };
+        let at = to + code;
+        self.out.bytes[at..at + 2].copy_from_slice(&[0x0f, 0x80 | cc]);
+        self.out.patch(end - at - 2, next);
+        self.out.bytes[at + 6] = 0xe9;
+        self.out.patch(end - at - 7, other);
     }
 
     /// Push each general register in a mask, then store the doubles.

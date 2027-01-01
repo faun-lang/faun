@@ -17,7 +17,7 @@ use faun_tiny::ssa::{
     Bin, Constants, Host, REGISTER_ARGUMENTS as ARGS, Tagged, Val, fits, narrow, wide,
 };
 use homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
-use x86::Image;
+use x86::{Image, ROOM};
 use x86::{
     LEA, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_SHORT, R14, R15, RAX, RBP, RCX, Rm, STORE, STORE_BYTE,
     STORE_DOUBLE,
@@ -73,7 +73,7 @@ mod select;
 #[path = "../../update.rs"]
 mod update;
 use choose::Choice;
-use flow::{Loop, Miss};
+use flow::{Loop, Miss, Test};
 use link::Start;
 use memory::Dead;
 pub(crate) use primitives::table;
@@ -112,6 +112,9 @@ pub(crate) struct Code {
     pub(crate) vectors: bool,
     /// Whether the instruction after a division gives its other result.
     paired: bool,
+    /// The room that tail calls to this function leave for its first test, and that test.
+    room: usize,
+    test: Option<Test>,
     /// The function that the code comes from.
     caller: usize,
     start: Start,
