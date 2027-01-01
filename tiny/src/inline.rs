@@ -9,6 +9,7 @@ use crate::{
     ssa::{Args, Bin, Block, BlockId, End, Expressions, Host, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
+mod columns;
 mod flat;
 mod guards;
 mod holes;

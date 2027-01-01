@@ -18,6 +18,7 @@ const fn pack(needs: u64) -> bool {
 /// name, or the whole value if something else can read it.
 #[derive(Default)]
 struct Reads {
+    columns: super::columns::Columns,
     parent: Vec<usize>,
     fields: Vec<u64>,
     sites: Vec<(usize, usize, usize)>,
@@ -81,7 +82,9 @@ impl Reads {
                 _ => (),
             }
         }
+        let mut uses = None;
         for (i, &(v, inst)) in f.code.iter().enumerate() {
+            self.columns.note(f, base, code, i, &mut uses);
             if let Inst::Call(to, args) = inst {
                 self.call(fs, wide(fs.table[to.index()].body), base, v, f.args(args));
             } else if let Inst::Literal(a, b) = inst
@@ -172,6 +175,7 @@ impl Functions {
         if !reads.tests.is_empty() {
             reads.names(f);
         }
+        std::mem::take(&mut reads.columns).apply(f);
         for (at, base, x) in std::mem::take(&mut reads.sites) {
             let root = reads.root(x);
             let mask = reads.fields[root];
@@ -301,6 +305,10 @@ impl Ssa {
     pub(super) fn projects(&self, v: Val, inst: Inst) -> bool {
         match inst {
             Inst::Record(args) => args.len() > 1,
+            Inst::Words(..) => true,
+            Inst::Read(x, ..) | Inst::Store(x, ..) | Inst::Replace(x, ..) => {
+                self.repr[x.index()].packed()
+            }
             Inst::Host(Host::Array, _) => self.repr[v.index()].ty() == TEXTS,
             _ => false,
         }

@@ -1434,6 +1434,12 @@ whole between that field and a list. The choice depends only on the declaration,
 the front end makes it before inference ends. `Builder::resolve` finds which words
 hold pointers once the arguments of the type are known.
 
+A recursive function can build a list of points for another function that sums
+only their `y` coordinates. [Before inlining](src/inline/columns.rs), every read
+of a field reserves a slot for it in all lists of that width. `Words` gives the
+offset of an item once we know the number of slots. A pointer field keeps the
+whole item.
+
 A list with no pointer fields can use less space. Before inlining, the same
 bounds that check arithmetic give the largest unsigned number stored in any
 field. A field takes one, two or four bytes if every store fits. Otherwise

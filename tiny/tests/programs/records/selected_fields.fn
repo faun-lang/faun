@@ -1,0 +1,16 @@
+# run: 0, 1, 2, 7, 257, 65539
+Point = {x: U32, y: U32, z: U32}
+points : (Nat, List(Point)) -> List(Point)
+points(0, ps) -> ps
+points(n, ps) -> (
+  p = {x: U32.wrap(n * 11), y: U32.wrap(n + 2), z: U32.wrap(n * 3)}
+  points(n - 1, ps.append(p))
+)
+total : List(Point) -> U32
+total(xs) -> xs.fold(0, |sum, p| sum + p.y)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  ps = points(n, [])
+  value = total(ps)
+  "${value} ${ps.size()}"
+))

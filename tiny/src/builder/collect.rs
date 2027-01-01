@@ -191,6 +191,14 @@ impl Builder {
         matches!(self.made(v), Some(Inst::Literal(from, to)) if from == to)
     }
 
+    fn items_before(&mut self, steps: Val, items: u8) -> Val {
+        if items == 1 {
+            return steps;
+        }
+        let count = self.int(i64::from(items));
+        self.bind(Inst::Binary(Bin::Mul, steps, count), crate::check::NUM)
+    }
+
     /// The list that the calls fill.
     fn make(&mut self, room: &Room, args: &[Val], ty: Ty) -> Val {
         let mut size = Val::NONE;
@@ -202,7 +210,7 @@ impl Builder {
                 self.binary(Bin::Min, size, length, U64)
             };
         }
-        let size = self.first_word(size, room.items);
+        let size = self.items_before(size, room.items);
         self.host(Host::Array, &[size], ty)
     }
 
@@ -304,7 +312,7 @@ impl Builder {
             *list = self.host(Host::Append, &[*list, end], self.ty(*list));
             return end;
         };
-        let first = self.first_word(room.start, room.items);
+        let first = self.items_before(room.start, room.items);
         if i == 0 {
             return first;
         }
@@ -367,6 +375,7 @@ const fn moves(inst: Inst) -> bool {
     matches!(
         inst,
         Inst::Num(_)
+            | Inst::Words(..)
             | Inst::Binary(..)
             | Inst::Length(_)
             | Inst::Store(..)

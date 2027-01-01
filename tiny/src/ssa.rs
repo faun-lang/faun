@@ -747,6 +747,8 @@ pub enum Inst {
     Replace(Val, Val, Val, u8),
     /// A small number, or the bits of a double.
     Num(i64),
+    /// The word offset of item i before choosing which fields to keep.
+    Words(u8, i64),
     /// The digits of a numeral of at least 2^61, in base 2^64 in `literals`.
     Numeral(u32, u32),
     /// The number of arguments of the process, with the program's name.
@@ -817,6 +819,7 @@ impl Inst {
             Self::Literal(..)
             | Self::Numeral(..)
             | Self::Num(_)
+            | Self::Words(..)
             | Self::Argc
             | Self::Space(_)
             | Self::Global(_)
@@ -827,7 +830,7 @@ impl Inst {
     pub(crate) const fn makes_array(&self) -> bool {
         matches!(
             self,
-            Self::Literal(..) | Self::Host(Host::Array | Host::RepeatWord, _)
+            Self::Literal(..) | Self::Words(..) | Self::Host(Host::Array | Host::RepeatWord, _)
         )
     }
 

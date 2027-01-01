@@ -492,6 +492,7 @@ impl Program {
             Inst::Num(n) if f.repr[v.index()].exact() => (-SMALL..SMALL).contains(&n),
             Inst::Num(n) => n == 0 || is(v, INDEX) || is(v, F64),
             Inst::Numeral(..) => is(v, INDEX),
+            Inst::Words(..) => false,
             Inst::Argc => is(v, U64),
             Inst::Space(_) => record(f.ty(v)),
             // A constructor without fields is a literal too.
@@ -2824,6 +2825,22 @@ fn write_over_a_list_that_only_the_loop_needs() {
 )"
         );
         assert_eq!(writes_over_list(&text), over, "{body}");
+    }
+}
+
+#[test]
+fn keep_only_the_columns_read_across_calls() {
+    let points = include_str!("../tests/programs/records/selected_fields.fn");
+    for (sum, stride) in [("p.y", 4), ("p.x + p.z", 8), ("p.x + p.y + p.z", 12)] {
+        let text = points.replace("p.y", sum);
+        let program = build("main.fn", &text).unwrap();
+        let mut functions = 0;
+        for f in program.functions.values() {
+            let mut lists = f.repr.iter().filter(|r| r.packed()).peekable();
+            functions += usize::from(lists.peek().is_some());
+            assert!(lists.all(|r| r.stride() == stride), "{sum}");
+        }
+        assert!(functions > 1);
     }
 }
 

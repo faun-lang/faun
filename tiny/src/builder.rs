@@ -486,14 +486,17 @@ impl Builder {
         {
             return first;
         }
-        let n = i64::from(words);
         if let Some(&(v, Inst::Num(i))) = self.ssa.code.last()
             && v == at
         {
-            return self.int(i * n);
+            return if i == 0 {
+                self.int(0)
+            } else {
+                self.bind(Inst::Words(words, i), NUM)
+            };
         }
         // The item is in bounds, so the word index is small too.
-        let n = self.int(n);
+        let n = self.bind(Inst::Words(words, 1), NUM);
         let first = self.bind(Inst::Binary(Bin::Mul, at, n), NUM);
         self.word = Some((at, words, self.block(), first));
         first

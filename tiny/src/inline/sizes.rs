@@ -648,7 +648,7 @@ fn at_most_index(f: Body<'_>, at: usize, index: Val, x: Val) -> bool {
 
 // Each item of the result already belonged to a list or comes from an
 // explicit store. A new routine that can supply its own items needs a bound.
-const fn copies(host: Host) -> bool {
+pub(super) const fn copies(host: Host) -> bool {
     matches!(
         host,
         Host::Array

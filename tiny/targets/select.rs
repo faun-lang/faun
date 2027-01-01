@@ -107,6 +107,7 @@ impl Code {
             Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
             Inst::Result(i) => self.result(home, wide(i)),
             Inst::Global(slot) => self.global(value, slot),
+            Inst::Words(..) => unreachable!(),
             Inst::Argc => self.global(value, 0),
             Inst::Field(base, i) => self.load_field(value, base, self.place(base, value, i)),
             Inst::Move(x) => self.pass(x, home),
