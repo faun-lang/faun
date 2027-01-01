@@ -2200,6 +2200,11 @@ fn undecided_types_fit_a_byte() {
     reason = "Each change has its own expected error."
 )]
 fn reject_broken_functions() {
+    // The first test, after the numbers that it and the rest use.
+    fn test(f: &mut Ssa) -> &mut (Val, Inst) {
+        let mut code = f.code.iter_mut();
+        code.find(|c| matches!(c.1, Inst::Binary(..))).unwrap()
+    }
     let text = "f : (Nat, F64) -> Nat
 f(n, x) -> if n == 0 then n + 1 else (if x > 0.5 then f(n - 1, x) else n)
 main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
@@ -2217,10 +2222,17 @@ main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
     // The first arm's result, which the other arm never computes.
     let sum = |f: &Ssa| f.code[f.blocks[1].range()].last().unwrap().0;
     rejects(
-        &|f| f.code[1].1 = Inst::Host(Host::EqualWords, Args::default()),
+        &|f| test(f).1 = Inst::Host(Host::EqualWords, Args::default()),
         "inputs of types",
     );
-    rejects(&|f| f.code.swap(0, 1), "before its definition");
+    rejects(
+        &|f| {
+            let v = test(f).0;
+            let at = f.code.iter().position(|c| c.0 == v).unwrap();
+            f.code[..=at].reverse();
+        },
+        "before its definition",
+    );
     rejects(
         &|f| {
             let v = sum(f);
@@ -2228,7 +2240,7 @@ main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
         },
         "before its definition",
     );
-    rejects(&|f| f.code[1].0 = f.code[0].0, "defined twice");
+    rejects(&|f| test(f).0 = f.code[0].0, "defined twice");
     rejects(
         &|f| f.blocks.last_mut().unwrap().params.start -= 1,
         "defined twice",
@@ -2245,7 +2257,7 @@ main!(h) -> h.exit!(U8.wrap(f(h.args!().size(), 1.5)))";
         &format!("of type {F64} as"),
     );
     rejects(
-        &|f| f.code[1].1 = Inst::Binary(Bin::Eq, Val::new(1), Val::new(0)),
+        &|f| test(f).1 = Inst::Binary(Bin::Eq, Val::new(1), Val::new(0)),
         "inputs of types",
     );
 }
@@ -2397,6 +2409,24 @@ main!(host) -> (
             .max();
         assert_eq!(reads, Some(steps), "{search}");
     }
+}
+
+#[test]
+fn compute_repeated_values_once_in_busy_functions() {
+    let text = "levels = 16
+depth = 256 / levels + 1
+f : (Nat, Nat) -> Nat
+f(a, b) ->
+  if a * b > depth then (if a * b == 99 then b else f(a * b % 7, a / 2)) else f(a / 3, b) + 1
+main!(host) -> host.exit!(U8.wrap(f(host.args!().size(), 5)))";
+    assert!(verify("main.fn", text));
+    let program = build("main.fn", text).unwrap();
+    let count = |test: fn(Inst) -> bool| {
+        let code = program.functions.values().flat_map(|f| &f.code);
+        code.filter(|c| test(c.1)).count()
+    };
+    assert_eq!(count(|i| matches!(i, Inst::Binary(Bin::Mul, ..))), 1);
+    assert_eq!(count(|i| matches!(i, Inst::Global(1..))), 0);
 }
 
 #[test]

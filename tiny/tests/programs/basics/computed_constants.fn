@@ -1,0 +1,40 @@
+# Constants that the compiler can work out, and some that it can't.
+
+levels = 16
+
+depth = 256 / levels + 1
+
+none : Nat
+none = levels / 20
+
+below : Int
+below = 3 - 20
+
+above : Int
+above = below + 20
+
+unreached = U64.zero.not()
+
+wrapped = U64.wrap(7) * 0xffffffffffffffff
+
+small = U8.wrap(200) + 100
+
+large = 4611686018427387904 * depth
+
+half = 1.0 / 2.0
+
+by_zero = depth / none
+
+shifted = depth << 70
+
+is_deep = depth > 16
+
+plus : Nat -> Nat
+plus(n) -> n * depth + none
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  "${depth} ${none} ${below} ${above} ${unreached} ${wrapped} ${small} ${large} ${half}
+${by_zero} ${shifted} ${is_deep.inspect()} ${plus(n)} ${plus(n + large)}
+${below * 3 + Int.of_nat(n)} ${Int.of_nat(n) - below} ${U64.wrap(n) + unreached}"
+))

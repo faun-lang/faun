@@ -118,6 +118,34 @@ impl<'a> Body<'a> {
         ssa.absent.extend_from_slice(self.absent);
     }
 
+    /// The number that this returns, if it only combines literals.
+    fn number(self) -> Option<i64> {
+        let [block] = self.blocks else { return None };
+        let End::Return(args) = block.end else {
+            return None;
+        };
+        let &[result] = self.args(args) else {
+            return None;
+        };
+        let mut values: Vec<(Val, i64)> = vec![];
+        for &(v, inst) in self.code {
+            let value = |v: Val| values.iter().find(|x| x.0 == v).map(|x| x.1);
+            let ty = self.repr[v.index()];
+            let n = match inst {
+                Inst::Num(n) => n,
+                Inst::Binary(op, a, b) if ty == Repr::WORD => {
+                    Writer::wrap(op, value(a)?, value(b)?)?
+                }
+                Inst::Binary(op, a, b) if ty.exact() || ty == Repr::NUMERAL => {
+                    op.fold(value(a)?, value(b)?).filter(|&n| n >= 0)?
+                }
+                _ => return None,
+            };
+            values.push((v, n));
+        }
+        values.iter().find(|x| x.0 == result).map(|x| x.1)
+    }
+
     fn linear(&self) -> bool {
         self.blocks.iter().enumerate().all(|(i, b)| match b.end {
             End::Jump(to, _) => to.index() == i + 1,
@@ -181,6 +209,8 @@ pub(crate) struct Functions {
     /// Every function by its number.
     table: Vec<Function>,
     constants: Vec<usize>,
+    /// The number that each of them gives, if it's computed while compiling.
+    numbers: Vec<Option<i64>>,
     /// Caller and instruction of each possible tree fold.
     trees: Vec<(usize, usize)>,
     arrays: bool,
@@ -225,11 +255,34 @@ impl Functions {
                 }
             }
         }
-        self.table[id].body = narrow(self.all.push(f));
+        let body = self.all.push(f);
+        self.fill_numbers(body);
+        self.table[id].body = narrow(body);
         self.table[id].constant = f.constant;
         self.table[id].framed = f.framed;
         if f.constant {
             self.constants.push(id);
+            self.numbers.push(self.all.get(body).number());
+        }
+    }
+
+    /// Replace each read of a constant with its number if that's known.
+    fn fill_numbers(&mut self, body: usize) {
+        if self.numbers.iter().all(Option::is_none) {
+            return;
+        }
+        let start = self.all.start(body);
+        let Ssa { code, repr, .. } = &mut self.all.all;
+        for (v, inst) in &mut code[start[2]..] {
+            if let Inst::Global(slot @ 1..) = *inst
+                && let Some(&Some(n)) = self.numbers.get(usize::from(slot) - 1)
+            {
+                *inst = Inst::Num(n);
+                let repr = &mut repr[start[0] + v.index()];
+                if repr.exact() {
+                    *repr = Repr::NUMERAL;
+                }
+            }
         }
     }
 
@@ -352,6 +405,7 @@ impl Functions {
                 std::mem::swap(&mut self.out.ssa, &mut self.spare);
             }
         }
+        self.loops.often = f.recursive || f.sites[1] != 0;
         if self.loops.run(&mut self.out.ssa, emitter.vectors()) {
             self.out.prune();
         }

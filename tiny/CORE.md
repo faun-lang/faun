@@ -276,6 +276,10 @@ read runs before the slot is ready, the program hangs. In
 [`first`](tests/programs/constants/guarded.fn) only a failed lookup
 would read the slot early.
 
+A constant that only combines numbers, such as `depth = 256 / levels + 1`, needs
+no slot to be read. Once its function is ready, each later function has the
+number in its place, so `n * depth` multiplies by 17.
+
 Numeric list literals can live in the executable. An update
 copies a list from either source before the first write.
 
@@ -977,7 +981,8 @@ If so, it keeps the test for zero steps. For a positive count, it emits
 In `row.with_index().map(|(j, x)| x + b.get(k * n + j).ok_or(0.0))`, the loop
 over `j` changes neither `k * n` nor the length of `b`. [One pass](src/loops.rs)
 moves both to the block before the loop, or before the outermost loop that
-doesn't change them. Inside a loop, it computes a value that repeats once. The
+doesn't change them. Inside a loop, it computes a value that repeats once. It does
+the same in a function that calls itself or that a loop calls. The
 pass moves arithmetic, global constants and lengths, which can't fail even if the program would
 have skipped them. An exact shift to the left stays where it is, since it could
 make a number too large for the memory. A read of a list stays after the test
