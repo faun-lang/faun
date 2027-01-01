@@ -774,7 +774,15 @@ impl Code {
     pub(super) fn comparison(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let out = self.output(v);
         self.give(v, out);
-        if op == Bin::Order {
+        // A one-bit number already answers these comparisons, as in n % 2 == 1.
+        if matches!(
+            (op, self.homes.loc(b)),
+            (Bin::Eq, Loc::Num(1)) | (Bin::Ne, Loc::Num(0))
+        ) && !self.homes.double(a)
+            && self.homes.within(a, 1)
+        {
+            self.copy(Loc::Reg(out), self.homes.loc(a));
+        } else if op == Bin::Order {
             let code = |op| Self::word_condition(op, self.unsigned(a, b)).unwrap();
             self.order(code(Bin::Gt), code(Bin::Ge), out);
             self.compare(a, b);
