@@ -257,18 +257,7 @@ impl Body<'_> {
     /// How many times a function names a value.
     fn uses(self, x: Val) -> usize {
         let mut uses = 0;
-        let mut count = |v: Val| uses += usize::from(v == x);
-        for &(_, inst) in self.code {
-            inst.inputs(self.operands, &mut count);
-        }
-        for block in self.blocks {
-            match block.end {
-                End::Jump(_, args) | End::Return(args) => {
-                    self.args(args).iter().copied().for_each(&mut count);
-                }
-                End::Branch(v, ..) => count(v),
-            }
-        }
+        self.each_read(|v| uses += usize::from(v == x));
         uses
     }
 }

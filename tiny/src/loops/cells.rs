@@ -98,7 +98,7 @@ fn replace(f: &mut Ssa, cells: &Cells) {
         }
         divisions.iter().find(|d| d.0 == x).map_or(x, |d| d.1)
     };
-    rename_all(f, rename);
+    f.rename(rename);
     let next = step(f, cells, [row, column]);
     for (i, block) in f.blocks.iter_mut().enumerate() {
         if let End::Jump(to, args) = &mut block.end
@@ -124,7 +124,7 @@ fn step(f: &mut Ssa, cells: &Cells, [row, column]: [Val; 2]) -> [Val; 2] {
     let &Cells {
         last, width, one, ..
     } = cells;
-    make_room(f, last, 3);
+    f.move_targets(last, 3);
     let [added, below] = [(); 2].map(|()| new(f, Repr::WORD));
     let (zero, full) = (new(f, Repr::NUMERAL), new(f, Repr::BOOL));
     let next = [(); 2].map(|()| new(f, Repr::WORD));
@@ -162,31 +162,4 @@ fn step(f: &mut Ssa, cells: &Cells, [row, column]: [Val; 2]) -> [Val; 2] {
 fn new(f: &mut Ssa, repr: Repr) -> Val {
     f.repr.push(repr);
     Val::new(f.repr.len() - 1)
-}
-
-fn rename_all(f: &mut Ssa, rename: impl Fn(Val) -> Val) {
-    for (_, inst) in &mut f.code {
-        if inst.args().is_none() {
-            inst.rename(&rename);
-        }
-    }
-    for x in &mut f.operands {
-        *x = rename(*x);
-    }
-    for block in &mut f.blocks {
-        if let End::Branch(v, ..) = &mut block.end {
-            *v = rename(*v);
-        }
-    }
-}
-
-/// Point jumps past the block `last` as many blocks further.
-fn make_room(f: &mut Ssa, last: usize, count: usize) {
-    for block in &mut f.blocks {
-        block.end.each_target(|to| {
-            if to.index() > last {
-                *to = BlockId::new(to.index() + count);
-            }
-        });
-    }
 }

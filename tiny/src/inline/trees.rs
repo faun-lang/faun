@@ -5,25 +5,6 @@ use crate::check::{BOOL, END_RECORD, INT, NUM, RECORD};
 use crate::ssa::{Bin, BlockId, End, FunId, Inst, Repr, Val, narrow, wide};
 
 impl Body<'_> {
-    /// Index definitions and uses once for a caller with a recursive reader.
-    fn index(self) -> Vec<(usize, usize)> {
-        let mut uses = vec![(0, 0); self.repr.len()];
-        for (i, &(v, inst)) in self.code.iter().enumerate() {
-            if v != Val::NONE {
-                uses[v.index()].0 = i;
-            }
-            inst.inputs(self.operands, |x| uses[x.index()].1 += 1);
-        }
-        for block in self.blocks {
-            if let End::Return(args) | End::Jump(_, args) = block.end {
-                for x in self.args(args) {
-                    uses[x.index()].1 += 1;
-                }
-            }
-        }
-        uses
-    }
-
     /// A loop between the two calls may jump back within the interval,
     /// but no branch may skip the reader.
     fn reaches(self, build: usize, fold: usize) -> bool {
@@ -56,16 +37,17 @@ impl Functions {
                 continue;
             }
             if indexed != Some(body) {
-                uses = f.index();
+                uses = f.read_counts();
                 indexed = Some(body);
             }
             let tree = f.args(operands)[0];
-            let (build, reads) = uses[tree.index()];
-            let (v, Inst::Call(make, args)) = f.code[build] else {
+            let Some(build) = f.code.iter().position(|c| c.0 == tree) else {
                 continue;
             };
-            if reads != 1
-                || v != tree
+            let Inst::Call(make, args) = f.code[build].1 else {
+                continue;
+            };
+            if uses[tree.index()] != 1
                 || !self.table[make.index()].recursive
                 || !f.reaches(build, read)
             {
