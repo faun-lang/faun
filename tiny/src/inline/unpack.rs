@@ -126,6 +126,13 @@ pub(super) struct Shapes {
 }
 
 impl Shapes {
+    pub(super) fn whole_result(&self, signature: Args) -> bool {
+        !matches!(
+            self.signatures[signature.range()].last(),
+            Some(Shape::Fields(_))
+        )
+    }
+
     /// Split parameters arrive without a record.
     fn split(&self, v: Val) -> bool {
         self.params[v.index()] && matches!(self.values[v.index()], Shape::Fields(_))
