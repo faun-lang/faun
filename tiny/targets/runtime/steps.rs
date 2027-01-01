@@ -19,6 +19,9 @@ pub(crate) enum Op {
     Sar,
     Log,
     Ctz,
+    /// A bit for each of the 16 bytes at an address that's the same in the second
+    /// input, which has the byte in all eight places.
+    Same,
     Float,
     Signed,
     Load(u8),

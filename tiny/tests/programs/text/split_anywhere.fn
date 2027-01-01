@@ -1,0 +1,45 @@
+# The search for a separator looks at 16 bytes at a time, so try texts and separators
+# of many lengths with a match at every place.
+shown : List(Str) -> Str
+shown(parts) -> parts.map(|part| "<${part}>").join("")
+
+# Keeps every part of a text.
+kept : (Str, Str) -> List(Str)
+kept(text, separator) -> text.split(separator).map(.concat("."))
+
+# Only measures the parts and looks at two of them.
+looked : (Str, Str) -> Nat
+looked(text, separator) -> (
+  parts = text.split(separator)
+  first = parts.get(0).ok_or("").size()
+  last = parts.get(parts.size() - 1).ok_or("").size()
+  parts.size() * 1000000 + first * 1000 + last
+)
+
+# A text with a separator after `n` letters and again after `n` more.
+spaced : (Nat, Str) -> Str
+spaced(n, separator) -> (
+  letters = List.repeat("x", n).join("")
+  [letters, letters, "y"].join(separator)
+)
+
+main!(host) -> (
+  more = host.args!().size()
+  separators = [",", ", ", "abc", "aab", "é", "0123456789abcdefghij", ""]
+  separators.each!(|separator| (
+    sums = List.range(40 + more).map(|n| looked(spaced(n, separator), separator))
+    host.println!("${sums.sum()} ${looked(spaced(700 + more, separator), separator)}")
+    host.println!("${shown(kept(spaced(17, separator), separator))}")
+  ))
+  host.println!(shown(kept("aaaaa", "aa")))
+  host.println!(shown(kept("aaaab aab", "aab")))
+  host.println!(shown(kept(",,a,,", ",")))
+  host.println!(shown(kept("", ",")))
+  host.println!(shown(kept("a, b,c, d,", ", ")))
+  sizes = [looked("aaaaa", "aa"), looked("", ","), looked("é,è", ",")]
+  host.println!(sizes.inspect())
+  many = List.range(300 + more).map(|n| "${n}").join(";")
+  long = [looked(many, ";"), kept(many, ";").map(.size()).sum()]
+  host.println!(long.inspect())
+  host.exit!(0)
+)

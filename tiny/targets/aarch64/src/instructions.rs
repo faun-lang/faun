@@ -118,6 +118,20 @@ impl Code {
     pub(super) fn stack_address(&mut self, r: u8, bytes: i32) {
         self.apply(SUB, r, FRAME, Loc::Num(bytes));
     }
+    /// Compare 16 bytes at `x` with the byte that fills `y`, with a bit for each.
+    fn same(&mut self, out: u8, x: u8, y: u8) {
+        self.op(0xaa00_2000, out, out, X17); // orr, lsl 8
+        self.unary(0x0e01_3c00, out, 0); // umov from b[0]
+        self.unary(0x0e11_3c00, X17, 0); // umov from b[8]
+        // Move the high bit of each byte together in both halves.
+        self.unary(0x6f64_1400, 0, 0); // usra .2d, 28
+        self.unary(0x6f32_1400, 0, 0); // usra .4s, 14
+        self.unary(0x6f19_1400, 0, 0); // usra .8h, 7
+        self.unary(0x6f09_0400, 0, 0); // ushr .16b, 7
+        self.op(0x6e20_8c00, 0, 0, 1); // cmeq .16b
+        self.unary(0x4e08_0c00, 1, y); // dup .2d
+        self.unary(0x3dc0_0000, 0, x); // ldr q
+    }
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let x = Self::source(a, X0);
         match (op, b) {
@@ -143,6 +157,7 @@ impl Code {
                         self.divide_unsigned(bin == Bin::Div, out, x, y);
                     }
                     Op::High => self.op(MUL_HIGH_UNSIGNED, out, x, y),
+                    Op::Same => self.same(out, x, y),
                     Op::Binary(Bin::Shl) => self.op(SHL, out, x, y),
                     Op::Binary(Bin::Shr) => self.op(SHR, out, x, y),
                     Op::Sar => self.op(0x9ac0_2800, out, x, y),

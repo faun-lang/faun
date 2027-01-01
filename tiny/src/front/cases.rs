@@ -969,14 +969,26 @@ impl<'a> Front<'a, '_> {
         }
         self.expect([Dot, Dot])?;
         let high = self.limit()?;
+        let lower = low.map_or(Some(i64::MIN), |(v, _)| self.ssa.number(v));
+        let upper = high.map_or(Some(i64::MAX), |(v, _)| self.ssa.number(v));
+        if let (Some(a @ 0..), Some(b)) = (lower, upper)
+            && a <= b
+            && b < i64::MAX
+            && let Some(word) = self.ssa.word(v)
+        {
+            // Below the range, the difference wraps to a large word.
+            let [low, width] = [a, b - a].map(|n| self.ssa.int(n));
+            let from = self.ssa.binary(Bin::Sub, word, low, U64);
+            let test = self.ssa.binary(Bin::Le, from, width, BOOL);
+            self.check(test, failed);
+            return Some(Pat::Range(a, b));
+        }
         for (op, limit) in [(Bin::Ge, low), (Bin::Le, high)] {
             if let Some(limit) = limit {
                 let test = self.arithmetic(op, (v, t), limit)?;
                 self.check(test.0, failed);
             }
         }
-        let lower = low.map_or(Some(i64::MIN), |(v, _)| self.ssa.number(v));
-        let upper = high.map_or(Some(i64::MAX), |(v, _)| self.ssa.number(v));
         Some(match (lower, upper) {
             (Some(a), Some(b)) => Pat::Range(a, b),
             _ => Pat::Some,

@@ -834,7 +834,7 @@ impl Front<'_, '_> {
     fn pipeline(&mut self, mut input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
         let zero = self.ssa.int(0);
         let op = self.inputs_for_loop(&mut input, op, next)?;
-        let (op, init, wanted) = self.loop_seed(op, ty, zero, next)?;
+        let (op, init, wanted) = self.loop_seed(op, ty, [zero, input.bound], next)?;
         if op == FlatMap {
             self.ssa.flat_capacity();
         }
@@ -924,7 +924,7 @@ impl Front<'_, '_> {
         &mut self,
         mut op: Op,
         ty: Ty,
-        zero: Val,
+        [zero, bound]: [Val; 2],
         next: u16,
     ) -> Option<(Op, Value, Option<Val>)> {
         let mut wanted = None;
@@ -946,8 +946,10 @@ impl Front<'_, '_> {
                 }
             }
             TryEach => self.tuple(&[])?,
-            Reverse | Sort | SortOn | Map2 | Count | Attempt | Map | FlatMap | KeepIf
-            | KeepWhile => (zero, U64),
+            Reverse | Sort | SortOn | Map2 | Count | Attempt | Map | FlatMap | KeepIf => {
+                (zero, U64)
+            }
+            KeepWhile => (self.ssa.binary(Bin::To, bound, bound, U64), U64),
             Sum => (zero, ty),
             All | Any => (self.ssa.bind(Inst::Num(i64::from(op == All)), BOOL), BOOL),
             _ => return None,
@@ -1239,8 +1241,11 @@ impl Front<'_, '_> {
             return Some((body.slots[0].0, NAT));
         }
         // A short-circuit stops the loop by setting the index to its bound. Only
-        // the other arm advances, so that the test stays next to its branch.
+        // the other arm advances, so that the test stays next to its branch. The
+        // result only changes when the loop stops.
         let one = self.ssa.int(1);
+        let zero = self.ssa.int(0);
+        let result = body.slots[0].0;
         let stops = matches!(op, FindIndex | Any);
         let mut advance = Val::NONE;
         let [yes, no] = [stops, !stops].map(|stop| {
@@ -1251,10 +1256,10 @@ impl Front<'_, '_> {
             arm
         });
         let (a, b) = match op {
-            KeepWhile => ([advance, advance], [body.bound, body.i]),
+            KeepWhile => ([advance, result], [body.bound, body.i]),
             FindIndex => ([body.bound, body.i], [advance, init.0]),
-            Any => ([body.bound, test], [advance, test]),
-            _ => ([advance, test], [body.bound, test]),
+            Any => ([body.bound, one], [advance, result]),
+            _ => ([advance, result], [body.bound, zero]),
         };
         let step = self.ssa.join(test, (yes, a), (no, b), [U64, init.1]);
         self.ssa.loop_jump(body.header, step, [step + 1]);
@@ -1505,7 +1510,7 @@ impl Front<'_, '_> {
         let init = if op == ReadLines {
             (self.ssa.literal([], TEXTS), TEXTS)
         } else {
-            self.loop_seed(Fold, NAT, zero, next)?.1
+            self.loop_seed(Fold, NAT, [zero; 2], next)?.1
         };
         // The index is whether there are no more lines.
         let mut body = self.begin_loop(init, Fold, one, zero, None, Some(stream))?;

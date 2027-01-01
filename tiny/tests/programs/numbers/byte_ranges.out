@@ -1,0 +1,6 @@
+> no arguments
+________________________________----------------dddddddddd-------llllllllllllllllllllllllll------llllllllllllllllllllllllll-----
+one digit two digits two digits more more
+small larger far
+[3, 3, 0, 0]
+[True, False, True, False] [False, True, False, True] [Error(Missing), Ok(1), Error(Missing), Ok(0)]
