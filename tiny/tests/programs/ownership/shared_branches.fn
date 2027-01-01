@@ -1,0 +1,22 @@
+# run: 0, 1, 12, 300
+# Keep the first tree while updating both of its children in two other versions.
+Index = SortedMap((Nat, Nat), List(Nat))
+
+extend : (Index, Nat, Nat) -> Index
+extend(tree, n, start) ->
+  List.range(n).fold(tree, |t, i| (
+    k = (i * 19 + start) % 43
+    t.insert((k, i % 3), [i, start + i, 18446744073709551616 + k])
+  ))
+
+score : Index -> Nat
+score(tree) ->
+  tree.fold(0, |s, (x, y), xs| s * 31 % 1000003 + x + y + xs.sum())
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  tree = extend(SortedMap.empty, n, 3)
+  a = extend(tree, n, 1)
+  b = extend(tree, n, 5)
+  "${score(a)} ${score(b)} ${score(tree)}"
+))
