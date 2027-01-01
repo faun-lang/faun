@@ -1,0 +1,13 @@
+# `One` has fewer fields than `Two`. Comparing them reads only the fields of the
+# constructor that both values have.
+# run: 0, 70
+Size : [One(Int), Two(Int, Int)].(equals : (Size, Size) -> Bool)
+same : (List(Size), List(Size)) -> Bool
+same(xs, ys) -> xs == ys
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  big = 2.pow(n).to_int()
+  xs = [One(big), Two(big, 3), One(4)]
+  ys = [One(big), Two(big, 3), One(4)]
+  "${same(xs, ys)} ${xs == ys} ${xs.get(0) == ys.get(0)} ${same(xs, ys.set(2, One(5)))} ${same(xs, ys.set(0, Two(big, 1)))}"
+))
