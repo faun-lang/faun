@@ -1030,6 +1030,20 @@ impl Writer {
         self.start(std::iter::once(repr))
     }
 
+    /// Copy a function as it is, except for what `self` says to change.
+    pub(super) fn again(&mut self, spare: &Ssa) {
+        let f = Body::of(spare);
+        self.names.clear();
+        self.names.resize(f.repr.len(), Val::NONE);
+        self.start(f.blocks[0].params().map(|p| f.repr[p.index()]));
+        for p in f.blocks[0].params() {
+            self.names[p.index()] = p;
+        }
+        let results = self.copy(f, 0, None, None);
+        self.absent(f, 0);
+        self.finish(results);
+    }
+
     /// Put together the results in parts that something still reads.
     pub(super) fn whole_results(&mut self, spare: &mut Ssa) {
         let result = |c: &(Val, Inst)| {
@@ -1041,16 +1055,7 @@ impl Writer {
         std::mem::swap(&mut self.ssa, spare);
         self.clear();
         self.whole = true;
-        let f = Body::of(spare);
-        self.names.clear();
-        self.names.resize(f.repr.len(), Val::NONE);
-        self.start(f.blocks[0].params().map(|p| f.repr[p.index()]));
-        for p in f.blocks[0].params() {
-            self.names[p.index()] = p;
-        }
-        let results = self.copy(f, 0, None, None);
-        self.absent(f, 0);
-        self.finish(results);
+        self.again(spare);
         self.whole = false;
     }
 

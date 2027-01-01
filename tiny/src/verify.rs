@@ -1871,6 +1871,29 @@ main!(h) -> h.exit!(U8.wrap(make(h.args!().size()).under.size()))";
 }
 
 #[test]
+fn drop_once_after_looking_at_the_rest() {
+    let text = "word : (List(U8), List(U8)) -> List(U8)
+word(text, expected) -> (
+  text = text.drop_while(|byte| byte == 32)
+  text.keep(expected.size()) == expected else return []
+  text.drop(expected.size())
+)
+main!(h) -> (
+  n = U8.wrap(h.args!().size())
+  text = [32, 32, n, n, 7]
+  h.exit!(U8.wrap(word(word(text, [n]), [n]).size()))
+)";
+    let program = build("main.fn", text).unwrap();
+    let suffix = |i: &_| matches!(i, Inst::Host(Host::Suffix, _));
+    let mut most = 0;
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+        most = most.max(code(f).iter().filter(|i| suffix(i)).count());
+    }
+    assert_eq!(most, 1);
+}
+
+#[test]
 fn write_short_rows_into_the_result() {
     let text = "quoted : List(U8) -> List(U8)
 quoted(text) -> text.flat_map(|byte| if byte == 34 then [92, byte] else [byte])

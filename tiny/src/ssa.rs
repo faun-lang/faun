@@ -732,6 +732,13 @@ impl Inst {
         }
     }
 
+    pub(crate) const fn makes_array(&self) -> bool {
+        matches!(
+            self,
+            Self::Literal(..) | Self::Host(Host::Array | Host::RepeatWord, _)
+        )
+    }
+
     /// Change the operands that aren't in a run.
     pub(crate) fn rename(&mut self, mut to: impl FnMut(Val) -> Val) {
         match self {
