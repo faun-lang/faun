@@ -2648,6 +2648,29 @@ fn loop_over_short_new_lists_without_making_them() {
 }
 
 #[test]
+fn pass_the_parent_to_the_helper_after_a_recursive_call() {
+    let source = include_str!("../tests/programs/ownership/shared_branches.fn");
+    let program = build("main.fn", source).unwrap();
+    let found = program.functions.iter().any(|(&id, f)| {
+        program.function(f).unwrap();
+        let ops = code(f);
+        ops.iter().enumerate().any(|(i, op)| {
+            if !matches!(op, Inst::Call(to, _) if to.index() == id) {
+                return false;
+            }
+            let mut after = ops[i + 1..].iter();
+            let Some(Inst::Field(parent, _)) = after.next() else {
+                return false;
+            };
+            let next = after.find(|op| !matches!(op, Inst::Field(..)));
+            matches!(next, Some(Inst::Call(to, args)) if to.index() != id && f.args(*args).last() == Some(parent))
+                && ops[..i].iter().any(|op| matches!(op, Inst::Renew(x, ..) if x == parent))
+        })
+    });
+    assert!(found);
+}
+
+#[test]
 fn write_over_a_list_that_only_the_loop_needs() {
     for (body, over) in [
         ("xs.map2(ys, |x, y| x + y)", true),
