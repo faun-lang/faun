@@ -1,0 +1,73 @@
+# An update replaces an item that other work changes first. The work reads other
+# lists, loops or looks at the same list again.
+Shelf = {books: List(Nat), visits: Nat}
+
+other_list : List(List(Nat)) -> List(List(Nat))
+other_list(all) -> (
+  all.get(1) is Ok(items) else return all
+  more = if items.get(0) == Ok(3) then items.drop(1) else items.append(9)
+  all.set(1, more)
+)
+
+loop_between : (List(List(Nat)), List(Nat)) -> List(List(Nat))
+loop_between(all, add) -> (
+  all.get(1) is Ok(items) else return all
+  sum = add.fold(0, |sum, x| (sum * 31 + x) % 1009)
+  all.set(1, items.append(sum))
+)
+
+# The loop reads the list, so the item has to stay in it.
+loop_looks : (List(List(Nat)), Nat) -> List(List(Nat))
+loop_looks(all, n) -> (
+  all.get(1) is Ok(items) else return all
+  sizes = List.range(n).map(|i| all.get(i).map(.size()).ok_or(7))
+  all.set(1, items.append(sizes.sum()))
+)
+
+# Each round changes a copy of the item.
+loop_changes : (List(List(Nat)), Nat) -> List(List(Nat))
+loop_changes(all, n) -> (
+  all.get(1) is Ok(items) else return all
+  sum = List.range(n)
+    .fold(0, |sum, i| sum + all.get(1).map(|same| same.append(i).size()).ok_or(i))
+  all.set(1, items.append(sum))
+)
+
+# So does this, which may be the same item.
+looks_again : (List(List(Nat)), Nat) -> List(List(Nat))
+looks_again(all, i) -> (
+  all.get(1) is Ok(items) else return all
+  items = items.append(4)
+  all.get(i) is Ok(same) else return all
+  all.set(1, items.append(same.size()))
+)
+
+visit : (Shelf, Nat) -> Shelf
+visit(shelf, x) -> {
+  books: (x % 4).times(shelf.books, |books| books.append(x)), visits: shelf.visits + 1,
+}
+
+visits : (List(Shelf), Nat) -> List(Shelf)
+visits(shelves, n) -> List.range(n).fold(shelves, |all, x| (
+  at = x % 3
+  all.get(at) is Ok(shelf) else return all
+  all.set(at, visit(shelf, x))
+))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() + 2
+  lists = [[1], [3, n], [n, n]]
+  shelves = List.repeat({books: [n], visits: 0}, 3)
+  [
+    other_list(lists).inspect(),
+    other_list(other_list(lists)).inspect(),
+    loop_between(lists, [n, 5, 6]).inspect(),
+    loop_looks(lists, n + 2).inspect(),
+    loop_changes(loop_changes(lists, n + 2), n * 2).inspect(),
+    looks_again(lists, 1).inspect(),
+    looks_again(lists, 2).inspect(),
+    lists.inspect(),
+    visits(shelves, 9).map(|s| (s.books, s.visits)).inspect(),
+    shelves.map(.books).inspect(),
+  ].join("\n")
+))

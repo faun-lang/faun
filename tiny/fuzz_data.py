@@ -690,8 +690,79 @@ class Data:
             self.let(x, f"{called} is (\n  {arms})" if fails else called)
             self.shown.append(x)
 
+    def slots(self):
+        """Read an item of a list, do some work, and then put a new item in its place."""
+        record = self.chance(0.5)
+        kind = "{items: List(Nat), count: Nat}" if record else "List(Nat)"
+        items = (lambda x: f"{x}.items") if record else (lambda x: x)
+        f, xs, i, n = self.name("f"), *(self.name() for _ in range(3))
+
+        def grown(x):
+            return self.pick([f"{x}.append({n})", f"{x}.drop(1)", f"{x}.keep(5)", x, f"[{i}]"])
+
+        def work(known, seen, depth=0):
+            """Lines that change `known` items, and the numbers in `seen`."""
+            x, y, z = (self.name() for _ in range(3))
+            at = self.pick([i, i, f"{n} % 3", "0", f"({i} + 1) % 4"])
+            old = self.pick(known)
+            choice = self.pick([0, 1, 1, 1, 2, 2, 3, 4, 5, 6, 7])
+            if choice == 0:
+                seen.append(x)
+                return f"  {x} = {old}.fold({n}, |{y}, {z}| ({y} * 31 + {z}) % 1009)\n"
+            if choice == 1:
+                seen.append(x)
+                again = f"{xs}.get({self.pick([z, i])}).map(|{y}| {items(y)}.size()).ok_or({z})"
+                # Changing the item in each round makes the loop need its own copy.
+                if self.chance(0.5):
+                    again = f"{xs}.get({i}).map(|{y}| {items(y)}.append({z}).size()).ok_or({z})"
+                return f"  {x} = List.range({n} % 5).map(|{z}| {again}).sum()\n"
+            if choice == 2:
+                known.append(x)
+                return f"  {x} = {xs}.get({at}).map(|{y}| {items(y)}).ok_or({old})\n"
+            if choice == 3:
+                known.append(x)
+                return f"  {x} = ({n} % 4).times({old}, |{y}| {y}.append({y}.size()))\n"
+            if choice == 4:
+                seen.append(x)
+                return f"  {x} = if {old}.get(0) == Ok({i}) then {n} else {old}.size()\n"
+            if choice == 5 and depth == 0:
+                return f"  if {old}.size() > {self.pick([2, 9])} return {xs}\n"
+            if choice == 6:
+                seen.append(x)
+                return f"  {x} = {xs}.size()\n"
+            known.append(x)
+            test = self.pick([f"{n} % 2 == 0", f"{old}.is_empty()", f"{old}.size() < 6"])
+            return f"  {x} = if {test} then {grown(old)} else {grown(self.pick(known[:-1]))}\n"
+
+        item = self.name()
+        known, seen = [items(item)], [n]
+        read = self.pick([
+            f"  {xs}.get({i}) is Ok({item}) else return {xs}\n",
+            f"  {i} < {xs}.size() else return {xs}\n  {xs}.get({i}) is Ok({item}) else return {xs}\n",
+        ])
+        lines = [work(known, seen) for _ in range(self.pick([1, 2, 3, 4]))]
+        last, total = known[-1], " + ".join(seen[-3:])
+        new = self.pick([f"{last}.append({total})", f"{last}.append({total}).keep(12)"])
+        if record:
+            new = f"{{items: {new}, count: {self.pick([f'{item}.count + 1', total])}}}"
+        to = self.pick([i, i, i, i, f"{n} % 3"])
+        self.define(
+            f"{f} : (List({kind}), Nat, Nat) -> List({kind})\n{f}({xs}, {i}, {n}) -> (\n",
+            read,
+            *lines,
+            f"  {xs}.set({to}, {new})\n)",
+        )
+        start, out, all_, r = (self.name() for _ in range(4))
+        one = "{items: [n], count: 0}" if record else "[n]"
+        self.let(start, self.pick([f"List.repeat({one}, 4)", f"[{one}, {one}, {one}]"]))
+        rounds = f"List.range(n * 2).fold({start}, |{all_}, {r}| {f}({all_}, {r} * 7 % 5, {r}))"
+        self.let(out, rounds)
+        self.shown += [out] if self.chance(0.6) else [out, start]
+
     def program(self):
         kinds = [
+            self.slots,
+            self.slots,
             self.recurrence,
             self.turns,
             self.turns,

@@ -997,6 +997,13 @@ equal expressions the same name along that edge, using the same table as
 might have changed. Each arm has only one way in, so the compiler can jump
 straight to the read and leave out the fallback.
 
+In `xs.get(i)`, then some work, then `xs.set(i, x)`, both calls check the same
+index. If every path to the second check leaves the first the same way, the
+compiler skips it. The update then always happens, so the program can take the
+item out of the list before the work. An item that is itself a list can then
+grow in place. Otherwise each step would copy all of it, which takes quadratic
+time overall.
+
 In `swap({x, y}) -> {x: y, y: x}`, the caller often has just made the argument
 and reads the result right away. After the copy, a read of a field from a record
 that the caller made becomes the value itself. If nothing else reads the record,
