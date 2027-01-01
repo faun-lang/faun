@@ -104,7 +104,7 @@ fn array(count, stride) {
     if count >> 40 { exit 1; }
     size = count * stride + 24;
     if size > SMALL_MAX { return large_array(count, size); }
-    size = 2 << log(size - 1);
+    size = size + 15 & -16;
     head = heap + size;
     value = load(head + SLOTS);
     if !value { return fresh_array(count, size); }
