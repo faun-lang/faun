@@ -54,6 +54,8 @@ const RESULTS: [Loc; 4] = [
 const LESS: u8 = 12; // the condition code of a signed comparison
 pub(super) const PRIMITIVE: u32 = 0x346; // rsi, rdx, rcx, r8 and r9
 const RETURN_ADDRESS: Mask = 0;
+#[path = "../../choose.rs"]
+mod choose;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "instructions.rs"]
@@ -68,6 +70,7 @@ mod primitives;
 mod select;
 #[path = "../../update.rs"]
 mod update;
+use choose::Choice;
 use flow::{Loop, Miss};
 use link::Start;
 use memory::Dead;
@@ -97,6 +100,8 @@ pub(crate) struct Code {
     slow: Vec<Slow>,
     misses: Vec<Miss>,
     dead: Vec<Dead>,
+    /// What the block above the arms left out last chooses between.
+    choice: Option<Choice>,
     /// The operands that the next instruction to write has to give back.
     pub(crate) takes: u8,
     /// Whether the current block has vectors.
@@ -284,6 +289,31 @@ impl Code {
         let r = self.input(test, RAX);
         self.op(0x85, r, Rm::Reg(r));
         self.fetch(test, RAX);
+    }
+
+    /// `r = a` if the condition holds and `b` otherwise. Keeps the flags until then.
+    fn pick(&mut self, cc: u8, r: u8, a: Loc, b: Loc) {
+        let constant = |loc| matches!(loc, Loc::Num(_) | Loc::Wide(_));
+        // Start with a constant, which a conditional move can't copy.
+        let (cc, first, other) = if a == Loc::Reg(r) || constant(a) && b != Loc::Reg(r) {
+            (cc ^ 1, a, b)
+        } else {
+            (cc, b, a)
+        };
+        let from = if constant(other) {
+            Loc::Reg(if r == RAX { R14 } else { RAX })
+        } else {
+            other
+        };
+        self.op(0x0f40 | u16::from(cc), r, self.rm(from));
+        for (to, value) in [(Loc::Reg(r), first), (from, other)] {
+            if let (Loc::Reg(to), Loc::Num(0)) = (to, value) {
+                self.put([0; 4]); // An xor would change the flags.
+                self.stack(0xb8, to);
+            } else {
+                self.copy(to, value);
+            }
+        }
     }
 
     fn item_address(&mut self, list: u8, index: Loc, size: i32, to: u8) {
