@@ -195,6 +195,10 @@ struct Function {
     state: State,
     /// Calls made once and calls inside loops or before a recursive step.
     sites: [u32; 2],
+    /// How many of the former are in functions that only loops call.
+    spread: u32,
+    /// How many of the latter are only repeated because their caller is recursive.
+    steps: u32,
     recursive: bool,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
     /// fields of a record instead.
@@ -209,6 +213,8 @@ pub(crate) struct Functions {
     /// Every function by its number.
     table: Vec<Function>,
     constants: Vec<usize>,
+    /// The caller and the function of each call outside a loop.
+    edges: Vec<(usize, usize)>,
     /// The number that each of them gives, if it's computed while compiling.
     numbers: Vec<Option<i64>>,
     /// Caller and instruction of each possible tree fold.
@@ -243,9 +249,7 @@ impl Functions {
                         self.table[id].recursive = true;
                         continue;
                     }
-                    let repeated = looping || self.table[id].recursive;
-                    let callee = &mut self.table[to.index()];
-                    callee.sites[usize::from(repeated)] += 1;
+                    self.call(id, to.index(), looping);
                     if let &[tree] = f.args(args)
                         && f.repr[tree.index()].is_record()
                         && f.repr.get(v.index()).is_some_and(|r| r.exact())
@@ -286,6 +290,17 @@ impl Functions {
         }
     }
 
+    /// Count a call from one function to another.
+    fn call(&mut self, from: usize, to: usize, looping: bool) {
+        let repeated = looping || self.table[from].recursive;
+        let callee = &mut self.table[to];
+        callee.sites[usize::from(repeated)] += 1;
+        callee.steps += u32::from(repeated && !looping);
+        if !repeated {
+            self.edges.push((from, to));
+        }
+    }
+
     fn known(&mut self, id: usize) {
         if self.table.len() <= id {
             self.table.resize(id + 1, Function::default());
@@ -316,6 +331,7 @@ impl Functions {
         if self.arrays || self.table.len() > 1 {
             self.sizes(types);
         }
+        self.spread();
         let mut open = vec![];
         for i in 0..=self.constants.len() {
             let root = self.constants.get(i).copied().unwrap_or_default();
@@ -348,6 +364,20 @@ impl Functions {
         }
     }
 
+    /// Find the calls that are outside a loop but in a function that only loops call.
+    fn spread(&mut self) {
+        let Self { edges, table, .. } = self;
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            edges.retain(|&(from, to)| {
+                let often = table[from].looped() && !table[from].recursive;
+                table[to].spread += u32::from(often);
+                again |= often;
+                !often
+            });
+        }
+    }
+
     fn function(&mut self, id: usize, inlines: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         self.table[id].state = State::Done;
@@ -359,7 +389,7 @@ impl Functions {
             constants: &self.constants,
             functions: &self.table,
             shapes: &self.shapes,
-            often: f.recursive || f.sites[1] != 0,
+            often: f.often(),
         };
         let inlines = inlines || body.unrolls(&calls);
         let body = if inlines {
@@ -405,7 +435,7 @@ impl Functions {
                 std::mem::swap(&mut self.out.ssa, &mut self.spare);
             }
         }
-        self.loops.often = f.recursive || f.sites[1] != 0;
+        self.loops.often = f.often();
         if self.loops.run(&mut self.out.ssa, emitter.vectors()) {
             self.out.prune();
         }
@@ -467,6 +497,17 @@ fn results_after(code: &[(Val, Inst)]) -> usize {
 }
 
 impl Function {
+    /// Whether every call is in a loop or in a function that only loops call.
+    const fn looped(&self) -> bool {
+        let [once, repeated] = self.sites;
+        once == self.spread && once + repeated != 0 && self.steps == 0
+    }
+
+    /// Whether the function calls itself, or a loop can call it many times.
+    const fn often(&self) -> bool {
+        self.recursive || self.sites[1] + self.spread != 0
+    }
+
     fn cost(&mut self, f: Body<'_>, id: usize) -> (usize, bool) {
         // After substitution the arm that made a recursive call can be gone.
         self.recursive = false;
@@ -543,6 +584,7 @@ impl Function {
                 && !called
                 && (once == 0
                     || once + repeated == 1
+                    || self.looped() && size * wide(once + repeated) <= LARGE
                     || f.straight_line(repeated)
                     || size * wide(once + repeated) <= COPY_LIMIT
                         && exit != 0

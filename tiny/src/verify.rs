@@ -2466,6 +2466,30 @@ main!(host) -> host.exit!(U8.wrap(f(host.args!().size(), 5)))";
 }
 
 #[test]
+fn copy_the_helpers_of_what_loops_call() {
+    for (last, calls) in [("0", false), ("outer(xs, n, 1)", true)] {
+        let text = format!(
+            "at : (List(U8), Nat) -> Nat
+at(xs, i) -> if i < 3 then 7 else xs.get(i).ok_or(0).to_nat()
+inner : (List(U8), Nat, Nat) -> Nat
+inner(xs, n, i) -> (at(xs, i * n) + at(xs, i * n + 1)) / (if i > n then 2 else i + 1)
+outer : (List(U8), Nat, Nat) -> Nat
+outer(xs, n, i) -> if i % 3 == 0 then inner(xs, n, i) + inner(xs, n, i + 1) else n
+main!(host) -> (
+  n = host.args!().size()
+  xs = List.range(99).map(|i| U8.wrap(i * n))
+  sum = List.range(50).map(|i| outer(xs, n, i)).sum()
+  host.exit!(U8.wrap(sum + {last}))
+)"
+        );
+        assert!(verify("main.fn", &text));
+        let program = build("main.fn", &text).unwrap();
+        let mut code = program.functions.values().flat_map(|f| &f.code);
+        assert_eq!(code.any(|c| matches!(c.1, Inst::Call(..))), calls, "{last}");
+    }
+}
+
+#[test]
 fn decide_checks_in_unrolled_steps() {
     let text = "order = [2, 0, 3, 1]
 word : (List(U32), Nat) -> U32
