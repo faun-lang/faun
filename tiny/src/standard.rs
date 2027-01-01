@@ -66,6 +66,15 @@ pub(crate) enum Length {
 }
 
 impl Op {
+    /// Whether `Front::fuse` runs the loop for this.
+    pub(crate) const fn joins(self) -> bool {
+        use Op::{All, Any, Contains, Count, FindIndex, Fold, KeepIf, KeepWhile, Map, Map2, Sum};
+        matches!(
+            self,
+            Map | Map2 | KeepIf | Sum | Fold | Count | Any | All | FindIndex | Contains | KeepWhile
+        )
+    }
+
     pub(crate) const fn length(self) -> Option<Length> {
         use Op::{Attempt, Map, MapWithState, Reverse, RunningFold, Sort, SortOn};
         match self {

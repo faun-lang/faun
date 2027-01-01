@@ -1,6 +1,4 @@
 # Lists that other lists are added to the end of or put between items.
-Name : {text: Str, n: Nat}
-
 around : (List(x), x, x) -> List(x)
 around(list, a, b) -> [a, *list, b]
 
