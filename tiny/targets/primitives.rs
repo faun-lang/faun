@@ -1,8 +1,8 @@
 //! Encode the helpers when Cargo builds the compiler. They use the ordinary
 //! instruction encoder, and their calls stay open until a program needs them.
 use super::{
-    ARGS, Code, EQUAL, HEAP, LESS, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS, RETURN_ADDRESS,
-    argument,
+    ARGS, Code, EQUAL, HEAP, LESS, LESS_EQUAL, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS,
+    RETURN_ADDRESS, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Repr};
@@ -131,9 +131,7 @@ impl Code {
             } else if d == 0 && (op == Op::Jump || test(op).is_some()) {
                 let cc = test(op).map(|cc| cc ^ 1);
                 self.local_jump(cc, i, usize::try_from(n).unwrap());
-                if cc.is_some() {
-                    self.compare_words(a, if op == Op::Zero { Loc::Num(0) } else { b });
-                }
+                self.question(f, i, a, b);
             } else {
                 let returned = returned_at_once(f, i + 1);
                 let to = if returned { Loc::Reg(RESULT) } else { to };
@@ -146,6 +144,18 @@ impl Code {
             self.prologue();
         }
         self.save(saved);
+    }
+
+    /// Set the flags for a step that can jump.
+    fn question(&mut self, f: &Routine, i: usize, a: Loc, b: Loc) {
+        match f.code[i].0 {
+            Op::Jump => {}
+            Op::Ones(_) => self.test_ones(a),
+            _ if super::SETS_FLAGS && flags_set(f, i) => {}
+            Op::Bits(_) => self.test_common(a, b),
+            Op::Zero => self.compare_words(a, Loc::Num(0)),
+            _ => self.compare_words(a, b),
+        }
     }
 
     fn results(&mut self, a: Loc, b: Loc) {
@@ -219,12 +229,19 @@ impl Code {
                 if let Some(cc) = test(op) {
                     self.set(cc, out);
                     self.compare_words(a, b);
-                } else if op == Op::Stack {
-                    self.stack_address(out, spills + n);
                 } else {
-                    self.compute(op, out, a, b);
+                    let n = if op == Op::Stack { spills + n } else { n };
+                    self.word_at(op, out, a, b, n);
                 }
             }
+        }
+    }
+
+    fn word_at(&mut self, op: Op, out: u8, a: Loc, b: Loc, n: i32) {
+        match op {
+            Op::Item => self.load_word(out, a, b, n),
+            Op::Stack => self.stack_address(out, n),
+            _ => self.compute(op, out, a, b),
         }
     }
 }
@@ -250,6 +267,28 @@ fn returned_at_once(f: &Routine, i: usize) -> bool {
     ) && !arrives(f, i)
 }
 
+/// Whether the step before has just compared its result with zero.
+fn flags_set(f: &Routine, i: usize) -> bool {
+    let Step(op, _, value, other, _) = f.code[i];
+    let zero = match op {
+        Op::Zero => true,
+        Op::Bits(_) => value == other,
+        Op::Binary(Bin::Eq | Bin::Ne) => home(other, f.constants) == Loc::Num(0),
+        _ => false,
+    };
+    let Some(Step(before, to, left, ..)) = i.checked_sub(1).map(|i| f.code[i]) else {
+        return false;
+    };
+    // An addition to another register sets no flags.
+    let sets = match before {
+        Op::Binary(Bin::And | Bin::Or | Bin::Xor) => true,
+        Op::Binary(Bin::Add) => to == left,
+        _ => false,
+    };
+    let register = matches!(home(to, f.constants), Loc::Reg(_));
+    zero && sets && to == value && register && !arrives(f, i)
+}
+
 /// Whether a jump goes to a step.
 fn arrives(f: &Routine, i: usize) -> bool {
     let jumps = |s: &Step| s.1 == 0 && (s.0 == Op::Jump || test(s.0).is_some());
@@ -260,8 +299,10 @@ fn arrives(f: &Routine, i: usize) -> bool {
 const fn test(op: Op) -> Option<u8> {
     match op {
         Op::Binary(bin) => Code::word_condition(bin, true),
-        Op::Zero => Some(EQUAL ^ 1),
+        Op::Zero | Op::Bits(true) | Op::Ones(false) => Some(EQUAL ^ 1),
+        Op::Bits(false) | Op::Ones(true) => Some(EQUAL),
         Op::Signed => Some(LESS),
+        Op::Above => Some(LESS_EQUAL ^ 1),
         _ => None,
     }
 }

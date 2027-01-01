@@ -23,8 +23,16 @@ pub(crate) enum Op {
     /// input, which has the byte in all eight places.
     Same,
     Float,
+    /// Whether the first input is less than the second, or more.
     Signed,
+    Above,
+    /// Jump if the inputs have no bit in common, or with false if they have one.
+    Bits(bool),
+    /// Jump unless the low 32 bits of the input are all ones, or with false if they are.
+    Ones(bool),
     Load(u8),
+    /// Load the word at an address plus eight times the second input.
+    Item,
     Store(u8),
 }
 

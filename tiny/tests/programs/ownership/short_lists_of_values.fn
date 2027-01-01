@@ -1,0 +1,36 @@
+# run: 0
+# Free lists on both sides of the longest one that takes the short way, with items that
+# something else refers to, that have children, or that are numbers of any size.
+Item : [Empty, Word(Str), Pair(List(Nat), Str), Big(Int), Nested(List(Item))]
+
+item : (Nat, Str) -> Item
+item(i, shared) -> i % 6 is (
+  0 then Empty
+  1 then Word(shared)
+  2 then Word("${i} is new")
+  3 then Pair([i, i + 1], shared)
+  4 then Big(3.pow(20 * i))
+  _ then Nested([Word("${i}"), Big(-(5.pow(i))), Empty])
+)
+
+size : Item -> Nat
+size(Empty) -> 1
+size(Word(text)) -> text.size()
+size(Pair(list, text)) -> list.size() + text.size()
+size(Big(n)) -> if n > 1000 then 2 else 3
+size(Nested(items)) -> items.map(size).sum()
+
+round : (Nat, Nat, Str) -> Nat
+round(n, by, shared) -> (
+  items = List.range(n).map(|i| item(i + by, shared))
+  kept = items.keep_if(|x| x is Word(_))
+  items.map(size).sum() + kept.map(size).sum()
+)
+
+main!(host) -> (
+  shared = "shared ${1 + 1}"
+  sizes = [0, 1, 2, 7, 15, 16, 46, 47, 48, 49, 50, 130]
+  totals = sizes.map(|n| List.range(40).map(|by| round(n, by, shared)).sum())
+  host.println!("${totals} ${shared}")
+  host.exit!(0)
+)

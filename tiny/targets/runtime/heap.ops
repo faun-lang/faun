@@ -31,6 +31,8 @@ const PENDING = 2936;
 const PENDING_MAX = 32;
 # How many fields and items `release` looks at before it leaves the rest.
 const PART = 4096;
+# The longest list that it frees without `release_part`, when it can.
+const FEW = 48;
 # The tag of a large number starts here.
 const NUMBER = 1152921504606846976;
 
@@ -348,14 +350,54 @@ fn share_rest(value, taken) {
 #
 # A large structure waits half freed until the program needs memory. A program
 # often drops its largest ones just before it exits, and this saves their time.
+#
+# Most values have a few children that something else refers to or that have none of
+# their own. This frees those in fewer registers, going backwards.
 cold fn release(value) {
     kind = load32(value - 4);
-    # Such as the rest of a text.
-    if !kind { return discard_large(value); }
-    if kind != LIST && kind >> 30 != 1 {
-        value = release_other(value, kind, PART);
-        if !value { return 0; }
+    if kind >> 30 == 1 { left = kind & FIELDS; }
+    else {
+        # Such as the rest of a text.
+        if !kind { return discard_large(value); }
+        if kind != LIST {
+            value = release_other(value, kind, PART);
+            if !value { return 0; }
+            kind = LIST;
+        }
+        left = load(value);
+        if left > FEW { return release_part(value, 0); }
+        # The first item comes after the length.
+        left = (2 << left) - 2;
     }
+    if STRESS { return release_part(value, 0); }
+    while left {
+        at = log(left);
+        child = load(value + at * 8);
+        if child - 1 < NUMBER - 1 {
+            count = load32(child - 8);
+            if count != 1 {
+                if count != 0xffffffff { store32(child - 8, count - 1); }
+            } else {
+                size = load32(child - 4);
+                if size & (WIDE | FIELDS) { return release_left(value, kind, left); }
+                if size { size = (size >> 24) * 8 + RECORDS - SLOTS - 512; }
+                else {
+                    size = load(child - 16);
+                    if size > SMALL_MAX { return release_left(value, kind, left); }
+                }
+                size = heap + size;
+                store(child - 8, load(size + SLOTS));
+                store(size + SLOTS, child);
+            }
+        } else if slt(0, child) { return release_left(value, kind, left); }
+        left = left - (1 << at);
+    }
+    return discard_kind(value, kind);
+}
+
+fn release_left(value, kind, left) {
+    if kind == LIST { store(value, log(left)); }
+    else { store32(value - 4, kind & ~FIELDS | left); }
     return release_part(value, 0);
 }
 
@@ -386,23 +428,23 @@ fn release_part(value, link) {
                 }
             }
             if kind == LIST {
-                at = value + left * 8;
+                at = left;
                 left = left - 1;
             } else {
-                at = value + ctz(left) * 8;
+                at = ctz(left);
                 left = left & (left - 1);
             }
-            child = load(at);
+            child = load(value + at * 8);
             # A large number has a tag, and an error is negative.
             if child - 1 >= NUMBER - 1 {
                 if child { drop_number(child); }
                 continue;
             }
-            size = load32(child - 8);
-            if size != 1 {
-                if STRESS { if !size { exit 1; } }
+            count = load32(child - 8);
+            if count != 1 {
+                if STRESS { if !count { exit 1; } }
                 # A constant or a literal lives until exit.
-                if size != 0xffffffff { store32(child - 8, size - 1); }
+                if count != 0xffffffff { store32(child - 8, count - 1); }
                 continue;
             }
             size = load32(child - 4);
@@ -438,8 +480,8 @@ fn release_part(value, link) {
                 link = value;
             } else {
                 store32(value - 4, kind & ~FIELDS | left);
-                store(at, link);
-                link = value + ((at - value) << 45) + 1;
+                store(value + at * 8, link);
+                link = value + (at << 48) + 1;
             }
             value = child;
             break;
