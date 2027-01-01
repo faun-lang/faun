@@ -105,11 +105,11 @@ impl Renewal {
     /// Save only the node over the recursive call. Its other fields still
     /// have the values the next call needs.
     fn reload(&self, f: &mut Ssa, i: usize, at: usize, args: Args) {
-        let x = *f.args(args).last().unwrap();
         for &(from, field) in &self.reloads {
             if args.range().contains(&from) {
-                let y = f.operands[from];
                 let fresh = f.make_room(i, at);
+                let x = *f.args(args).last().unwrap();
+                let y = f.operands[from];
                 f.code[at].1 = Inst::Field(x, field);
                 f.repr[fresh.index()] = f.repr[y.index()];
                 f.ranges[fresh.index()] = f.ranges[y.index()];
