@@ -197,15 +197,15 @@ impl Code {
         let (stride, (first, size)) = (self.stride(list), self.part(list, field));
         let list = self.input(list, RAX);
         match self.homes.loc(index) {
-            Loc::Num(-1) => (Rm::Mem(list, 0), 8),
-            Loc::Num(n @ 0..1024) => (Rm::Mem(list, first + i32::from(stride) * n), size),
+            Loc::Num(-1) if field == 0 => (Rm::Mem(list, 0), 8),
+            Loc::Num(n @ -8..1024) => (Rm::Mem(list, first + i32::from(stride) * n), size),
             _ => (Rm::Index(list, self.input(index, R14), stride, first), size),
         }
     }
 
     /// The address of an item, whose words are like the fields of a record.
     fn locate(&mut self, list: Val, index: Val) {
-        if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
+        if !matches!(self.homes.loc(index), Loc::Num(-8..1024)) {
             self.fetch(index, R14);
         }
         self.fetch(list, RAX);

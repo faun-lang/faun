@@ -1,0 +1,13 @@
+# run: 0
+# A trimmed text in a union does not get its spaces back.
+Ticket : [Open, Assigned(Str), Closed]
+
+pick : Str -> Ticket
+pick(text) -> text.split(",") is (["open"] then Open [_, who] then Assigned(who.trim()) _ then Closed)
+
+main!(host) -> (
+  tickets = ["open", "a, bob ", "x"].map(pick)
+  shown = tickets.map(|ticket| ticket is (Assigned(who) then who _ then "-")).join("|")
+  host.println!(shown)
+  host.exit!(0)
+)

@@ -415,6 +415,11 @@ copy when the last use is gone. Sorting and `keep_while` still use a copy.
 Comparing part of a list, as in `xs.keep(n) == word`, also reads it in place.
 If both sides are parts, the compiler copies only one.
 
+[literals.rs](src/inline/literals.rs) compares a text with a constant of up to eight
+bytes, as in `word == "if"`, without a call. It tests the length and reads all the bytes
+at once. The read ends at the last byte, so it can start before the text, and a shift
+takes those bytes out.
+
 For `(front, rest) = xs.split_at(n)`, both halves use the same boundary,
 the smaller of `n` and the length of `xs`. The [builder](src/builder.rs)
 and [inliner](src/inline.rs) can then recognize `rest.concat(front)` as
@@ -589,7 +594,9 @@ would make another list, and a copy if something still needs the text. So
 as the list it's from, where it starts there and how long it is. Dropping items then
 adds to the start. This also works for parameters, results and fields, as in
 `{rest: text.drop(n), line}`. If something needs one of them as a list, such as
-`rest.append(x)`, it stays a list, and so does everything that it can come from.
+`rest.append(x)`, it stays a list, and so does everything that it can come from. A
+function can still return a part if one of its callers only reads it. The callers that
+keep it then make the list themselves.
 
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.

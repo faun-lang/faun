@@ -4,8 +4,8 @@
 //! A parameter, a result or a field that gets a part takes parts, unless something
 //! needs it as a list. Then everything that it can come from is a list too.
 use super::{Body, Function, Functions};
-use crate::check::{END_LIST, TEXT, TEXTS, Ty, payload};
-use crate::ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, wide};
+use crate::check::{END_LIST, FAILED, TEXT, TEXTS, Ty, payload};
+use crate::ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
 use rustc_hash::FxHashMap;
 
 mod rewrite;
@@ -39,70 +39,118 @@ const fn cuts(op: Host) -> bool {
 struct Flow {
     /// Whether something needs a list.
     whole: Vec<bool>,
-    fields: FxHashMap<(Ty, u32), usize>,
+    /// A tree of the records that take each other's place, and so have the same fields.
+    /// The values come first, then a record of each type that something else needs.
+    kinds: Vec<u32>,
+    types: FxHashMap<Ty, usize>,
+    /// Each use of a record's field.
+    uses: Vec<(usize, u32, Use)>,
+    /// The fields by the root of their record and their number.
+    fields: FxHashMap<(u32, u32), usize>,
     /// Each list and a value that it becomes.
     passes: Vec<(usize, usize)>,
+    /// The same for a value that can be a list even if this is a part, because it gets
+    /// its own copy once for each call.
+    copies: Vec<(usize, usize)>,
     /// Each list, a part of it and how that was made.
     cuts: Vec<(usize, usize, u8)>,
     /// What a call passes for a list that the function walks from a place, and the
     /// parameter that takes it.
     walked: Vec<(usize, usize)>,
-    /// Two types of records, if one passes for the other.
-    same: Vec<(Ty, Ty)>,
+}
+
+#[derive(Clone, Copy)]
+enum Use {
+    /// The field gets this list.
+    From(usize),
+    /// This is the list in the field.
+    To(usize),
+    /// This is the list in the field of a record that a call just returned.
+    Copy(usize),
+    /// Something else is in the field.
+    Other,
 }
 
 impl Flow {
+    fn new(count: usize) -> Self {
+        Self {
+            whole: vec![false; count],
+            kinds: (0..narrow(count)).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Every field that is a part, in order.
+    fn parted(&self, parts: &[u8]) -> Vec<(u32, u32, u8)> {
+        let fields = self.fields.iter().filter(|f| parts[*f.1] != 0);
+        let mut fields: Vec<_> = fields.map(|(&(kind, i), &x)| (kind, i, parts[x])).collect();
+        fields.sort_unstable();
+        fields
+    }
+
     fn need(&mut self, x: usize) {
         self.whole[x] = true;
     }
 
-    fn field(&mut self, ty: Ty, i: u32) -> usize {
-        let next = self.whole.len();
-        let node = *self.fields.entry((ty, i)).or_insert(next);
-        if node == next {
-            self.whole.push(i >= MOST_FIELDS);
+    fn kind(&mut self, mut x: usize) -> usize {
+        while wide(self.kinds[x]) != x {
+            self.kinds[x] = self.kinds[wide(self.kinds[x])];
+            x = wide(self.kinds[x]);
         }
-        node
+        x
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.kind(a), self.kind(b));
+        self.kinds[b] = narrow(a);
+    }
+
+    /// Something needs a record that is like all the others of its type.
+    fn need_record(&mut self, x: usize, ty: Ty) {
+        let next = self.kinds.len();
+        let first = *self.types.entry(ty).or_insert(next);
+        if first == next {
+            self.kinds.push(narrow(next));
+        }
+        self.join(x, first);
+    }
+
+    fn need_value(&mut self, x: usize, repr: Repr) {
+        if list(repr) {
+            self.need(x);
+        } else if let Some(ty) = record(repr) {
+            self.need_record(x, ty);
+        }
     }
 
     /// One value takes the place of another.
     fn pass(&mut self, (a, from): (usize, Repr), (b, to): (usize, Repr)) {
-        match (list(from), list(to)) {
-            (true, true) if from.stride() == to.stride() => self.passes.push((a, b)),
-            (false, false) => {
-                if let (Some(a), Some(b)) = (record(from), record(to))
-                    && a != b
-                    && !self.same.contains(&(a, b))
-                {
-                    self.same.extend([(a, b), (b, a)]);
-                }
-            }
-            (x, y) => {
-                for v in [(x, a), (y, b)].into_iter().filter(|v| v.0) {
-                    self.need(v.1);
-                }
-            }
+        if list(from) && list(to) && from.stride() == to.stride() {
+            self.passes.push((a, b));
+        } else if record(from).is_some() && record(to).is_some() {
+            self.join(a, b);
+        } else if from.ty() != FAILED {
+            self.need_value(a, from);
+            self.need_value(b, to);
         }
     }
 
-    /// Give the same fields to records that pass for each other.
+    /// Find the fields, now that it's known which records have the same ones.
     fn fields(&mut self) {
-        let mut count = usize::MAX;
-        while self.fields.len() != count {
-            count = self.fields.len();
-            for (a, b) in self.same.clone() {
-                for i in 0..MOST_FIELDS {
-                    if self.fields.contains_key(&(a, i)) {
-                        self.field(b, i);
-                    }
-                }
-            }
+        for x in 0..self.kinds.len() {
+            self.kinds[x] = narrow(self.kind(x));
         }
-        for &(a, b) in &self.same {
-            for i in 0..MOST_FIELDS {
-                if let Some(&x) = self.fields.get(&(a, i)) {
-                    self.passes.push((x, self.fields[&(b, i)]));
-                }
+        for (x, i, how) in std::mem::take(&mut self.uses) {
+            let next = self.whole.len();
+            let field = *self.fields.entry((self.kinds[x], i)).or_insert(next);
+            if field == next {
+                self.whole.push(i >= MOST_FIELDS);
+            }
+            match how {
+                Use::From(x) => self.passes.push((x, field)),
+                Use::To(x) => self.passes.push((field, x)),
+                Use::Copy(x) => self.copies.push((field, x)),
+                Use::Other => self.need(field),
             }
         }
     }
@@ -110,12 +158,23 @@ impl Flow {
     /// What each value says about the part that it is, or 0 for a list.
     fn parts(&mut self) -> Vec<u8> {
         self.fields();
+        let mut lent = vec![];
         loop {
             let mut changed = true;
             while std::mem::take(&mut changed) {
                 for &(x, v) in self.passes.iter().rev() {
                     changed |= self.whole[v] && !self.whole[x];
                     self.whole[x] |= self.whole[v];
+                }
+                // If everything needs its own copy, make just one at the start.
+                lent.clear();
+                lent.resize(self.whole.len(), false);
+                for &(x, v) in &self.copies {
+                    lent[x] |= !self.whole[v];
+                }
+                for &(x, _) in &self.copies {
+                    changed |= !lent[x] && !self.whole[x];
+                    self.whole[x] |= !lent[x];
                 }
             }
             let parts = self.spread();
@@ -141,7 +200,8 @@ impl Flow {
         let mut parts = vec![0; self.whole.len()];
         let mut changed = true;
         while std::mem::take(&mut changed) {
-            let passes = self.passes.iter().map(|&(x, v)| (x, v, 0));
+            let passes = self.passes.iter().chain(&self.copies);
+            let passes = passes.map(|&(x, v)| (x, v, 0));
             for (x, v, needs) in passes.chain(self.cuts.iter().copied()) {
                 let needs = parts[v] | parts[x] | needs;
                 if !self.whole[v] && parts[v] != needs {
@@ -159,6 +219,8 @@ struct Source<'a> {
     f: Body<'a>,
     /// The number of its first value.
     start: usize,
+    /// What its calls so far returned.
+    called: Vec<Val>,
     walks: &'a [Option<[usize; 2]>],
 }
 
@@ -172,8 +234,9 @@ impl Source<'_> {
     }
 
     fn need(&self, flow: &mut Flow, v: Val) {
-        if self.list(v) {
-            flow.need(self.start + v.index());
+        if v != Val::NONE {
+            let (x, repr) = self.at(v);
+            flow.need_value(x, repr);
         }
     }
 }
@@ -181,8 +244,7 @@ impl Source<'_> {
 impl Functions {
     /// Find the lists to pass in parts and change every function that has one.
     pub(super) fn slices(&mut self) {
-        let mut flow = Flow::default();
-        flow.whole.resize(self.all.all.repr.len(), false);
+        let mut flow = Flow::new(self.all.all.repr.len());
         let reached = self.reached();
         let mut walks = vec![None; self.table.len()];
         for &id in &reached {
@@ -197,9 +259,7 @@ impl Functions {
         if parts.iter().all(|&p| p == 0) {
             return;
         }
-        let fields = flow.fields.iter().filter(|f| parts[*f.1] != 0);
-        let mut fields: Vec<_> = fields.map(|(&(ty, i), &x)| (ty, i, parts[x])).collect();
-        fields.sort_unstable();
+        let fields = flow.parted(&parts);
         let old = std::mem::take(&mut self.all);
         let mut called = vec![false; old.ends.len()];
         for id in reached {
@@ -211,6 +271,7 @@ impl Functions {
             old: &old,
             parts: &parts,
             fields: &fields,
+            kinds: &flow.kinds,
             ssa: Ssa::default(),
             names: vec![],
             f: old.get(0),
@@ -256,13 +317,19 @@ impl Functions {
         let fixed = constant || framed;
         let f = self.all.get(wide(body));
         let start = self.all.start(wide(body))[0];
-        let from = Source { f, start, walks };
+        let mut from = Source {
+            f,
+            start,
+            called: vec![],
+            walks,
+        };
         if fixed {
             f.blocks[0].params().for_each(|p| from.need(flow, p));
         }
         for &(v, inst) in f.run() {
             if let Inst::Call(to, args) = inst {
                 self.call_flow(flow, &from, (v, to, args));
+                from.called.push(v);
             } else {
                 from.flow(flow, v, inst);
             }
@@ -299,7 +366,12 @@ impl Functions {
         }
         match g.blocks.last().map(|b| b.end) {
             Some(End::Return(results)) if let &[r] = g.args(results) => {
-                flow.pass((first + r.index(), g.repr[r.index()]), from.at(v));
+                let (result, repr) = (first + r.index(), g.repr[r.index()]);
+                if list(repr) && from.list(v) && repr.stride() == from.at(v).1.stride() {
+                    flow.copies.push((result, from.at(v).0));
+                } else {
+                    flow.pass((result, repr), from.at(v));
+                }
             }
             _ => from.need(flow, v),
         }
@@ -307,14 +379,39 @@ impl Functions {
 }
 
 impl Source<'_> {
-    fn record(&self, flow: &mut Flow, ty: Ty, args: &[Val]) {
+    fn record(&self, v: Val) -> bool {
+        self.f
+            .repr
+            .get(v.index())
+            .is_some_and(|&r| record(r).is_some())
+    }
+
+    fn make(&self, flow: &mut Flow, v: Val, args: &[Val]) {
         for (i, &x) in (0..).zip(args) {
-            let field = flow.field(ty, i);
-            if self.list(x) {
-                flow.passes.push((self.at(x).0, field));
-            } else if self.f.repr[x.index()] != Repr::MISSING {
-                flow.need(field);
-            }
+            let how = if self.list(x) {
+                Use::From(self.at(x).0)
+            } else if self.f.repr[x.index()] == Repr::MISSING {
+                continue;
+            } else {
+                self.need(flow, x);
+                Use::Other
+            };
+            flow.uses.push((self.at(v).0, i, how));
+        }
+    }
+
+    fn field(&self, flow: &mut Flow, v: Val, (x, i): (Val, u32)) {
+        let ((value, repr), record) = (self.at(v), self.at(x).0);
+        if list(repr) {
+            let called = self.called.binary_search(&x).is_ok();
+            let how = if called { Use::Copy } else { Use::To };
+            flow.uses.push((record, i, how(value)));
+            return;
+        }
+        self.need(flow, v);
+        // Another constructor doesn't have the list.
+        if payload(repr.ty()).is_some_and(|ty| list(Repr::of(ty))) {
+            flow.uses.push((record, i, Use::Other));
         }
     }
 
@@ -322,8 +419,11 @@ impl Source<'_> {
     fn flow(&self, flow: &mut Flow, v: Val, inst: Inst) {
         let f = self.f;
         match inst {
-            Inst::Length(_) => {}
-            Inst::Read(_, at, _) => self.need(flow, at),
+            // This tests whether a result is an error or takes the error out.
+            Inst::Binary(_, x, _) if self.record(x) => {}
+            // The list keeps any record that this gives.
+            Inst::Read(..) if !self.list(v) => self.need(flow, v),
+            Inst::Length(_) | Inst::Read(..) => {}
             Inst::Host(op, args) if cuts(op) && self.list(v) => {
                 let needs = match op {
                     Host::Suffix => PART | START,
@@ -333,28 +433,25 @@ impl Source<'_> {
                 flow.cuts
                     .push((self.at(f.args(args)[0]).0, self.at(v).0, needs));
             }
+            Inst::Host(Host::EqualWords, args) if self.list(f.args(args)[0]) => {}
             Inst::Host(Host::EqualPart, args) => {
                 f.args(args)[1..].iter().for_each(|&x| self.need(flow, x));
             }
-            Inst::Record(args) if let Some(ty) = record(f.repr[v.index()]) => {
-                self.record(flow, ty, f.args(args));
-            }
-            Inst::Literal(from, to) if let Some(ty) = record(f.repr[v.index()]) => {
+            Inst::Record(args) if self.record(v) => self.make(flow, v, f.args(args)),
+            Inst::Literal(from, to) if self.record(v) => {
                 let words = (0..).zip(&f.literals[wide(from)..wide(to)]);
                 for (i, _) in words.skip(1).filter(|w| *w.1 != 0) {
-                    let field = flow.field(ty, i);
-                    flow.need(field);
+                    flow.uses.push((self.at(v).0, i, Use::Other));
                 }
             }
-            Inst::Field(x, i)
-                if self.list(v)
-                    && let Some(ty) = record(f.repr[x.index()]) =>
-            {
-                let field = flow.field(ty, i);
-                flow.passes.push((field, self.at(v).0));
+            Inst::Field(x, i) if self.record(x) => self.field(flow, v, (x, i)),
+            _ => {
+                inst.inputs(f.operands, |x| self.need(flow, x));
+                // A list made here can become a part.
+                if !self.list(v) || matches!(inst, Inst::Field(..) | Inst::Result(_)) {
+                    self.need(flow, v);
+                }
             }
-            Inst::Field(..) | Inst::Result(_) => self.need(flow, v),
-            _ => inst.inputs(f.operands, |x| self.need(flow, x)),
         }
     }
 }

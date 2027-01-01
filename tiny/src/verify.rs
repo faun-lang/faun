@@ -911,7 +911,8 @@ fn compare_part_of_a_list_in_place() {
   n = h.args!().size()
   xs = List.range(20).map(U8.wrap)
   front = xs.keep(n)
-  h.exit!(U8.wrap([front == [0, 1], xs.drop(n) == xs, xs.slice(n, 2) == front].count(|x| x)))
+  long = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+  h.exit!(U8.wrap([front == long, xs.drop(n) == xs, xs.slice(n, 2) == front].count(|x| x)))
 )";
     let program = build("main.fn", text).unwrap();
     let main = &program.functions[&0];

@@ -12,6 +12,7 @@ use crate::{
 mod flat;
 mod guards;
 mod holes;
+mod literals;
 mod sizes;
 mod slices;
 mod trees;
@@ -1274,16 +1275,22 @@ impl Writer {
         }
     }
 
+    /// An operation other than a binary one that can give the same for less.
+    fn simpler(&mut self, inst: Inst, ty: Repr) -> Option<Inst> {
+        match inst {
+            Inst::Host(Host::Concat, args) if let &[a, b] = self.ssa.args(args) => {
+                self.ssa.rejoin(a, b)
+            }
+            Inst::Host(Host::EqualWords | Host::EqualPart, args) => self.equals_literal(args),
+            _ => self.constant_field(inst, ty).map(Inst::Num),
+        }
+    }
+
     /// Words wrap. For the other types fold only when signed and unsigned
     /// arithmetic agree and neither operand nor the result needs truncation.
     fn evaluate(&mut self, inst: Inst, ty: Repr) -> Inst {
         let Inst::Binary(op, a, b) = inst else {
-            if let Inst::Host(Host::Concat, args) = inst
-                && let &[a, b] = self.ssa.args(args)
-            {
-                return self.ssa.rejoin(a, b).unwrap_or(inst);
-            }
-            return self.constant_field(inst, ty).map_or(inst, Inst::Num);
+            return self.simpler(inst, ty).unwrap_or(inst);
         };
         if matches!(op, Bin::Ge | Bin::Lt)
             && a.index() < self.params.len()
