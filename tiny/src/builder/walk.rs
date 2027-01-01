@@ -356,7 +356,6 @@ impl Walk<'_> {
     fn block(&mut self, i: usize) {
         self.copies.clear();
         self.words = None;
-        self.builder.word = None;
         let first = self.builder.ssa.code.len();
         for j in self.builder.ssa.blocks[i].range() {
             let (v, inst) = self.builder.ssa.code[j];
@@ -438,7 +437,9 @@ impl Walk<'_> {
         {
             return word;
         }
-        let first = self.builder.first_word(start, words);
+        let words = self.builder.bind(Inst::Words(words, 1), super::NUM);
+        let first = Inst::Binary(Bin::Mul, start, words);
+        let first = self.builder.bind(first, U64);
         let word = self.builder.bind(Inst::Binary(Bin::Add, first, at), U64);
         self.words = Some((start, at, word));
         word
