@@ -190,8 +190,24 @@ impl Code {
             } else {
                 self.needs[index] = 0;
             }
+            return true;
         }
-        passes
+        self.answered(f, index)
+    }
+
+    /// Whether jumps to a block take its branch themselves.
+    fn answered(&mut self, f: &Ssa, index: usize) -> bool {
+        let Some((test, yes, no)) = question(f, index) else {
+            return false;
+        };
+        let [yes, no] = [yes, no].map(BlockId::index);
+        let skip = self.homes.loc(test) == Loc::None
+            && ![yes, no].iter().any(|&to| self.labels[to] == AWAY);
+        if skip {
+            self.labels[index] = self.position();
+            self.needs[index] = self.needs[yes] | self.needs[no];
+        }
+        skip
     }
 
     /// Leave a block for later if it only gives a constant in place of an item
@@ -245,17 +261,8 @@ impl Code {
         };
         let code = match block.end {
             End::Return(args) => self.leave(f, block.range().start, code, f.args(args)),
-            End::Branch(test, yes, no) => self.branch(index, code, test, yes, destination(f, no)),
-            End::Jump(to, args) => {
-                let to = destination(f, to);
-                let target = &f.blocks[to.index()];
-                if matches!(target.end, End::Return(_)) && f.forwards(target) {
-                    self.leave(f, block.range().start, code, f.args(args))
-                } else {
-                    self.edge(f, index, to, f.args(args));
-                    code
-                }
-            }
+            End::Branch(test, yes, no) => self.branch(code, test, yes, destination(f, no)),
+            End::Jump(to, args) => self.leap(f, index, code, destination(f, to), f.args(args)),
         };
         let vector = |c: &(Val, Inst)| c.0 != Val::NONE && self.homes.vector(c.0);
         self.vectors = f.vectors && code.iter().any(vector);
@@ -269,14 +276,30 @@ impl Code {
         self.vectors = false;
     }
 
-    fn branch<'a>(
+    fn leap<'a>(
         &mut self,
+        f: &'a Ssa,
         index: usize,
         code: Insts<'a>,
-        test: Val,
-        yes: BlockId,
-        no: BlockId,
+        to: BlockId,
+        values: &[Val],
     ) -> Insts<'a> {
+        let target = &f.blocks[to.index()];
+        if matches!(target.end, End::Return(_)) && f.forwards(target) {
+            return self.leave(f, f.blocks[index].range().start, code, values);
+        }
+        if to.index() > index
+            && let Some((test, yes, no)) = question(f, to.index())
+            && self.homes.loc(test) == Loc::None
+            && !matches!(self.homes.loc(values[0]), Loc::Num(_))
+        {
+            return self.branch(code, values[0], yes, no);
+        }
+        self.edge(f, index, to, values);
+        code
+    }
+
+    fn branch<'a>(&mut self, code: Insts<'a>, test: Val, yes: BlockId, no: BlockId) -> Insts<'a> {
         let here = self.position();
         if [yes, no].iter().all(|to| self.labels[to.index()] == here) {
             return code; // Both ways lead to the code that follows.
@@ -286,7 +309,7 @@ impl Code {
             if !self.falls_through(no) {
                 self.jump(None, self.labels[no.index()]);
             }
-        } else if yes.index() != index + 1 {
+        } else if !self.falls_through(yes) {
             self.jump(None, self.labels[yes.index()]);
         }
         // Use the flags directly when nothing else needs the result.
@@ -530,6 +553,17 @@ fn step(f: &Ssa, header: usize) -> (BlockId, Option<[Val; 2]>) {
         }
         (_, End::Jump(body, _)) => (body, None),
         _ => unreachable!(),
+    }
+}
+
+/// The branch of a block that does nothing else, like the one after `a | b`.
+fn question(f: &Ssa, index: usize) -> Option<(Val, BlockId, BlockId)> {
+    let block = &f.blocks[index];
+    match block.end {
+        End::Branch(test, yes, no) if block.code.is_empty() && block.params().eq([test]) => {
+            Some((test, yes, destination(f, no)))
+        }
+        _ => None,
     }
 }
 

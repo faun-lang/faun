@@ -1009,7 +1009,7 @@ divisor, the remainder returns to 0 and the quotient goes up by 1. This works fo
 any natural divisor. A divisor of 0 or a large one is never reached, so the
 quotient stays 0 and the remainder equals the counter, as the division would give.
 
-### Doing four steps at once
+### Doing several steps at once
 
 In `List.range(n).fold(0.0, |sum, k| sum + at(xs, k) * at(ys, k))`, the steps differ
 only in which items they read. On x86-64, [another pass](src/loops/lanes.rs) adds a
@@ -1021,10 +1021,14 @@ index grows by 1 in each step, so its first or last value decides a comparison f
 all of them. If a test fails, for example near the end of a list or the edge of a grid,
 the loop does one step as before and then tries again.
 
+A loop over bytes does 16 at once, in lanes of 16 bits. `U8.wrap((x.to_nat() * 3 + y.to_nat()) / 4)`
+computes with naturals of any size, so the pass keeps the largest number that
+each value can be. If one could need more than 16 bits, it leaves the loop alone.
+
 Results are the same as one step at a time gives. A sum of doubles depends on the
 order, so the four items of a vector are added to it one by one. A step can't write
-an item that a later one reads. The pass leaves a loop alone if the step has a call,
-an inner loop or a comparison of doubles.
+an item that a later one reads. The pass leaves a loop alone if the step has a call
+or an inner loop, or if an item decides its path.
 
 Vectors need AVX2, which x86-64 processors have had since about 2013 to 2015. A target says
 [whether it has them](src/target.rs), and arm64 doesn't yet. A [vector type](src/ssa.rs)
@@ -1388,6 +1392,9 @@ instruction to its first, and writes machine code from the end of the
 image towards the start. A forward jump therefore knows its distance and
 can be short. Only jumps back and calls to unfinished functions need
 patching.
+
+A branch whose condition is `a | b` takes the answer from either side. When nothing
+else reads the answer, each side jumps to the right arm itself.
 
 Both targets share the [block walk](targets/flow.rs),
 [instruction selector](targets/select.rs) and

@@ -1,0 +1,40 @@
+# A test of `a | b` can go straight to what follows it, whichever side answers.
+
+small : (Nat, List(Nat), Nat, Nat) -> Nat
+small(n, xs, i, total) ->
+  if i == n then total
+  else small(n, xs, i + 1, if i == 7 | i < xs.size() then total * 2 + 1 else total + 3)
+
+neither : (Nat, Nat, Nat) -> Nat
+neither(i, a, total) ->
+  if i == 0 then total
+  else neither(i - 1, a, if !(i == a | i % 3 == 0) then total + i else total)
+
+# The answer itself is also used.
+kept : (Nat, Nat) -> Str
+kept(a, b) -> (
+  near = a == b | a == b + 1
+  if near then "${near} ${a}" else "${b} ${near}"
+)
+
+three : (F64, F64, Bool) -> Nat
+three(x, y, known) -> if x == y | known | x > 2.0 * y & y > 0.0 then 1 else 0
+
+# Here the answer is carried around a loop.
+found : (List(Nat), Nat, Bool) -> Bool
+found(xs, n, seen) -> if n == 0 then seen else found(xs, n - 1, seen | xs.size() == n)
+
+outside : (Int, Int, Int) -> Str
+outside(x, y, size) ->
+  if x < 0 | y < 0 | x >= size | y >= size then "out" else "${x + y * size}"
+
+main!(host) -> host.run!(|{args}| (
+  none = args.size()
+  xs = args.map(.size()).append(4).append(5)
+  nan = F64.sqrt(-1.0 - F64.round_of_nat(none))
+  "${small(12 + none, xs, 0, 0)} ${neither(20 + none, 7, 0)}
+  ${kept(3 + none, 3)}, ${kept(4 + none, 3)}, ${kept(5 + none, 3)}
+  ${three(1.0, 1.0, none > 0)} ${three(nan, 1.0, none > 0)} ${three(3.0, 1.0, none > 0)} ${three(1.0, nan, none == 0)}
+  ${found(xs, 5, none > 0)} ${found(xs, 1, none > 0)} ${found(xs, 0, none == 0)}
+  ${outside(-1, 2, 5)} ${outside(2, -1, 5)} ${outside(5, 0, 5)} ${outside(0, 5, 5)} ${outside(3, 4, 5)}"
+))

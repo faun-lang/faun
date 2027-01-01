@@ -430,7 +430,13 @@ impl Code {
     /// Divide by a constant with a multiplication, which is several times
     /// faster. Changes rdx, and leaves the quotient in rax and the remainder in
     /// r14, if they're wanted.
-    fn multiply_back(&mut self, a: Loc, n: i32, (factor, shift, wide): Reciprocal, wants: [bool; 2]) {
+    fn multiply_back(
+        &mut self,
+        a: Loc,
+        n: i32,
+        (factor, shift, wide): Reciprocal,
+        wants: [bool; 2],
+    ) {
         let [quotient, remainder] = wants;
         if remainder {
             self.op(0x2b, R14, Rm::Reg(RDX));
@@ -549,7 +555,11 @@ fn reciprocals_divide_exactly() {
             let last = most / n * n; // the last multiple
             for x in [0, 1, n - 1, n, last.saturating_sub(1), last, most] {
                 let high = (u128::from(x) * u128::from(factor)) >> 64;
-                let quotient = if wide { (high + u128::from(x)) >> 1 } else { high } >> shift;
+                let quotient = if wide {
+                    (high + u128::from(x)) >> 1
+                } else {
+                    high
+                } >> shift;
                 assert_eq!(quotient, u128::from(x / n), "{x} / {n}");
             }
         }

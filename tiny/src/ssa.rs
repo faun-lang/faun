@@ -112,6 +112,9 @@ impl Repr {
     pub const DOUBLE: Self = Self::of(F64);
     /// Four doubles in one register. A block can't use a vector of another one.
     pub const DOUBLES: Self = Self(0x7ffd);
+    /// 16 numbers of 16 bits. Reading them from a list of bytes widens each, and
+    /// writing them there takes the lower halves, if the rest is zero.
+    pub const SHORTS: Self = Self(0x7ffc);
     /// The result of a call that doesn't return.
     pub const NEVER: Self = Self(0x7ffe);
     pub(crate) const PENDING: Self = Self(0x7fff);
@@ -152,8 +155,12 @@ impl Repr {
 
     /// What each lane of a vector has.
     #[must_use]
-    pub fn lane(self) -> Option<Self> {
-        (self == Self::DOUBLES).then_some(Self::DOUBLE)
+    pub const fn lane(self) -> Option<Self> {
+        match self {
+            Self::DOUBLES => Some(Self::DOUBLE),
+            Self::SHORTS => Some(Self::U16),
+            _ => None,
+        }
     }
 
     /// Whether it goes in a register for doubles, as every vector does.
