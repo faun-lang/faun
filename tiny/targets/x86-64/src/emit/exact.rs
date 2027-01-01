@@ -191,7 +191,12 @@ impl Code {
             _ => 0,
         };
         // The slow path needs both operands, so leave them alone until the end.
-        let reg = self.apart(result, a, b);
+        let extreme = matches!(op, Bin::Min | Bin::Max) && self.takes == 0;
+        let reg = if extreme && self.homes.ty(result) == Repr::NAT && self.homes.small(result) {
+            self.output(result)
+        } else {
+            self.apart(result, a, b)
+        };
         self.give(result, reg);
         let end = self.out.position();
         let tests = match op {
@@ -231,13 +236,15 @@ impl Code {
         }
     }
 
-    /// Copy the smaller or larger operand to `r` without a jump.
+    /// Copy the smaller or larger operand to `r`, which can have one of them,
+    /// without a jump.
     pub(super) fn extreme(&mut self, op: Bin, a: Val, b: Val, r: u8) {
         let less = if op == Bin::Min { Bin::Lt } else { Bin::Gt };
         let cc = self.better(less, a, b);
         // Start with a constant, which a conditional move can't copy.
         let [mut from, mut other] = [a, b].map(|v| self.homes.loc(v));
-        if !matches!(from, Loc::Num(_) | Loc::Wide(_)) {
+        let constant = matches!(from, Loc::Num(_) | Loc::Wide(_));
+        if other == Loc::Reg(r) || !constant && from != Loc::Reg(r) {
             (from, other) = (other, from);
         }
         let to = match other {

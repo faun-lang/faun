@@ -961,13 +961,16 @@ impl<'a, 's> Front<'a, 's> {
         let next = |this: &Self| FunId::new(this.instances.len());
         let mut callers = vec![];
         let mut body = id;
+        let mut starts = 0;
         let to = next(self);
-        if let Some(caller) = self.ssa.walk(FunId::new(id), to, &mut self.types) {
+        if let Some((caller, count)) = self.ssa.walk(FunId::new(id), to, &mut self.types) {
             callers.push((body, caller));
             body = self.copied(id);
+            starts = count;
         }
         let to = next(self);
-        if let Some(caller) = self.ssa.collect(FunId::new(body), to, &mut self.types) {
+        let this = FunId::new(body);
+        if let Some(caller) = self.ssa.collect(this, to, starts, &mut self.types) {
             callers.push((body, caller));
             body = self.copied(id);
         }

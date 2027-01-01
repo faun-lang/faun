@@ -5,10 +5,10 @@
 //! appends `x * 2` and then calls itself, so the call can become a jump. `f`
 //! passes it an empty list, so its callers don't change.
 
-use super::{Builder, End, Host, Inst, U64, Val, narrow};
+use super::{Builder, End, Host, Inst, Ty, U64, Val, narrow};
 use crate::{
     check::Types,
-    ssa::{BlockId, FunId},
+    ssa::{Bin, BlockId, FunId},
 };
 
 /// Where the result goes in front of something.
@@ -26,6 +26,15 @@ struct Source {
     front: Vec<Front>,
 }
 
+/// A result that gets the same number of items at every step, until a list ends.
+struct Room {
+    /// The lists that the function walks.
+    lists: Vec<Val>,
+    /// The position in each of them, which starts at zero.
+    start: Val,
+    items: u8,
+}
+
 /// A block that ends with the function's result.
 struct Exit {
     block: usize,
@@ -35,17 +44,26 @@ struct Exit {
 
 impl Builder {
     /// Move the body to `collector` if a call to `this` only gets items before
-    /// its result. Return the function that calls it.
+    /// its result. Return the function that calls it. The last `starts` parameters
+    /// are positions in lists, and each is zero at first.
     pub(crate) fn collect(
         &mut self,
         this: FunId,
         collector: FunId,
+        starts: usize,
         types: &mut Types,
     ) -> Option<Self> {
         let exits = self.exits(this)?;
         let ty = self.ty(exits[0].result);
         let arity = self.ssa.arity();
-        let caller = self.caller(collector, 0, Some(ty));
+        let room = self.room(this, starts, &exits);
+        let caller = self.calls(collector, |caller, args| {
+            let list = match &room {
+                Some(room) => caller.make(room, args, ty),
+                None => caller.literal([], ty),
+            };
+            args.push(list);
+        });
         let values = self.ssa.repr.len();
         let list = self.value(ty);
         let mut exits = exits.into_iter().peekable();
@@ -60,7 +78,9 @@ impl Builder {
                 }
             }
             if let Some(exit) = exit {
-                let result = self.leave(&exit, collector, list, range, types);
+                // An index from another block doesn't count here.
+                self.word = None;
+                let result = self.leave((&exit, room.as_ref()), collector, list, range, types);
                 let args = self.arguments([result]);
                 let end = &mut self.ssa.blocks[i].end;
                 *end = match *end {
@@ -70,8 +90,120 @@ impl Builder {
             }
             self.ssa.blocks[i].code = first..narrow(self.ssa.code.len());
         }
-        self.add_parameters(arity, values, 1);
+        self.add_parameters(arity, &[values]);
         Some(caller)
+    }
+
+    /// Find out how many items the result gets, if the only other results are empty
+    /// lists where one of the lists ends.
+    fn room(&self, this: FunId, starts: usize, exits: &[Exit]) -> Option<Room> {
+        let calls = exits.iter().filter_map(|e| e.source.as_ref());
+        let items = calls.clone().next()?.front.len();
+        let fills = |s: &Source| {
+            s.front.len() == items && s.front.iter().all(|f| matches!(f, Front::Item(_)))
+        };
+        if starts == 0 || !calls.clone().all(fills) {
+            return None;
+        }
+        let (lists, start) = self.ends(exits)?;
+        let fixed = self.ssa.arity() - starts;
+        if start.index() < fixed || lists.iter().any(|l| l.index() >= fixed) {
+            return None;
+        }
+        // Every call to the function moves one item along each list.
+        let (mut count, mut moves) = (0, true);
+        for &(_, inst) in self
+            .ssa
+            .blocks
+            .iter()
+            .flat_map(|b| &self.ssa.code[b.range()])
+        {
+            if let Inst::Call(to, args) = inst
+                && to == this
+            {
+                let args = self.ssa.args(args);
+                moves &= self.moved(args[start.index()], start) == Some(1)
+                    && lists.iter().all(|&l| args[l.index()] == l);
+                count += 1;
+            }
+        }
+        let items = u8::try_from(items).ok()?;
+        (moves && count == calls.count()).then_some(Room {
+            lists,
+            start,
+            items,
+        })
+    }
+
+    /// The lists that the function tests for an end before anything else, and the
+    /// position in all of them, if every result without a call is from there.
+    fn ends(&self, exits: &[Exit]) -> Option<(Vec<Val>, Val)> {
+        let blocks = &self.ssa.blocks;
+        let mut ends = vec![false; blocks.len()];
+        let (mut lists, mut start, mut at) = (vec![], None, 0);
+        while let Some((list, from, mut end, next)) = self.end(at)
+            && *start.get_or_insert(from) == from
+            && next.index() > at
+        {
+            ends[at] = true;
+            ends[end.index()] = true;
+            while let End::Jump(to, _) = blocks[end.index()].end
+                && to > end
+                && !self.returns(to)
+            {
+                end = to;
+                ends[end.index()] = true;
+            }
+            let exit = exits.iter().find(|e| e.block == end.index())?;
+            if exit.source.is_some() || !self.is_empty(exit.result) {
+                return None;
+            }
+            lists.push(list);
+            at = next.index();
+        }
+        let mut others = (0..blocks.len()).filter(|&i| !ends[i]);
+        let start = start.filter(|v| v.index() < self.ssa.arity())?;
+        others
+            .all(|i| {
+                let (mut end, mut apart) = (blocks[i].end, true);
+                end.each_target(|to| apart &= !ends[to.index()]);
+                apart && exits.iter().all(|e| e.block != i || e.source.is_some())
+            })
+            .then_some((lists, start))
+    }
+
+    /// Whether a block tests if a list ends at a position. Return both, where the
+    /// block goes then, and where it goes otherwise.
+    fn end(&self, block: usize) -> Option<(Val, Val, BlockId, BlockId)> {
+        let (op, length, start, yes, no) = self.ssa.blocks[block].test(&self.ssa.code)?;
+        let Inst::Length(list) = self.made(length)? else {
+            return None;
+        };
+        let (end, next) = match op {
+            Bin::Eq => (yes, no),
+            Bin::Ne => (no, yes),
+            _ => return None,
+        };
+        Some((list, start, end, next))
+    }
+
+    fn is_empty(&self, v: Val) -> bool {
+        matches!(self.made(v), Some(Inst::Literal(from, to)) if from == to)
+    }
+
+    /// The list that the calls fill.
+    fn make(&mut self, room: &Room, args: &[Val], ty: Ty) -> Val {
+        let mut size = Val::NONE;
+        for list in &room.lists {
+            let length = self.bind(Inst::Length(args[list.index()]), U64);
+            size = if size == Val::NONE {
+                length
+            } else {
+                self.binary(Bin::Min, size, length, U64)
+            };
+        }
+        let size = self.first_word(size, room.items);
+        self.host(Host::Array, &[size], ty)
     }
 
     /// The blocks that end with the result, if any gets items before a call.
@@ -165,10 +297,25 @@ impl Builder {
             })
     }
 
+    /// Where the next item goes in `list`, after the first `i` of this step.
+    fn place(&mut self, list: &mut Val, room: Option<&Room>, i: usize) -> Val {
+        let Some(room) = room else {
+            let end = self.bind(Inst::Length(*list), U64);
+            *list = self.host(Host::Append, &[*list, end], self.ty(*list));
+            return end;
+        };
+        let first = self.first_word(room.start, room.items);
+        if i == 0 {
+            return first;
+        }
+        let i = self.int(i64::from(narrow(i)));
+        self.bind(Inst::Binary(Bin::Add, first, i), U64)
+    }
+
     /// The result of a block, after the items in `list`.
     fn leave(
         &mut self,
-        exit: &Exit,
+        (exit, room): (&Exit, Option<&Room>),
         collector: FunId,
         mut list: Val,
         code: std::ops::Range<usize>,
@@ -176,15 +323,14 @@ impl Builder {
     ) -> Val {
         let ty = self.ty(list);
         let Some(source) = &exit.source else {
-            let made = self.ssa.code.iter().find(|c| c.0 == exit.result);
-            if matches!(made, Some((_, Inst::Literal(from, to))) if from == to) {
+            if self.is_empty(exit.result) {
                 return list;
             }
             return self.host(Host::Concat, &[list, exit.result], ty);
         };
         let layout = types.layout(ty);
         let words = crate::check::item(layout).and_then(|t| types.width(t));
-        for front in &source.front {
+        for (i, front) in source.front.iter().enumerate() {
             let made = match *front {
                 Front::List(first) => {
                     list = self.host(Host::Concat, &[list, first], ty);
@@ -192,8 +338,7 @@ impl Builder {
                 }
                 Front::Item(made) => made,
             };
-            let end = self.bind(Inst::Length(list), U64);
-            list = self.host(Host::Append, &[list, end], ty);
+            let end = self.place(&mut list, room, i);
             let first = self.first_word(end, words.unwrap_or(1));
             for at in code.clone() {
                 if let (_, Inst::Store(to, _, x, field)) = self.ssa.code[at]
@@ -241,5 +386,31 @@ impl Exit {
         self.source.as_ref().is_some_and(|Source { made, .. }| {
             made.contains(&v) || matches!(inst, Inst::Store(list, ..) if made.contains(&list))
         })
+    }
+}
+
+#[test]
+fn fill_a_list_of_known_length() {
+    let appends = |clauses: &str| {
+        let text = format!(
+            "{clauses}\nmain!(h) -> h.exit!(U8.wrap(f(List.range(3).map(|i| i * 2), [4, h.args!().size()]).size()))"
+        );
+        let program = crate::verify::build("main.fn", &text).unwrap();
+        let mut code = program.functions.values().flat_map(|f| &f.code);
+        code.any(|c| matches!(c.1, Inst::Host(Host::Append, _)))
+    };
+    for fills in [
+        "f([x, *xs], ys) -> [x + 1, *f(xs, ys)]\nf([], _) -> []",
+        "f([x, *xs], [y, *ys]) -> [x, x + y, *f(xs, ys)]\nf(_, _) -> []",
+        "f(xs, ys) -> ys is ([y, *rest] then [if y > 2 then y else 1, *f(xs, rest)] _ then [])",
+    ] {
+        assert!(!appends(fills), "{fills}");
+    }
+    for grows in [
+        "f([x, *xs], ys) -> if x > 2 then [x, *f(xs, ys)] else f(xs, ys)\nf([], _) -> []",
+        "f([x, *xs], ys) -> if x > 2 then [] else [x, *f(xs, ys)]\nf([], _) -> []",
+        "f([x, *xs], ys) -> [x + f(xs, ys).size(), *f(xs, ys)]\nf([], _) -> []",
+    ] {
+        assert!(appends(grows), "{grows}");
     }
 }
