@@ -616,7 +616,7 @@ impl Homes {
     /// shorter lives. A register can hold many of those, one after another.
     fn outlives(&self, v: Val, open: Mask) -> bool {
         const SHORT: usize = 30;
-        let last = if self.double(v) { 3 } else { 1 };
+        let last = if self.double(v) { 7 } else { 1 };
         open.count_ones() <= last && self.at > v + SHORT
     }
 
