@@ -369,6 +369,17 @@ fn choice(b: &mut Builder, class: Class, bit: ValueId, values: [ValueId; 2]) -> 
     }
 }
 
+/// Returns what stands for `value` fitted to `class` in an arm that runs regardless.
+/// That's the whole number, except that a choice in the arm can only test a bit.
+/// The low bit is the right one if the arm is taken.
+fn unfitted(b: &mut Builder, class: Class, value: ValueId) -> ValueId {
+    if class == Class::fixed(1) {
+        b.convert(class, value)
+    } else {
+        value
+    }
+}
+
 /// Copies one operation of an arm, computed at the class that `widened` gives
 /// it.
 fn speculate(
@@ -384,7 +395,9 @@ fn speculate(
         && rebuild.source().fitted.contains(&results[0])
         && (rebuild.source().class(value)).fits(Class::Word, rebuild.source().word())
     {
-        rebuild.stands_for(results[0], rebuild.value(value));
+        let class = rebuild.source().class(results[0]);
+        let kept = unfitted(b, class, rebuild.value(value));
+        rebuild.stands_for(results[0], kept);
         return;
     }
     let Some(&class) = widened.get(&results[0]) else {
