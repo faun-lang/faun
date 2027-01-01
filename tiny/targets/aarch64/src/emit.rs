@@ -213,15 +213,15 @@ impl Code {
     pub(super) fn item(&self, list: Val, index: Val, field: u8) -> ((u8, i32), u8) {
         let (stride, (first, size)) = (self.stride(list), self.part(list, field));
         match self.homes.loc(index) {
-            Loc::Num(-1) => ((self.input(list, X0), 0), 8),
-            Loc::Num(n @ 0..1024) => ((self.input(list, X0), first + i32::from(stride) * n), size),
+            Loc::Num(-1) if field == 0 => ((self.input(list, X0), 0), 8),
+            Loc::Num(n @ -8..1024) => ((self.input(list, X0), first + i32::from(stride) * n), size),
             _ => ((X17, first), size),
         }
     }
 
     /// The address of an item, whose words are like the fields of a record.
     pub(super) fn locate(&mut self, list: Val, index: Val) {
-        if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
+        if !matches!(self.homes.loc(index), Loc::Num(-8..1024)) {
             let (base, index_register) = (self.input(list, X0), self.input(index, X17));
             let scale = self.stride(list).trailing_zeros();
             self.op(shifted_left(ADD, scale), X17, base, index_register);

@@ -1,7 +1,6 @@
 //! Write every function again with the lists that `Flow` found as parts.
 use super::super::{Bodies, Body, Function};
 use super::{SIZE, START, cuts, record};
-use crate::check::Ty;
 use crate::ssa::{Args, Bin, Block, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
 
 /// What a value becomes: a list, where a part of it starts and how long that is. What
@@ -24,7 +23,9 @@ pub(super) struct Rewriter<'a> {
     /// What every value and field needs to say, by its number in `Flow`.
     pub parts: &'a [u8],
     /// Every field that is a part, by its record and number, and what it says.
-    pub fields: &'a [(Ty, u32, u8)],
+    pub fields: &'a [(u32, u32, u8)],
+    /// Which fields each value has, if it's a record.
+    pub kinds: &'a [u32],
     pub ssa: Ssa,
     pub names: Vec<Slice>,
     pub f: Body<'a>,
@@ -46,7 +47,7 @@ impl<'a> Rewriter<'a> {
             let params = narrow(self.ssa.repr.len());
             for p in block.params() {
                 let first = self.value(f.repr[p.index()]);
-                self.names[p.index()] = self.others(p, first, |_| None);
+                self.names[p.index()] = self.others(self.needs(p), first, |_| None);
             }
             let params = params..narrow(self.ssa.repr.len());
             let code = narrow(self.ssa.code.len());
@@ -145,8 +146,7 @@ impl<'a> Rewriter<'a> {
 
     /// The words of `v` after the first. `inst` makes each from its number, if it isn't
     /// a parameter.
-    fn others(&mut self, v: Val, first: Val, inst: impl Fn(u32) -> Option<Inst>) -> Slice {
-        let needs = self.needs(v);
+    fn others(&mut self, needs: u8, first: Val, inst: impl Fn(u32) -> Option<Inst>) -> Slice {
         let mut i = 0;
         let [start, size] = [START, SIZE].map(|part| {
             if needs & part == 0 {
@@ -245,15 +245,18 @@ impl<'a> Rewriter<'a> {
             Inst::Call(to, args) => {
                 let args = self.call(to, args);
                 let first = self.push(Inst::Call(to, args), repr);
-                self.others(v, first, |i| Some(Inst::Result(i)))
+                let part = self.others(self.result(to), first, |i| Some(Inst::Result(i)));
+                self.copied(v, part)
             }
-            Inst::Field(x, i) if let Some(ty) = record(self.f.repr[x.index()]) => {
-                let (x, i) = (self.name(x), self.field(ty, i));
+            Inst::Field(x, i) if record(self.f.repr[x.index()]).is_some() => {
+                let needs = self.field_needs(x, i);
+                let (x, i) = (self.name(x), self.field(x, i));
                 let first = self.push(Inst::Field(x, i), repr);
-                self.others(v, first, |n| Some(Inst::Field(x, i + n)))
+                let part = self.others(needs, first, |n| Some(Inst::Field(x, i + n)));
+                self.copied(v, part)
             }
             inst => {
-                let inst = self.renamed(inst, repr);
+                let inst = self.renamed(inst, v);
                 if v == Val::NONE {
                     self.ssa.code.push((v, inst));
                     return;
@@ -264,12 +267,75 @@ impl<'a> Rewriter<'a> {
         self.names[v.index()] = slice;
     }
 
+    /// What the result of a function says, if it's a part.
+    fn result(&self, to: FunId) -> u8 {
+        let body = wide(self.functions[to.index()].body);
+        let f = self.old.get(body);
+        match f.blocks.last().map(|b| b.end) {
+            Some(End::Return(results)) if let &[r] = f.args(results) => {
+                self.parts[self.old.start(body)[0] + r.index()]
+            }
+            _ => 0,
+        }
+    }
+
+    fn field_needs(&self, x: Val, i: u32) -> u8 {
+        let key = (self.kinds[self.start + x.index()], i);
+        let found = self.fields.binary_search_by_key(&key, |f| (f.0, f.1));
+        found.map_or(0, |at| self.fields[at].2)
+    }
+
+    /// A part that `v` is, or the list for it if that has to be one.
+    fn copied(&mut self, v: Val, part: Slice) -> Slice {
+        if self.part(v) || part[1..] == [Val::NONE; 2] {
+            return part;
+        }
+        let list = self.listed(part, self.f.repr[v.index()]);
+        whole(list)
+    }
+
+    /// A new list with the items of a part.
+    fn listed(&mut self, [list, mut start, size]: Slice, repr: Repr) -> Val {
+        if size == Val::NONE {
+            let args = self.ssa.arguments([list, start]);
+            return self.push(Inst::Host(Host::Suffix, args), repr);
+        }
+        if start == Val::NONE {
+            start = self.push(Inst::Num(0), Repr::NUMERAL);
+        }
+        let args = self.ssa.arguments([list, start, size]);
+        self.push(Inst::Host(Host::Sublist, args), repr)
+    }
+
+    /// Compare a part with another list. If that's a part too, it gets a new one.
+    fn equal(&mut self, a: Val, b: Val) -> Inst {
+        let other = if self.part(b) {
+            self.listed(self.names[b.index()], self.f.repr[b.index()])
+        } else {
+            self.name(b)
+        };
+        let [list, start, size] = self.take(a, START | SIZE);
+        let args = self.ssa.arguments([list, start, size, other]);
+        Inst::Host(Host::EqualPart, args)
+    }
+
     /// An instruction that has one result either way.
-    fn renamed(&mut self, mut inst: Inst, repr: Repr) -> Inst {
+    fn renamed(&mut self, mut inst: Inst, v: Val) -> Inst {
+        let record = || record(self.f.repr[v.index()]).is_some();
         match inst {
             Inst::Read(x, at, i) => {
                 let at = self.after(x, self.name(at));
                 return Inst::Read(self.name(x), at, i);
+            }
+            Inst::Host(Host::EqualWords, args)
+                if let &[a, b] = self.args(args)
+                    && (self.part(a) || self.part(b)) =>
+            {
+                return if self.part(a) {
+                    self.equal(a, b)
+                } else {
+                    self.equal(b, a)
+                };
             }
             Inst::Host(Host::EqualPart, args) => {
                 let &[x, at, n, y] = self.args(args) else {
@@ -280,20 +346,10 @@ impl<'a> Rewriter<'a> {
                 let args = self.ssa.arguments([args[0], at, args[1], args[2]]);
                 return Inst::Host(Host::EqualPart, args);
             }
-            Inst::Record(args) if let Some(ty) = record(repr) => {
-                return Inst::Record(self.record(ty, args));
+            Inst::Record(args) if record() => {
+                return Inst::Record(self.record(v, args));
             }
-            Inst::Literal(from, to) if let Some(ty) = record(repr) => {
-                let size = self.field(ty, to - from);
-                if size == to - from {
-                    return inst;
-                }
-                // Only the first word can be more than the zero of a missing field.
-                let start = self.ssa.literals.len();
-                self.ssa.literals.push(self.f.literals[wide(from)]);
-                self.ssa.literals.resize(start + wide(size), 0);
-                return Inst::Literal(narrow(start), narrow(start) + size);
-            }
+            Inst::Literal(from, to) if record() => return self.literal(v, from, to),
             _ => {}
         }
         if let Some(args) = inst.args() {
@@ -302,6 +358,19 @@ impl<'a> Rewriter<'a> {
             inst.rename(|x| self.names[x.index()][0]);
         }
         inst
+    }
+
+    /// A record of constants. Only its first word can be more than the zero of a missing
+    /// field, if any of its fields is a part.
+    fn literal(&mut self, v: Val, from: u32, to: u32) -> Inst {
+        let size = self.field(v, to - from);
+        if size == to - from {
+            return Inst::Literal(from, to);
+        }
+        let start = self.ssa.literals.len();
+        self.ssa.literals.push(self.f.literals[wide(from)]);
+        self.ssa.literals.resize(start + wide(size), 0);
+        Inst::Literal(narrow(start), narrow(start) + size)
     }
 
     /// What to pass to a function. One that walks a list from a place takes the list
@@ -328,17 +397,19 @@ impl<'a> Rewriter<'a> {
     }
 
     /// Where the new record has field `i`.
-    fn field(&self, ty: Ty, i: u32) -> u32 {
-        let first = self.fields.partition_point(|f| *f < (ty, 0, 0));
+    fn field(&self, x: Val, i: u32) -> u32 {
+        let kind = self.kinds[self.start + x.index()];
+        let first = self.fields.partition_point(|f| *f < (kind, 0, 0));
         let before = self.fields[first..].iter();
-        let before = before.take_while(|f| (f.0, f.1) < (ty, i));
+        let before = before.take_while(|f| (f.0, f.1) < (kind, i));
         i + before.map(|f| f.2.count_ones() - 1).sum::<u32>()
     }
 
     /// The fields of a record. A constructor without one has zeros there.
-    fn record(&mut self, ty: Ty, args: Args) -> Args {
-        let first = self.fields.partition_point(|f| *f < (ty, 0, 0));
-        let mut parts = self.fields[first..].iter().take_while(|f| f.0 == ty);
+    fn record(&mut self, v: Val, args: Args) -> Args {
+        let kind = self.kinds[self.start + v.index()];
+        let first = self.fields.partition_point(|f| *f < (kind, 0, 0));
+        let mut parts = self.fields[first..].iter().take_while(|f| f.0 == kind);
         let mut part = parts.next();
         let start = self.ssa.operands.len();
         for (i, &x) in (0..).zip(self.args(args)) {

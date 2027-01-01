@@ -1,0 +1,44 @@
+# run: 0, 1, 2
+# Compare texts and parts of them with constants of every size that fits in a word.
+name : Str -> Nat
+name(text) -> (
+  if text == "" return 0
+  if text == "a" return 1
+  if text == "ab" return 2
+  if text == "abc" return 3
+  if "abcd" == text return 4
+  if text == "abcde" return 5
+  if text == "abcdefgh" return 8
+  if text == "abcdefghi" return 9
+  99
+)
+
+starts : (List(U8), Nat) -> Nat
+starts(text, n) -> (
+  rest = text.drop(n)
+  if rest.keep(1) == "a".to_utf8() return 1
+  if rest.keep(3) == "bcd".to_utf8() return 3
+  if rest.keep(8) == "cdefghij".to_utf8() return 8
+  if rest.keep(4) == "".to_utf8() return 0
+  99
+)
+
+# The pieces share memory, so what comes before each one is not its length.
+command : Str -> Nat
+command(line) -> line.split(",") is (
+  ["sum", a] then name(a)
+  ["keep", a] then 100 + name(a)
+  ["", a] then 200 + name(a)
+  _ then 999
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  texts = ["", "a", "b", "ab", "abc", "abcd", "abce", "abcde", "abcdefgh", "abcdefghi"]
+  names = texts.map(name)
+  found = ["", "a", "ab", "abc", "abcd", "abcdefghij", "cdefghij"].map(|text|
+    starts(text.to_utf8(), n)
+  )
+  lines = ["sum,abc", "sun,abc", "keep,", ",a", "kee,a"].map(command)
+  "${names} ${found} ${lines}"
+))

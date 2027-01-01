@@ -1,0 +1,13 @@
+# run: 0
+# A test of only the constructor reads the text as one that can be missing.
+Ticket : [Open, Assigned(Str), Closed]
+
+pick : Str -> Ticket
+pick(text) -> if text == "open" then Open else (if text == "x" then Closed else Assigned(text.trim()))
+
+main!(host) -> (
+  tickets = Map.of_list(["open", " a ", "x"].map(|line| (line, pick(line))))
+  n = tickets.values().count(|ticket| ticket is Closed)
+  host.println!("${n}")
+  host.exit!(0)
+)
