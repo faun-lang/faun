@@ -1095,13 +1095,17 @@ It starts with 7. Where the builder would append `x`, the loop passes
 `v * 3 + x` to the next step. If the caller needs the length too,
 the loop counts the items and returns both answers.
 
-The builder starts with an empty list. The next call in the same block
-must read it from start to finish. No other use can need more than the
-length. Both steps must use arithmetic with no other calls or effects.
-The loop copies only the calculations that feed the test, the next
-arguments or the fold. For [a list of points](tests/programs/records/selected_fields.fn)
-that leaves just the calculation of `y`. If the reader might skip the
-fold, or the builder needs an earlier item, the list stays.
+If the builder [skips an item](tests/programs/fusion/skip.fn), that
+step passes the current state and length on unchanged. The two paths
+meet before the jump back to the loop header. They can give different
+arguments to the next step of the builder.
+
+[Two folds](tests/programs/fusion/several_folds.fn) can take the same
+points. The loop carries the sum and the hash in separate parameters.
+A field that both read needs just one calculation. The compiler checks
+that all the folds run in the same block after the call that starts
+the list with `[]`. If a branch could skip one of them, or a caller
+needs the points in reverse order, the list stays.
 
 ### Folding a tree as it grows
 

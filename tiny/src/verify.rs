@@ -2851,44 +2851,51 @@ fn write_over_a_list_that_only_the_loop_needs() {
     }
 }
 
+fn stores_items(text: &str) -> bool {
+    let program = build("main.fn", text).unwrap();
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+    }
+    program
+        .functions
+        .values()
+        .any(|f| code(f).iter().any(|op| matches!(op, Inst::Store(..))))
+}
+
 #[test]
-fn fold_a_list_as_the_recursive_calls_append_to_it() {
-    let points = include_str!("../tests/programs/records/selected_fields.fn");
-    let stores = |text: &str| {
-        let program = build("main.fn", text).unwrap();
-        for f in program.functions.values() {
-            program.function(f).unwrap();
-        }
-        program
-            .functions
-            .values()
-            .any(|f| code(f).iter().any(|op| matches!(op, Inst::Store(..))))
-    };
+fn fold_all_readers_that_always_run() {
     let two = include_str!("../tests/programs/fusion/several_folds.fn");
-    assert!(!stores(two));
-    assert!(!stores(&two.replace(" ${ps.size()}", "")));
-    assert!(stores(&two.replace(
+    assert!(!stores_items(two));
+    assert!(!stores_items(&two.replace(" ${ps.size()}", "")));
+    assert!(stores_items(&two.replace(
         "code = hash(ps)",
         "code = if sum > 7 then hash(ps) else 1"
     )));
-    assert!(!stores(points));
-    assert!(!stores(include_str!("../tests/programs/fusion/skip.fn")));
-    assert!(!stores(&points.replace(
+}
+
+#[test]
+fn fold_a_list_as_the_recursive_calls_append_to_it() {
+    let points = include_str!("../tests/programs/records/selected_fields.fn");
+    assert!(!stores_items(points));
+    assert!(!stores_items(include_str!(
+        "../tests/programs/fusion/skip.fn"
+    )));
+    assert!(!stores_items(&points.replace(
         "ps.append(p)",
         "if n % 2 == 0 then ps.append(p) else ps",
     )));
-    assert!(!stores(
+    assert!(!stores_items(
         &points
             .replace("sum + p.y", "sum * 3 + p.z")
             .replace(" ${ps.size()}", "")
     ));
-    assert!(stores(
+    assert!(stores_items(
         &points.replace("total(ps)", "total(ps) + total(ps.reverse())")
     ));
-    assert!(stores(
+    assert!(stores_items(
         &points.replace("total(ps)", "if n > 7 then total(ps) else 0")
     ));
-    assert!(stores(
+    assert!(stores_items(
         &points.replace("points(n, [])", "points(n, [{x: 2, y: 3, z: 4}])")
     ));
 }
