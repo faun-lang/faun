@@ -1575,6 +1575,13 @@ function that returns a tag and two indices can have a different limit on
 each index. A recursive call that returns all three unchanged adds no
 possible values to those of the base cases.
 
+In [wrap_first.fn](tests/programs/numbers/wrap_first.fn), the only use
+of `n + 2` is to take its low 32 bits. When placing reference counts,
+the compiler sees that the sum may be large and has no other reader.
+It can add 2 to `U32.wrap(n)` and never allocate the sum. The same
+holds for a product. The program also prints `p` in full, so that sum
+has to keep all its digits.
+
 A loop that only ever replaces a number with small ones, or keeps it, has a small
 number there. The position in `xs.find_index(f)` is one, so the loop has nothing
 to release on each step. The pass then bounds the loop's arithmetic again, because

@@ -1,0 +1,9 @@
+# run: 0, 1, 255, 4294967295, 2305843009213693952, 18446744073709551625
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = U32.wrap(n + 2)
+  b = U8.wrap(-Int.of_nat(n) * 3)
+  p = n + 5
+  c = U32.wrap(p)
+  "${a} ${b} ${c} ${p}"
+))

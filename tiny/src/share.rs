@@ -665,12 +665,37 @@ impl Program {
         self.barrier = self.edits.len();
         let mut after = end;
         for j in (start..end).rev() {
+            if j > start
+                && let (v, Inst::Binary(Bin::To, a, _)) = ssa.code[j]
+            {
+                self.wrap_first(ssa, j, a, ssa.repr[v.index()]);
+            }
             self.instruction(ssa, j, after);
             if !matches!(ssa.code[j].1, Inst::Result(_)) {
                 after = j;
             }
         }
         self.parameters(ssa, i);
+    }
+
+    /// If only the low bits of a sum or product survive, wrap its input.
+    /// Numbers that fit without a pointer already need no wide arithmetic.
+    fn wrap_first(&self, ssa: &mut Ssa, j: usize, a: Val, ty: Repr) {
+        if ty.wraps()
+            && ssa.repr[a.index()].exact()
+            && counts(ssa, a)
+            && !self.live.has(a)
+            && let (prev, Inst::Binary(op @ (Bin::Add | Bin::Mul), x, y)) = ssa.code[j - 1]
+            && prev == a
+            && ssa.repr[y.index()] == Repr::NUMERAL
+            && ssa.ranges[y.index()].min >= 0
+            && ssa.ranges[y.index()].max <= Range::of(ty).max
+        {
+            ssa.repr[a.index()] = ty;
+            ssa.ranges[a.index()] = Range::of(ty);
+            ssa.code[j - 1].1 = Inst::Binary(Bin::To, x, x);
+            ssa.code[j].1 = Inst::Binary(op, a, y);
+        }
     }
 
     fn parameters(&mut self, ssa: &Ssa, i: usize) {
