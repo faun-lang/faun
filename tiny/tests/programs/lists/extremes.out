@@ -1,0 +1,8 @@
+> 0
+fig plum
+(0, "b") (2, "c")
+True True 1.5
+> 3
+fig none
+(2, "a") (3, "b")
+True False 1.5

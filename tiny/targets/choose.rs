@@ -133,9 +133,9 @@ impl Code {
         }
         let near = self.homes.loc(result).register().unwrap_or(0);
         // Both values are there before the comparison, so neither can replace a variable of
-        // a loop that the comparison reads.
+        // a loop that the comparison reads or that is the other value.
         let operands = self.fused(code, test).map_or([test; 2], |(_, vs, _)| vs);
-        for v in operands {
+        for v in operands.into_iter().chain(choice.values) {
             self.homes.occupy(self.homes.loc(v));
         }
         let [a, b] = choice.values.map(|v| self.homes.read(v, near));

@@ -141,8 +141,12 @@ It checks programs that compile. `bench.py programs` lists the others.
 [fuzz.py](fuzz.py) generates random programs from the part of Faun that
 tiny-core supports. It builds each one with both compilers, compares the
 results on five inputs and shrinks any program that differs. Its numbers
-include values around 2^61 and up to 10^25. About 10% of the programs use
-something that tiny-core rejects.
+include values around 2^61 and up to 10^25. About half of the programs are
+ordinary functions over lists and texts, and the others nest expressions
+deeply. About 1% of the programs use something that tiny-core rejects.
+
+To see whether it finds a kind of bug, run it on a compiler that has one. If
+a few hundred programs don't show the bug, add what they lack.
 
 ```sh
 python3 tiny/fuzz.py target/release/faun target/release/tiny-core --seed 0 --count 1000 --save "$out/random"
