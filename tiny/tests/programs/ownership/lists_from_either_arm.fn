@@ -1,0 +1,45 @@
+# run: 0
+# An arm can build its list where the value of the other arm already is.
+Board = {
+  cells: List(Nat),
+  marks: List(List(Nat)),
+  trail: List(Nat),
+}
+
+at : (List(Nat), Nat) -> Nat
+at(list, i) -> list.get(i).ok_or(0)
+
+visit : (Board, Nat, List(Nat), List(Nat)) -> (Board, List(Nat), Bool)
+visit(board, _, [], kept) -> (board, kept, True)
+visit(board, wanted, [start, *rest], kept) -> (
+  cells =
+    if at(board.cells, start) == wanted then board.cells.swap(start, start + 1)
+    else board.cells
+  first = at(cells, start)
+  third = at(cells, start + 2)
+  board = {cells, *board}
+  if at(board.trail, first) == 1 return visit(board, wanted, rest, kept.append(start))
+  if at(board.trail, third) != 2 return visit(
+    {
+      cells: cells.swap(start + 1, start + 2),
+      marks: board.marks.update(third, .append(start)),
+      *board,
+    },
+    wanted,
+    rest,
+    kept,
+  )
+  if at(board.trail, first) == 0 return
+    visit({trail: board.trail.append(first), *board}, wanted, rest, kept.append(start))
+  (board, kept.append(start).concat(rest), False)
+)
+
+main!(host) -> (
+  start = {cells: [3, 1, 2, 0, 3, 1, 2, 2], marks: List.repeat([], 4), trail: [0, 1, 2]}
+  (end, last, all) = [3, 1, 2, 0].fold(
+    (start, [], True),
+    |(board, kept, _), wanted| visit(board, wanted, [0, 3, 1, 4, 5], kept),
+  )
+  host.println!("${end.cells} ${end.marks} ${end.trail} ${last} ${all}")
+  host.exit!(0)
+)
