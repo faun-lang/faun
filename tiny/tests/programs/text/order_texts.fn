@@ -1,0 +1,15 @@
+import faun {Order.*}
+
+sign : Order -> Str
+sign(Lt) -> "<"
+sign(Eq) -> "="
+sign(Gt) -> ">"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  texts = ["", "a", "ab${n}", "ab", "abc", "b", "é", "a long text ${n}", "a long text"]
+  rows = texts.map(|x| texts.map(|y| sign(x.compare(y))).join(""))
+  sorted = texts.sort().join(",")
+  table = rows.join("\n")
+  "${table}\n${sorted}"
+))
