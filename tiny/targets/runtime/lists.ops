@@ -222,6 +222,15 @@ fn take_field(record, i) {
     return value;
 }
 
+# Give back an item that an update will replace. Something else refers to it, too.
+fn vacate(list, i, field) {
+    if load32(list - 8) != 1 { return 0; }
+    at = list + 8 + (i + field) * 8;
+    value = load(at);
+    store(at, 0);
+    return drop(value);
+}
+
 # Leave room for the next few appends when starting a new buffer.
 const APPEND_SPARE = 4;
 

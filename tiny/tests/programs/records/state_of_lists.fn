@@ -1,0 +1,53 @@
+# A record holds a list of records, which each step changes, passes on or returns.
+Task = {waiting: Bool, input: List(Nat), runs: Nat}
+
+System = {tasks: List(Task), ticks: Nat, last: Nat}
+
+taken : Task -> (Nat, Task)
+taken(task is {waiting: True, input: [x, *input], *}) -> (x, {waiting: False, input, *task})
+taken(task) -> (0, {waiting: True, *task})
+
+# Nothing reads `last`, and `runs` can stay the same.
+step : (System, Nat, Nat) -> System
+step(system, _, 0) -> system
+step(system, id, n) -> (
+  system.tasks.get(id) is Ok(task) else return system
+  if task.runs == 3 return step({last: id, *system}, id + 1, n - 1)
+  (x, task) = taken(task)
+  tasks = system.tasks.set(id, {runs: if x > 1 then task.runs + 1 else task.runs, *task})
+  step({tasks, ticks: system.ticks + x, last: n}, (id + x) % 4, n - 1)
+)
+
+# Only some constructors have these fields.
+Shape : [
+  Point,
+  Line(List(Nat), Nat),
+  Box(List(Nat), Nat, Nat),
+]
+
+grow : (Shape, Nat) -> Shape
+grow(shape, 0) -> shape
+grow(Point, n) -> grow(Line([n], n), n - 1)
+grow(Line(_, _), n) if n % 4 == 1 then grow(Point, n - 1)
+grow(Line(xs, a), n) -> grow(Box(xs.append(a), a, n), n - 1)
+grow(shape is Box(_, a, _), n) if a > n + 3 then shape
+grow(Box(xs, a, b), n) -> grow(Line(xs, a + b), n - 1)
+
+shown : Shape -> Str
+shown(Point) -> "point"
+shown(Line(xs, a)) -> "line ${xs} ${a}"
+shown(Box(xs, a, b)) -> "box ${xs} ${a} ${b}"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() + 5
+  start = {tasks: List.repeat({waiting: True, input: [2, n, 1, 0], runs: 1}, 4), ticks: 0, last: 9}
+  ends = [0, 1, 4, 9, 30].map(|steps| step(start, n % 4, steps))
+  shapes = List.range(n + 4).map(|i| shown(grow(Point, i)))
+  [
+    ends
+      .map(|s| (s.ticks, s.last, s.tasks.map(|t| (t.input, t.runs, t.waiting))).inspect())
+      .join("\n"),
+    shapes.join("\n"),
+    start.tasks.map(.input).inspect(),
+  ].join("\n")
+))

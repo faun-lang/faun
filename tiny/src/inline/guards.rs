@@ -52,18 +52,14 @@ impl Writer {
         self.tests.clear();
         self.tests.extend(tests);
         self.tests.sort_unstable();
-        let mut first = 0;
-        for i in 1..self.tests.len() {
-            let [(a, before, b), (x, block, y)] = [first, i].map(|i| self.tests[i]);
-            if a == x
-                && self.ssa.same_bound(b, y)
-                && let Some(answer) = self.ssa.answer(before, block)
+        for (i, &(x, block, bound)) in self.tests.iter().enumerate().skip(1) {
+            let mut before = self.tests[..i].iter().rev().take_while(|t| t.0 == x);
+            if let Some(&(_, first, _)) = before.find(|t| self.ssa.same_bound(t.2, bound))
+                && let Some(answer) = self.ssa.answer(first, block)
                 && let End::Branch(_, yes, no) = self.ssa.blocks[block].end
             {
                 let to = if answer { yes } else { no };
                 self.ssa.blocks[block].end = End::Jump(to, Args::default());
-            } else {
-                first = i;
             }
         }
     }

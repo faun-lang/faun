@@ -744,8 +744,30 @@ class Data:
         last, total = known[-1], " + ".join(seen[-3:])
         new = self.pick([f"{last}.append({total})", f"{last}.append({total}).keep(12)"])
         if record:
-            new = f"{{items: {new}, count: {self.pick([f'{item}.count + 1', total])}}}"
+            count = self.pick([f"{item}.count + 1", f"{item}.count", total])
+            new = f"{{items: {self.pick([new, new, new, f'{item}.items'])}, count: {count}}}"
         to = self.pick([i, i, i, i, f"{n} % 3"])
+        if self.chance(0.4):
+            # The list is in a record that some steps return or pass on as it is.
+            state, old = self.name(), self.name()
+            whole = f"{{all: List({kind}), ticks: Nat, last: Nat}}"
+            early = self.pick([state, f"{f}({state}, {i}, 0)", f"{{ticks: 7, *{state}}}"])
+            lines = [line.replace(f"return {xs}\n", f"return {early}\n") for line in lines]
+            kept = self.pick(["", f"last: {n}, "])
+            self.define(
+                f"{f} : ({whole}, Nat, Nat) -> {whole}\n{f}({state}, {i}, {n}) -> (\n",
+                f"  {n} > 0 else return {state}\n  {xs} = {state}.all\n",
+                f"  {xs}.get({i}) is Ok({item}) else return {state}\n",
+                *lines,
+                f"  {{all: {xs}.set({to}, {new}), ticks: {state}.ticks + 1, {kept}*{state}}}\n)",
+            )
+            start, out, r = (self.name() for _ in range(3))
+            one = "{items: [n], count: 0}" if record else "[n]"
+            self.let(start, f"{{all: List.repeat({one}, 4), ticks: 0, last: 0}}")
+            step = f"{f}({old}, {r} * 7 % 5, {r})"
+            self.let(out, f"List.range(n * 2).fold({start}, |{old}, {r}| {step})")
+            self.shown += [out] if self.chance(0.6) else [out, start]
+            return
         self.define(
             f"{f} : (List({kind}), Nat, Nat) -> List({kind})\n{f}({xs}, {i}, {n}) -> (\n",
             read,

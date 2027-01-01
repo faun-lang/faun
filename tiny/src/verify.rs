@@ -426,7 +426,7 @@ impl Program {
             require!(valid, "operand used before its definition in {inst:?}");
             let effect = matches!(
                 inst,
-                Inst::Effect(..) | Inst::ReleaseRest(..) | Inst::Renew(..)
+                Inst::Effect(..) | Inst::ReleaseRest(..) | Inst::Renew(..) | Inst::Vacate(..)
             );
             require!(effect == (v == Val::NONE), "invalid result of {inst:?}");
             match (inst, pending.pop()) {
@@ -539,6 +539,10 @@ impl Program {
             }
             Inst::TakeField(x, i) => {
                 record(f.ty(x)) && i < 64 && (record(f.ty(v)) || list(f.ty(v)))
+            }
+            Inst::Vacate(x, at, _) => {
+                is(at, INDEX)
+                    && (packed(f.ty(x)) || element(x).is_some_and(|t| record(t) || list(t)))
             }
             Inst::TakeItem(x, at, _) => {
                 is(at, INDEX)
@@ -1545,12 +1549,12 @@ main!(h) -> (
         }
     }
 
-    // The base case can still return the original right field.
+    // Nothing reads the original right field, which the base case still returns.
     let partial = text.replace("*s}", "right: 0, *s}");
     let program = build("main.fn", &partial).unwrap();
     let walk = &program.functions[&1];
     program.function(walk).unwrap();
-    assert_eq!(walk.arity(), 1);
+    assert_eq!(walk.arity(), 5);
 }
 
 #[test]
@@ -2500,16 +2504,16 @@ main!(h) -> (
 
 #[test]
 fn an_update_ends_a_borrow() {
-    // A constant keeps the record whole. The loop takes `path` but still reads `delta`.
+    // A list takes the whole record. The loop takes `path` but still reads `delta`.
     let text = "Closure = {path: List(Nat), delta: List(Nat), initial: Bool}
-grow : (Closure, Nat) -> Closure
-grow(c, n) -> if n == 0 then c else (
+grow : (Closure, Nat) -> List(Closure)
+grow(c, n) -> if n == 0 then [c] else (
   grown = c.delta.fold(c.path, |path, x| path.append(x))
   grow({path: grown, delta: [n], initial: False}, n - 1)
 )
 start : Closure
 start = {path: [1], delta: [2], initial: True}
-main!(h) -> h.exit!(U8.wrap(grow(start, h.args!().size()).path.size()))";
+main!(h) -> h.exit!(U8.wrap(grow(start, h.args!().size()).map(.path.size()).sum()))";
     let program = build("main.fn", text).unwrap();
     let grow = &program.functions[&2];
     program.function(grow).unwrap();

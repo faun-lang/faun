@@ -778,6 +778,9 @@ pub enum Inst {
     TakeField(Val, u8),
     /// The last number is that of the field, as in `Read`.
     TakeItem(Val, Val, u8),
+    /// Give back an item in a list that an update will replace, if nothing else
+    /// refers to the list. Another reference keeps the item.
+    Vacate(Val, Val, u8),
     /// Transfer a private list to an update.
     Move(Val),
     /// Move an item out of a private list before filling the same slot.
@@ -797,6 +800,7 @@ impl Inst {
             }
             Self::Read(a, b, _)
             | Self::TakeItem(a, b, _)
+            | Self::Vacate(a, b, _)
             | Self::MoveItem(a, b)
             | Self::Binary(_, a, b) => {
                 mark(a);
@@ -845,6 +849,7 @@ impl Inst {
             }
             Self::Read(a, b, _)
             | Self::TakeItem(a, b, _)
+            | Self::Vacate(a, b, _)
             | Self::MoveItem(a, b)
             | Self::Binary(_, a, b) => {
                 *a = to(*a);
@@ -1012,6 +1017,7 @@ routines! {
     ReleaseRest,
     Renew,
     TakeItem(ANY, INDEX) -> ANY,
+    Vacate,
     TakeField(ANY, INDEX) -> ANY,
     Private(LIST) -> LIST,
     ReportError(BYTES) -> U64,
