@@ -1,0 +1,12 @@
+# run: 0, 1, 2
+Pair : [Empty, Both(U16, U16)]
+
+choose : Pair -> U16
+choose(Both(x, y)) if x > 0 then y
+choose(_) -> 42
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  p = if n == 0 then Empty else Both(U16.wrap(n - 1), 27)
+  "${choose(p)}"
+))

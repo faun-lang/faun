@@ -596,6 +596,8 @@ impl<'a> Front<'a, '_> {
                 && (1..TAIL).contains(&crate::wide(n))
                 && !self.lists.contains_key(&v)
                 && used & v.bit() == 0
+                // A field in a packed value can come from arithmetic.
+                && matches!(self.ssa.ssa().earlier(v), Some(Inst::Field(x, i)) if x == parent && i == n)
             {
                 old.push((i, v));
                 self.locals[i].2 = self.ssa.bind(Inst::Field(parent, n), t);
