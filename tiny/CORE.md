@@ -1089,6 +1089,20 @@ The read must stay inside the outer loop, where the grid has a row.
 The pass keeps the instructions of a function in order otherwise, and numbers
 the values again. A function without a loop is left alone.
 
+### Carrying earlier terms
+
+When a function of one `U64` combines its results at `n - 1` and `n - 3`,
+[a loop](src/inline/recurrence.rs) can carry the last three results.
+The compiler follows the tests on the index until it reaches a path that
+all larger indices take. It checks each initial term separately. Every
+recursive call must read an earlier term at a fixed distance. For example,
+a call at `n - 3` when `n` is 2 would wrap and rules out the loop.
+
+The loop can compute terms that the original calls skip, so the arithmetic
+must have no effects and cannot fail. It tests the index before adding 1
+so it can stop at the largest word. At most eight initial terms become
+loop parameters.
+
 ### Checking an interval once
 
 A recursive function that advances from `i` to `end` may read or update
