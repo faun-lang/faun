@@ -926,7 +926,7 @@ fn large_arm(f: &Ssa, id: usize) -> Option<(usize, usize)> {
             (yes.index() == i + 1 && no.index() > i + 1 + n / 2).then_some((i + 1, no.index()))
         })?;
     // Some empty jumps to the other arm can precede its first block.
-    let returns = |b: &faun_tiny::ssa::Block| matches!(b.end, End::Jump(t,_) if t.index() + 1 == n);
+    let returns = |b: &Block| matches!(b.end, End::Jump(t,_) if t.index() + 1 == n);
     let end = start + f.blocks[start..no].iter().rposition(returns)? + 1;
     let arm = start..end;
     if f.code
