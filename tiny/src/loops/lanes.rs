@@ -1,24 +1,22 @@
-//! Do four steps of a loop at once.
+//! Do several steps of a loop at once: four with doubles, or 16 with bytes.
 //!
-//! Before a step, test that the next four would all take the same path. An index
-//! grows by one on each step, so its first or its last value decides for all four.
+//! Before a step, test that the next ones would all take the same path. An index
+//! grows by one on each step, so its first or its last value decides for all.
 //! If a test fails, the loop does one step as before.
 use super::{Loops, narrow, wide};
 use crate::{
-    check::{F64, item, list_of, payload},
+    check::{BYTES, F64, TEXT, item, list_of, payload},
     ssa::{Bin, Block, BlockId, End, Inst, Repr, Ssa, Val},
 };
 
-const LANES: u8 = 4;
-
-/// How a value differs between the four steps.
+/// How a value differs between the steps.
 #[derive(Clone, Copy)]
 enum Lane {
     Same(Val),
     /// It grows by one. This is the first.
     Step(Val),
-    /// A vector with all four.
-    Wide(Val),
+    /// A vector with all of them. Numbers are at most this large.
+    Wide(Val, u16),
     /// Nothing else in the step can use it.
     Gone,
 }
@@ -32,7 +30,7 @@ struct Sum {
     item: Val,
 }
 
-/// The parts of a step that does four at once. Lengths, indices and tests go
+/// The parts of a step that does several at once. Lengths, indices and tests go
 /// before everything else, so the loop can still go back to a single step.
 #[derive(Default)]
 struct Parts {
@@ -57,13 +55,16 @@ struct Widen<'a> {
     values: &'a mut Vec<(Val, u32)>,
     header: usize,
     last: usize,
+    /// The vectors that the loop needs, and how many lanes they have.
+    wide: Repr,
+    lanes: u8,
     parts: Parts,
 }
 
 impl Loops {
     /// Change the innermost loops that allow it.
     pub(super) fn widen(&mut self, f: &mut Ssa) {
-        if !f.repr.contains(&Repr::DOUBLE) {
+        if !f.repr.iter().any(|r| matches!(*r, Repr::DOUBLE | Repr::U8)) {
             return;
         }
         let mut next = u32::MAX;
@@ -74,6 +75,8 @@ impl Loops {
                     values: &mut self.values,
                     header: wide(l.header),
                     last: wide(l.last),
+                    wide: Repr::DOUBLES,
+                    lanes: 4,
                     parts: Parts::default(),
                 };
                 widen.run();
@@ -94,6 +97,7 @@ impl Widen<'_> {
         if block.code.len() != 1 || (yes.index(), no.index()) != (header + 1, last + 1) {
             return None;
         }
+        self.choose()?;
         let path = self.path()?;
         let start = self.start()?;
         self.values.resize(self.f.repr.len(), (Val::NONE, 0));
@@ -103,6 +107,28 @@ impl Widen<'_> {
             self.parts.lanes.push((p, lane));
         }
         self.agree(op, index, limit)?;
+        self.step(path)?;
+        self.useful().then_some(())?;
+        let args = self.after(&block, next)?;
+        self.splice(&block, args);
+        Some(())
+    }
+
+    /// Choose vectors for the items that the loop computes.
+    fn choose(&mut self) -> Option<()> {
+        let blocks = &self.f.blocks[self.header..=self.last];
+        let code = &self.f.code[blocks[0].range().start..blocks.last()?.range().end];
+        let named = |c: &&(Val, Inst)| c.0 != Val::NONE;
+        let mut types = code.iter().filter(named).map(|c| self.f.repr[c.0.index()]);
+        if !types.clone().any(|t| t == Repr::DOUBLE) {
+            (self.wide, self.lanes) = (Repr::SHORTS, 16);
+            types.any(|t| t == Repr::U8).then_some(())?;
+        }
+        Some(())
+    }
+
+    /// The code of a step, for all the lanes.
+    fn step(&mut self, path: Vec<(usize, Option<bool>)>) -> Option<()> {
         for (at, taken) in path {
             let block = self.f.blocks[at].clone();
             let tests = usize::from(taken.is_some());
@@ -120,9 +146,6 @@ impl Widen<'_> {
                 self.agree(if taken { op } else { opposite(op)? }, a, b)?;
             }
         }
-        self.useful().then_some(())?;
-        let args = self.after(&block, next)?;
-        self.splice(&block, args);
         Some(())
     }
 
@@ -149,12 +172,12 @@ impl Widen<'_> {
             args.push(match self.lane(p) {
                 Same(p) => p,
                 Step(p) => {
-                    let by = self.number(LANES);
+                    let by = self.number(self.lanes);
                     self.scalar(Inst::Binary(Bin::Add, p, by), self.f.repr[p.index()])
                 }
-                Wide(_) => {
+                Wide(..) => {
                     let step = self.whole(self.added(p, next)?)?;
-                    let by = (step * f64::from(LANES)).to_bits().cast_signed();
+                    let by = (step * f64::from(self.lanes)).to_bits().cast_signed();
                     let by = self.push(Inst::Num(by), Repr::DOUBLE);
                     self.push(Inst::Binary(Bin::Add, p, by), Repr::DOUBLE)
                 }
@@ -267,16 +290,15 @@ impl Widen<'_> {
         }
         if let (Some(step), Some(_)) = (self.whole(item), self.whole(start)) {
             let first = narrow(self.f.literals.len());
-            let steps = (0..LANES).map(|k| (step * f64::from(k)).to_bits().cast_signed());
+            let steps = (0..self.lanes).map(|k| (step * f64::from(k)).to_bits().cast_signed());
             self.f.literals.extend(steps);
-            let steps = Inst::Literal(first, LANES.into());
+            let steps = Inst::Literal(first, self.lanes.into());
             let steps = self.push(steps, Repr::of(list_of(F64)?));
             let zero = self.number(0);
             let steps = self.push(Inst::Read(steps, zero, 0), Repr::DOUBLES);
             let p = self.repeat(p);
-            return Some(Wide(
-                self.push(Inst::Binary(Bin::Add, p, steps), Repr::DOUBLES),
-            ));
+            let all = self.push(Inst::Binary(Bin::Add, p, steps), Repr::DOUBLES);
+            return Some(Wide(all, 0));
         }
         let result = next;
         self.parts.sums.push(Sum {
@@ -321,13 +343,21 @@ impl Widen<'_> {
 
     /// A vector with the same item in each lane.
     fn repeat(&mut self, v: Val) -> Val {
-        self.push(Inst::Binary(Bin::To, v, v), Repr::DOUBLES)
+        self.push(Inst::Binary(Bin::To, v, v), self.wide)
     }
 
-    fn vector(&mut self, v: Val) -> Option<Val> {
+    fn vector(&mut self, v: Val) -> Option<(Val, u16)> {
         match self.lane(v) {
-            Wide(v) => Some(v),
-            Same(v) => Some(self.repeat(v)),
+            Wide(v, most) => Some((v, most)),
+            Same(v) if self.wide == Repr::DOUBLES => Some((self.repeat(v), 0)),
+            Same(v) => {
+                let most = match self.constant(v) {
+                    Some(n) => u16::try_from(n).ok()?,
+                    None if self.f.repr[v.index()] == Repr::U8 => 255,
+                    None => return None,
+                };
+                Some((self.repeat(v), most))
+            }
             Step(_) | Gone => None,
         }
     }
@@ -337,7 +367,7 @@ impl Widen<'_> {
         if let Some(&(_, end)) = self.parts.ends.iter().find(|e| e.0 == v) {
             return end;
         }
-        let by = self.number(LANES - 1);
+        let by = self.number(self.lanes - 1);
         let end = self.scalar(Inst::Binary(Bin::Add, v, by), self.f.repr[v.index()]);
         self.parts.ends.push((v, end));
         end
@@ -360,6 +390,7 @@ impl Widen<'_> {
             | (Bin::Lt | Bin::Le, Same(a), Step(b)) => (op, a, b),
             (Bin::Lt | Bin::Le, Step(a), Same(b)) => (op, self.ahead(a), b),
             (Bin::Ge | Bin::Gt, Same(a), Step(b)) => (op, a, self.ahead(b)),
+            (Bin::Ne, Step(a), Same(b)) if self.constant(b) == Some(0) => (Bin::Gt, a, b),
             // Usually the index hasn't got there yet.
             (Bin::Ne, Step(a), Same(b)) | (Bin::Ne, Same(b), Step(a)) => {
                 (Bin::Lt, self.ahead(a), b)
@@ -377,7 +408,7 @@ impl Widen<'_> {
             result,
             item,
         } = self.parts.sums[sum];
-        let item = self.vector(item)?;
+        let (item, _) = self.vector(item)?;
         let total = self.push(Inst::Binary(Bin::Add, param, item), Repr::DOUBLE);
         self.parts.joined.push((result, total));
         self.parts.lanes.push((total, Gone));
@@ -394,26 +425,26 @@ impl Widen<'_> {
                 _ => return None,
             },
             Inst::Read(list, at, _) | Inst::MoveItem(list, at) => {
-                let list = self.doubles(list)?;
+                let list = self.list(list)?;
                 let (at, repr) = match self.lane(at) {
-                    Same(at) => (at, repr),
-                    Step(at) => (at, Repr::DOUBLES),
+                    Same(at) if repr == Repr::DOUBLE => (at, repr),
+                    Step(at) => (at, self.wide),
                     _ => return None,
                 };
                 self.parts.reads.push((list, at));
                 let v = self.push(Inst::Read(list, at, 0), repr);
-                if repr == Repr::DOUBLES {
-                    Wide(v)
+                if repr == self.wide {
+                    Wide(v, 255)
                 } else {
                     Same(v)
                 }
             }
             Inst::Store(list, at, x, _) => {
-                let list = self.doubles(list)?;
+                let list = self.list(list)?;
                 let Step(at) = self.lane(at) else {
                     return None;
                 };
-                let x = self.vector(x)?;
+                let (x, _) = self.vector(x)?;
                 self.parts.stores.push((list, at));
                 self.push(Inst::Store(list, at, x, 0), repr);
                 Gone
@@ -424,13 +455,18 @@ impl Widen<'_> {
         })
     }
 
-    /// A list of plain doubles, the same in every lane.
-    fn doubles(&self, list: Val) -> Option<Val> {
+    /// A list of doubles or bytes, the same in every lane.
+    fn list(&self, list: Val) -> Option<Val> {
         let Same(list) = self.lane(list) else {
             return None;
         };
         let ty = self.f.repr[list.index()].ty();
-        (item(payload(ty).unwrap_or(ty)) == Some(F64)).then_some(list)
+        let ty = payload(ty).unwrap_or(ty);
+        let same = match self.wide {
+            Repr::SHORTS => matches!(ty, BYTES | TEXT),
+            _ => item(ty) == Some(F64),
+        };
+        same.then_some(list)
     }
 
     fn binary(&mut self, op: Bin, a: Val, b: Val, repr: Repr) -> Option<Lane> {
@@ -441,10 +477,16 @@ impl Widen<'_> {
                 return Some(Same(self.push(Inst::Binary(op, a, b), repr)));
             }
             matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::Div).then_some(())?;
-            let (a, b) = (self.vector(a)?, self.vector(b)?);
-            return Some(Wide(self.push(Inst::Binary(op, a, b), Repr::DOUBLES)));
+            let (a, b) = (self.vector(a)?.0, self.vector(b)?.0);
+            return Some(Wide(self.push(Inst::Binary(op, a, b), Repr::DOUBLES), 0));
+        }
+        if matches!(lanes, (Wide(..), _) | (_, Wide(..))) {
+            // Nothing turns doubles into numbers yet.
+            (self.wide == Repr::SHORTS).then_some(())?;
+            return self.numbers(op, a, b, repr);
         }
         let (a, b) = match (op, lanes) {
+            (_, (Same(_), Same(_))) if self.f.repr[a.index()] == Repr::DOUBLE => return None,
             (_, (Same(a), Same(b))) => {
                 return Some(Same(self.scalar(Inst::Binary(op, a, b), repr)));
             }
@@ -469,6 +511,58 @@ impl Widen<'_> {
             return None;
         }
         Some(Step(v))
+    }
+
+    /// Arithmetic with numbers that fit 16 bits, whatever type they have.
+    fn numbers(&mut self, op: Bin, a: Val, b: Val, repr: Repr) -> Option<Lane> {
+        if op == Bin::Mul && self.small(a).is_some() && self.small(b).is_none() {
+            return self.numbers(op, b, a, repr);
+        }
+        let (a, large) = self.vector(a)?;
+        let (v, most) = if op == Bin::To {
+            (a, large)
+        } else if let Some((op, by)) = self.shift(op, b) {
+            let n = self.scalar(Inst::Num(by.into()), Repr::NUMERAL);
+            let v = self.push(Inst::Binary(op, a, n), self.wide);
+            (v, limit(op, large, by)?)
+        } else {
+            let (b, other) = self.vector(b)?;
+            match op {
+                Bin::Shl | Bin::Shr => return None,
+                // Only naturals stop at zero.
+                Bin::Sub if repr != Repr::NAT => return None,
+                _ => {}
+            }
+            let v = self.push(Inst::Binary(op, a, b), self.wide);
+            (v, limit(op, large, other)?)
+        };
+        if repr != Repr::U8 || most <= 255 {
+            return Some(Wide(v, most));
+        }
+        let mask = self.push(Inst::Num(255), Repr::NUMERAL);
+        let mask = self.repeat(mask);
+        let v = self.push(Inst::Binary(Bin::And, v, mask), self.wide);
+        Some(Wide(v, 255))
+    }
+
+    /// A constant that fits 16 bits.
+    fn small(&self, v: Val) -> Option<u16> {
+        match self.lane(v) {
+            Same(v) => u16::try_from(self.constant(v)?).ok(),
+            _ => None,
+        }
+    }
+
+    /// The shift by a constant that does the same.
+    fn shift(&self, op: Bin, by: Val) -> Option<(Bin, u16)> {
+        let by = self.small(by)?;
+        let power = || u16::try_from(by.is_power_of_two().then(|| by.trailing_zeros())?).ok();
+        match op {
+            Bin::Shl | Bin::Shr => (by < 16).then_some((op, by)),
+            Bin::Div => Some((Bin::Shr, power()?)),
+            Bin::Mul => Some((Bin::Shl, power()?)),
+            _ => None,
+        }
     }
 
     /// Put the tests and the new step between the header and the old step. Each
@@ -560,6 +654,21 @@ fn renumber(f: &mut Ssa, first: usize, last: usize, count: usize) {
     if let End::Jump(to, _) = &mut f.blocks[last].end {
         *to = BlockId::new(last + 1 + count);
     }
+}
+
+/// The largest result for operands up to `x` and `y`, if it fits 16 bits.
+fn limit(op: Bin, x: u16, y: u16) -> Option<u16> {
+    Some(match op {
+        Bin::Add => x.checked_add(y)?,
+        Bin::Mul => x.checked_mul(y)?,
+        Bin::Shl => x.checked_mul(1 << y)?,
+        Bin::Shr => x >> y,
+        Bin::Sub => x,
+        Bin::Min | Bin::And => x.min(y),
+        Bin::Max => x.max(y),
+        Bin::Or | Bin::Xor => u16::MAX.checked_shr((x | y).leading_zeros()).unwrap_or(0),
+        _ => return None,
+    })
 }
 
 /// The opposite of a comparison of integers.
