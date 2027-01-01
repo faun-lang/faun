@@ -1,0 +1,31 @@
+# run: 0, 1, 2, 13
+
+# The list is filled before the loop that uses its length.
+filled : Nat -> Nat
+filled(n) -> (
+  xs = List.range(n).map(|i| i * i % 7)
+  List.range(3 * n).fold(0, |sum, i|
+    sum * 3 % 1009 + xs.get(i / (xs.size() / 2 + 1)).ok_or(9) + i % (xs.size() + 2)
+  )
+)
+
+# A filter sets the length of its list only at the end.
+filtered : Nat -> Nat
+filtered(n) -> (
+  xs = List.range(n).keep_if(|i| i % 3 != 1)
+  List.range(3 * n).fold(0, |sum, i|
+    sum * 3 % 1009 + xs.get(i / (xs.size() / 2 + 1)).ok_or(9) + i % (xs.size() + 2)
+  )
+)
+
+# Each pass replaces an item or makes the list longer.
+changing : Nat -> List(Nat)
+changing(n) -> List.range(n).fold([1, 2], |xs, i|
+  if i % 4 == 3 then xs.append(xs.size()) else xs.set(i % xs.size(), i * xs.size())
+)
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  host.println!("${filled(n)} ${filtered(n)} ${changing(n)}")
+  host.exit!(0)
+)

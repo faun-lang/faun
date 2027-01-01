@@ -24,6 +24,8 @@ pub(crate) struct Loops {
     above: Vec<u32>,
     /// The lists and records that something writes to.
     written: Vec<Val>,
+    /// The lists whose length something sets.
+    resized: Vec<Val>,
     /// What to use for each value, and the block that defines it.
     values: Vec<(Val, u32)>,
     seen: Expressions,
@@ -149,7 +151,14 @@ impl Loops {
         self.places.clear();
         self.places.resize(f.code.len(), GONE);
         self.written.clear();
-        for &(_, inst) in &f.code {
+        self.resized.clear();
+        let mut headers = Vec::new();
+        for &(v, inst) in &f.code {
+            match inst {
+                Inst::Num(-1) => headers.push(v),
+                Inst::Store(x, at, ..) if headers.contains(&at) => self.resized.push(x),
+                _ => {}
+            }
             if let Inst::Store(x, ..) | Inst::Replace(x, ..) | Inst::StoreBytes(x, ..) = inst
                 && self.written.last() != Some(&x)
             {
@@ -286,16 +295,16 @@ impl Loops {
             matches!(inst, Inst::Num(_)) && (block.params.is_empty() || block.code.len() > 1);
         if !number && !self.often && self.around[wide(here)] == 0 {
             // A traversal computes its bound once, before entering the loop.
-            if matches!(inst, Inst::Length(x) if !self.written.contains(&x)) {
+            if matches!(inst, Inst::Length(x) if !self.resized.contains(&x)) {
                 self.seen.previous(v, inst, f.repr[v.index()]);
             }
             return here;
         }
-        // List construction can change the length. Keep comparisons next to
+        // Making a list can set its length later. Keep comparisons next to
         // their branches so that those can use the flags.
         let earliest = match inst {
             Inst::Num(_) | Inst::Global(_) => 0,
-            Inst::Length(x) if !self.written.contains(&x) => 0,
+            Inst::Length(x) if !self.resized.contains(&x) => 0,
             Inst::Binary(op, ..) if !op.compares() => 0,
             Inst::Read(list, at, 0) => {
                 let Some(start) = self.safe_from(f, here, list, at) else {

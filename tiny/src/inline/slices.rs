@@ -9,7 +9,9 @@ use crate::ssa::{Args, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
 use rustc_hash::FxHashMap;
 
 mod rewrite;
+mod splits;
 mod walk;
+use splits::Split;
 
 /// What a part of a list says besides the list. It can leave out a start at 0 and
 /// an end that is also the end of the list.
@@ -222,9 +224,14 @@ struct Source<'a> {
     /// What its calls so far returned.
     called: Vec<Val>,
     walks: &'a [Option<[usize; 2]>],
+    splits: Vec<Split>,
 }
 
 impl Source<'_> {
+    fn split(&self, list: Val) -> Option<&Split> {
+        self.splits.iter().find(|s| s.list == list)
+    }
+
     fn at(&self, v: Val) -> (usize, Repr) {
         (self.start + v.index(), self.f.repr[v.index()])
     }
@@ -272,6 +279,7 @@ impl Functions {
             parts: &parts,
             fields: &fields,
             kinds: &flow.kinds,
+            splits: vec![],
             ssa: Ssa::default(),
             names: vec![],
             f: old.get(0),
@@ -322,6 +330,7 @@ impl Functions {
             start,
             called: vec![],
             walks,
+            splits: f.splits(),
         };
         if fixed {
             f.blocks[0].params().for_each(|p| from.need(flow, p));
@@ -421,9 +430,16 @@ impl Source<'_> {
         match inst {
             // This tests whether a result is an error or takes the error out.
             Inst::Binary(_, x, _) if self.record(x) => {}
+            Inst::Read(list, ..) if let Some(split) = self.split(list) => {
+                let needs = PART | START | SIZE;
+                flow.cuts.push((self.at(split.text).0, self.at(v).0, needs));
+            }
             // The list keeps any record that this gives.
             Inst::Read(..) if !self.list(v) => self.need(flow, v),
             Inst::Length(_) | Inst::Read(..) => {}
+            Inst::Host(Host::SplitText, _) if let Some(split) = self.split(v) => {
+                self.need(flow, split.separator);
+            }
             Inst::Host(op, args) if cuts(op) && self.list(v) => {
                 let needs = match op {
                     Host::Suffix => PART | START,
