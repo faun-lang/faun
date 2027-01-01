@@ -644,6 +644,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn derive_list(&mut self, derived: Derived, a: Value, b: Value) -> Option<Value> {
+        let [a, b] = [a, b].map(|(v, t)| (v, if t == TEXT { BYTES } else { t }));
         let (n, m) = (self.bound(a.0), self.bound(b.0));
         let zero = self.ssa.int(0);
         if derived == Derived::Equals {
@@ -653,12 +654,41 @@ impl<'a> Front<'a, '_> {
             return Some((result, BOOL));
         }
         let bound = self.ssa.least(n, m);
+        let item = self.item(a.1)?;
+        if integer(self.types.root(item)) {
+            return self.derive_numbers([a, b], [n, m], bound);
+        }
         let start = (self.ssa.int(EQUAL), U64);
         let result = self.derive_items(a, b, bound, start, Self::compare)?;
         let equal = self.ssa.int(EQUAL);
         let test = self.ssa.binary(Bin::Eq, result, equal, BOOL);
         let sizes = self.order_of(n, m);
         Some((self.ssa.select(test, sizes, result, U64), U64))
+    }
+
+    /// Order two lists of numbers by the first that differ, or else by their sizes.
+    fn derive_numbers(&mut self, lists: [Value; 2], sizes: [Val; 2], bound: Val) -> Option<Value> {
+        let [zero, one] = [0, 1].map(|n| self.ssa.int(n));
+        let (header, i) = self.ssa.loop_start(bound, zero, [(bound, U64)]);
+        let [x, y] = lists.map(|list| self.read(list, i));
+        let same = self.equal(x?, y?)?;
+        let yes = self.ssa.start();
+        let next = self.ssa.binary(Bin::Add, i, one, U64);
+        let no = self.ssa.start();
+        let arms = ((yes, [next, bound]), (no, [bound, i]));
+        let step = self.ssa.join(same, arms.0, arms.1, [U64, U64]);
+        self.ssa.loop_jump(header, step, [step + 1]);
+        let at = i + 1;
+        let differ = self.ssa.binary(Bin::Lt, at, bound, BOOL);
+        let yes = self.ssa.start();
+        let [x, y] = lists.map(|list| self.read(list, at));
+        let order = self.compare(x?, y?)?;
+        let no = self.ssa.start();
+        let other = self.order_of(sizes[0], sizes[1]);
+        Some((
+            self.ssa.join(differ, (yes, [order]), (no, [other]), [U64]),
+            U64,
+        ))
     }
 
     /// Compare the items of two lists until some differ.
@@ -670,13 +700,12 @@ impl<'a> Front<'a, '_> {
         start: Value,
         compare: impl Fn(&mut Self, Value, Value) -> Option<Val>,
     ) -> Option<Val> {
-        let as_list = |(v, t): Value| (v, if t == TEXT { BYTES } else { t });
         let zero = self.ssa.int(0);
         let one = self.ssa.int(1);
         let (header, i) = self.ssa.loop_start(bound, zero, [start]);
         let known = self.known.len();
-        let left = self.read(as_list(a), i)?;
-        let right = self.read(as_list(b), i)?;
+        let left = self.read(a, i)?;
+        let right = self.read(b, i)?;
         let result = compare(self, left, right)?;
         self.known.truncate(known);
         let same = self.ssa.binary(Bin::Eq, result, one, BOOL);
