@@ -165,8 +165,11 @@ impl Code {
         let home = self.homes.read(v, 0);
         let end = self.position();
         let value = home.register().unwrap_or(RESULT);
+        let kind = self.homes.renew_kind.take();
         let tests = if STRESS {
             [self.back(None), 0]
+        } else if let Some(header) = kind {
+            [self.unless_header(value, header), 0]
         } else {
             let children = FIELDS & !u32::from(taken);
             let bits = (0xbf00_0000 | children).cast_signed();
@@ -194,12 +197,20 @@ impl Code {
         let operands = [Loc::Reg(value), Loc::Num(taken.into()), Loc::None];
         let more = i32::from(words) << 16 | i32::from(kept);
         self.leave_with(Host::Renew, operands, home, end, &tests, more);
+        if let Some(header) = kind {
+            self.slow.last_mut().unwrap().kind = header;
+        }
+    }
+
+    pub(super) fn kind(mask: usize, fields: usize, tag: usize) -> i32 {
+        u32::try_from((RECORD | fields) << 24 | tag << 16 | mask)
+            .unwrap()
+            .cast_signed()
     }
 
     /// Write the kind of a private record with at most 16 fields.
     pub(super) fn describe(&mut self, record: u8, mask: usize, fields: usize, tag: usize) {
-        let kind = u32::try_from((RECORD | fields) << 24 | tag << 16 | mask).unwrap();
-        let kind = Loc::Num(kind.cast_signed());
+        let kind = Loc::Num(Self::kind(mask, fields, tag));
         self.write_item(kind, Self::memory_at(record, KIND), 4);
     }
 

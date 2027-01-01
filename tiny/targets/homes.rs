@@ -118,6 +118,8 @@ pub(super) struct Homes {
     /// The registers that the function has written.
     pub(super) written: Mask,
     pub(super) frame: i32,
+    /// Header of the next refill in this block.
+    pub(super) renew_kind: Option<i32>,
     arity: usize,
     calls: Vec<Call>,
     /// The loops that start above that point, by their last block.
@@ -254,6 +256,7 @@ impl Homes {
     /// Start at the end of a function. Constants need no register. `changes` gives
     /// the registers that an instruction changes if it's a call.
     pub(super) fn begin(&mut self, f: &Ssa, changes: impl Fn(&Self, Inst) -> Mask) {
+        self.renew_kind = None;
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
             ty: ty.unborrowed(),

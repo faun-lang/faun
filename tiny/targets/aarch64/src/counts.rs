@@ -27,6 +27,14 @@ impl Code {
         self.memory(LOAD_HALF, X0, base, KIND);
     }
 
+    pub(super) fn unless_header(&mut self, base: u8, kind: i32) -> usize {
+        let test = self.back(Some(EQUAL ^ 1));
+        self.op(SUBS, ZERO, X16, X17);
+        self.number(X17, i64::from(kind) << 32 | 1);
+        self.memory(LOAD, X16, base, COUNT);
+        test
+    }
+
     /// Jump away unless these bits of a kind have this value.
     pub(super) fn unless_kind(&mut self, base: u8, bits: i32, value: i32) -> usize {
         let test = self.back(Some(EQUAL ^ 1));

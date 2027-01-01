@@ -18,6 +18,13 @@ impl Code {
         self.encode(0x40, 0xf7, 0, Rm::Mem(base, KIND));
     }
 
+    pub(super) fn unless_header(&mut self, base: u8, kind: i32) -> usize {
+        let test = self.back(Some(EQUAL ^ 1));
+        self.op(0x3b, R14, Rm::Mem(base, COUNT));
+        self.number(R14, i64::from(kind) << 32 | 1);
+        test
+    }
+
     /// Jump away unless these bits of a kind have this value.
     pub(super) fn unless_kind(&mut self, base: u8, bits: i32, value: i32) -> usize {
         let test = self.back(Some(EQUAL ^ 1));

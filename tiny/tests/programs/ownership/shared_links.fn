@@ -1,0 +1,20 @@
+# run: 0, 1, 2, 9, 300
+Chain : [End, Old(U32, Chain), New(U32, Chain)]
+
+refresh : Chain -> Chain
+refresh(End) -> End
+refresh(Old(x, tail)) -> New(x, refresh(tail))
+refresh(New(x, tail)) -> New(x, refresh(tail))
+
+score : Chain -> Nat
+score(End) -> 0
+score(Old(x, tail)) -> x.to_nat() + score(tail)
+score(New(x, tail)) -> 1 + x.to_nat() + score(tail)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  chain = List.range(n).fold(End, |tail, i| Old(U32.wrap(i), tail))
+  copy = refresh(chain)
+  changed = refresh(Old(1, New(2, copy)))
+  "${score(chain)} ${score(changed)}"
+))

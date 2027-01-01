@@ -18,6 +18,8 @@ const LARGE: usize = 64;
 /// A call after the function, reached when the inline operation fails.
 pub(super) struct Slow {
     callee: Callee,
+    /// For a renewed record, the kind to write after allocating fresh storage.
+    pub(super) kind: i32,
     operands: [Loc; 3],
     /// With no destination, the call sets the flags.
     to: Loc,
@@ -109,7 +111,8 @@ impl Code {
             Inst::Field(base, i) => self.load_field(value, base, self.place(base, value, i)),
             Inst::Move(x) => self.pass(x, home),
             Inst::Length(base) => self.load_field(value, base, (0, 8)),
-            Inst::Record(_) | Inst::Refill(..) | Inst::Space(_) => self.record(f, inst, value),
+            Inst::Space(words) => self.space(value, usize::from(words) - self.tags(value)),
+            Inst::Record(_) | Inst::Refill(..) => self.record(f, inst, value, &code[..index]),
             Inst::Numeral(first, end) | Inst::Literal(first, end) => {
                 let words = &f.literals[wide(first)..wide(end)];
                 self.literal(value, inst, words);
@@ -429,9 +432,8 @@ impl Code {
 
     /// Make a record, in new memory or in that of an old one, which can have some of
     /// the fields already.
-    fn record(&mut self, f: &Ssa, inst: Inst, v: Val) {
+    fn record(&mut self, f: &Ssa, inst: Inst, v: Val, before: Insts<'_>) {
         let (old, fields, kept) = match inst {
-            Inst::Space(words) => return self.space(v, usize::from(words) - self.tags(v)),
             Inst::Record(fields) => (None, f.args(fields), 0),
             Inst::Refill(args, kept) => (Some(f.args(args)[0]), &f.args(args)[1..], kept),
             _ => unreachable!(),
@@ -465,11 +467,51 @@ impl Code {
         }
         let tag = tag.first().map_or(0, |&x| self.known_tag(to, x));
         if let Some(old) = old {
-            self.describe(to, mask, fields.len(), tag);
+            if !self.same_header(before, f, inst, mask, fields, tag) {
+                self.describe(to, mask, fields.len(), tag);
+            }
             self.bring(old, RESULT);
         } else {
             self.allocate(mask, fields.len(), tag);
         }
+    }
+
+    /// When a record keeps its plain fields and gives up all its children,
+    /// one comparison can check its whole header. Only the slow path writes it.
+    fn same_header(
+        &mut self,
+        before: Insts<'_>,
+        f: &Ssa,
+        inst: Inst,
+        mask: usize,
+        fields: &[Val],
+        tag: usize,
+    ) -> bool {
+        let Inst::Refill(args, kept) = inst else {
+            return false;
+        };
+        let old = f.args(args)[0];
+        let last = before.iter().rev().find(|c| {
+            !matches!(
+                c.1,
+                Inst::Num(_) | Inst::Field(..) | Inst::Binary(..) | Inst::Effect(Host::Drop, _)
+            )
+        });
+        let Some(&(_, Inst::Renew(x, taken, ..))) = last else {
+            return false;
+        };
+        let tags = self.tags(x);
+        let all = (1 << fields.len()) - 1;
+        if x != old
+            || tag == 0
+            || mask != usize::from(taken >> tags)
+            || mask | usize::from(kept >> tags) != all
+            || !fields.iter().all(|&v| self.homes.small(v))
+        {
+            return false;
+        }
+        self.homes.renew_kind = Some(Self::kind(mask, fields.len(), tag));
+        true
     }
 
     /// Note which fields of a new record have a large number.
@@ -864,6 +906,7 @@ impl Code {
             *to = narrow(test);
         }
         self.slow.push(Slow {
+            kind: 0,
             callee: routine.into(),
             operands,
             to,
@@ -885,6 +928,13 @@ impl Code {
         let saved = self.kept(path.live) & changed & !result | self.saved(0);
         self.copy(path.to, Loc::Reg(RESULT));
         self.restore(saved);
+        if path.kind != 0 {
+            self.write_item(
+                Loc::Num(path.kind),
+                Self::memory_at(RESULT, super::memory::KIND),
+                4,
+            );
+        }
         self.call(path.callee);
         for (to, from) in REGS.into_iter().zip(path.operands) {
             if from != Loc::None {
