@@ -121,6 +121,11 @@ cold fn fresh_array(count, size) {
     return value;
 }
 
+# Space after each mapping, so that lists start at different distances from a
+# multiple of 1 MiB, and then from a page. A processor can mistake a read for one
+# of a recent write at the same distance, which slows a loop from list to list.
+const SKEW = 65536;
+
 fn large_array(count, size) {
     bits = log((size - 1) | (PAGE / 2)) + 1;
     size = 1 << bits;
@@ -131,7 +136,8 @@ fn large_array(count, size) {
         if value { store(head, load(value - 8)); } else { value = reclaim(head); }
     }
     if !value {
-        value = map_heap(size) + 16;
+        value = map_heap(size + SKEW);
+        value = value + (value >> 16 & 31) * 128 + 16;
         store(value - 16, size);
     }
     store(value - 8, 1);
@@ -157,7 +163,7 @@ cold fn discard_large(value) {
         size = load(slot);
     }
     if STRESS { fill(slot + 16, 0xdead, (size - 16) >> 3); }
-    if size > (1 << KEEP_LOG) { return unmap(slot, size); }
+    if size > (1 << KEEP_LOG) { return unmap(slot & -PAGE, size + SKEW); }
     head = heap + SLOTS + size;
     if size > SMALL_MAX { head = heap + LARGE + ctz(size) * 8; }
     store(slot + 8, load(head));

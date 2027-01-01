@@ -1182,6 +1182,8 @@ touches take no memory. Mappings above 32 MiB go back to the operating
 system. On Linux, `map_heap` asks for huge pages of 2 MiB, which avoid most page
 faults. If the first one of a mapping isn't there, the program stops asking,
 because Linux would look for room again each time.
+Each mapping has 64 KiB to spare, so that large lists don't all start at the same
+distance from a multiple of 1 MiB. Without that, Blur took twice as long.
 Building with `TINY_STRESS=1` overwrites discarded payloads.
 
 ### Item sizes
