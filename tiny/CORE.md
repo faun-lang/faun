@@ -1415,9 +1415,15 @@ matching items then needs no checks.
 Most programs take the size of their problem from an argument, which could be any
 number. If `main` first makes a list of at least that many items, it can't go on with
 a number above `2^40`. The pass then has the program read the argument with `arg_size`,
-which ends the program there, so the number is small in the rest of it. The list
+which ends the program there, so the number is small in the rest of it. If the list has
+`n * n` items, such as an image `n` across, `arg_side` ends the program at `2^20`. The list
 can also come from the start of a function that `main` calls. Nothing that others can
 see may come before it.
+
+The same limit bounds the length of every list, and a counter that a loop tests against
+one. Another counter that starts at 0 and goes up by at most 1 in each pass, such as the row
+of a pixel, can't get ahead of that one. `row * width + column` then needs no checks,
+and the program needs no second copy of the loop for small images.
 
 The emitter also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because

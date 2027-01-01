@@ -190,6 +190,11 @@ impl Range {
     pub const ANY: Self = Self::new(i64::MIN, i64::MAX);
     /// A length or an index, which the address space limits.
     pub const INDEX: Self = Self::new(0, (1 << 48) - 1);
+    /// A length. The program ends if it asks for a list of `2^40` items. Its space
+    /// can have room for up to twice as many, which it can grow into.
+    pub(crate) const LENGTH: Self = Self::new(0, 1 << 41);
+    /// A number whose square is a length that the program asked for.
+    pub(crate) const SIDE: Self = Self::new(0, (1 << 20) - 1);
 
     #[must_use]
     pub const fn new(min: i64, max: i64) -> Self {
@@ -392,8 +397,10 @@ fn again(
 ) {
     for &(v, inst) in blocks.flat_map(|i| &f.code[f.blocks[i].range()]) {
         if matches!(inst, Inst::Binary(..))
-            && !all[v.index()].small()
+            && let old = all[v.index()]
             && let Some(range) = computed(f, all, v, inst, None, globals, stored)
+            && range.min >= old.min
+            && range.max <= old.max
         {
             all[v.index()] = range;
         }
@@ -441,6 +448,7 @@ fn contents(f: &Ssa) -> Range {
 /// to the list, computes it and does nothing else that others can see. The same
 /// goes for `n` if the size is `n * n`.
 fn size(f: &Ssa, all: &mut [Range], block: usize, code: &[(Val, Inst)], mut v: Val) {
+    let mut range = Range::LENGTH;
     let large = |all: &[Range], v: Val| {
         f.repr[v.index()].unborrowed() == Repr::NAT && !all[v.index()].small()
     };
@@ -451,16 +459,18 @@ fn size(f: &Ssa, all: &mut [Range], block: usize, code: &[(Val, Inst)], mut v: V
         match inst {
             Inst::Call(..) => return,
             Inst::Host(op, _) if op != Host::Array => return,
-            _ if x == v => all[v.index()] = Range::INDEX,
+            _ if x == v => all[v.index()] = range,
             _ => continue,
         }
         match inst {
-            Inst::Binary(Bin::Mul, a, b) if a == b => v = a,
+            Inst::Binary(Bin::Mul, a, b) if a == b && range == Range::LENGTH => {
+                (v, range) = (a, Range::SIDE);
+            }
             _ => return,
         }
     }
     if block == 0 && v.index() < f.arity() && large(all, v) {
-        all[v.index()] = Range::INDEX;
+        all[v.index()] = range;
     }
 }
 
@@ -482,6 +492,7 @@ fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) 
         return false;
     };
     let mut found = false;
+    let passes = passes(f, all, header..last + 1, args, init);
     for ((p, &x), &first) in f.blocks[header]
         .params()
         .zip(f.args(args))
@@ -494,7 +505,7 @@ fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) 
                 && let Some(next) = replaced(f, all, header..last + 1, p, x, &mut walk)
             {
                 let mut range = first.join(next);
-                let (_, step) = walk;
+                let step = COUNT * walk.1.min(1);
                 range.max = range.max.saturating_add(step);
                 if f.repr[p.index()] == Repr::INT {
                     range.min = range.min.saturating_sub(step);
@@ -504,9 +515,47 @@ fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) 
                     found |= f.repr[p.index()] == Repr::NAT;
                 }
             }
+        } else if let Some((counter, passes)) = passes
+            && p != counter
+            && f.repr[p.index()] == Repr::WORD
+            && all[first.index()] == ZERO
+            && let mut walk = (32, 0)
+            && let Some(next) = replaced(f, all, header..last + 1, p, x, &mut walk)
+            && walk.1 <= 1
+            && next.max <= 0
+        {
+            // It can't get ahead of the counter.
+            (all[p.index()], found) = (passes, true);
         }
     }
     found
+}
+
+const ZERO: Range = Range::new(0, 0);
+
+/// The counter of a loop that goes up by 1 from 0 to a length, and its bounds.
+fn passes(
+    f: &Ssa,
+    all: &[Range],
+    blocks: std::ops::Range<usize>,
+    args: Args,
+    init: Args,
+) -> Option<(Val, Range)> {
+    let header = &f.blocks[blocks.start];
+    let (Bin::Lt, p, by, yes, no) = header.test(&f.code)? else {
+        return None;
+    };
+    let i = header.params().position(|x| x == p)?;
+    let Inst::Binary(Bin::Add, from, step) = f.earlier(f.args(args)[i])? else {
+        return None;
+    };
+    let counts = from == p
+        && all[step.index()] == Range::new(1, 1)
+        && all[f.args(init)[i].index()] == ZERO
+        && blocks.contains(&yes.index())
+        && !blocks.contains(&no.index())
+        && limits(f, all, p, by);
+    counts.then(|| (p, Range::new(0, all[by.index()].max)))
 }
 
 /// How far a loop can move a number that changes by less than 2^8 in each step. It
@@ -515,7 +564,7 @@ const COUNT: i64 = 1 << 57;
 
 /// The bounds of the small numbers that `x` can be, if it's always `p`, one of those
 /// or one step from them. `p` belongs to the loop of these `blocks`. Look at up to
-/// `walk.0` jumps and steps, and set `walk.1` to how far the steps can lead.
+/// `walk.0` jumps and steps, and add to `walk.1` how far the steps lead in one pass.
 fn replaced(
     f: &Ssa,
     all: &[Range],
@@ -527,19 +576,29 @@ fn replaced(
     if x == p {
         return Some(Range::NONE);
     }
-    let range = operand(f, all, x);
+    let word = f.repr[p.index()] == Repr::WORD;
+    let range = if word {
+        all[x.index()]
+    } else {
+        operand(f, all, x)
+    };
     if range.small() {
         return Some(range);
     }
     if let Some(Inst::Binary(op @ (Bin::Add | Bin::Sub), a, b)) = f.earlier(x) {
         let near = |v: Val| operand(f, all, v).bits() <= 8;
-        let from = match op {
-            _ if near(b) => a,
-            Bin::Add if near(a) => b,
+        let (from, by) = match op {
+            _ if near(b) => (a, b),
+            Bin::Add if near(a) => (b, a),
             _ => return None,
         };
+        let by = operand(f, all, by);
+        // A word below zero would wrap around.
+        if word && (op == Bin::Sub || by.min < 0) {
+            return None;
+        }
         walk.0 = walk.0.checked_sub(1)?;
-        walk.1 = COUNT;
+        walk.1 += by.max.max(-by.min);
         return replaced(f, all, blocks, p, from, walk);
     }
     let params = |i: usize| f.blocks[i].params();
@@ -588,7 +647,8 @@ fn computed(
     let open = |x: Val| ty.exact() && all[x.index()] == Range::ANY;
     Some(match inst {
         Inst::Num(n) => constant(n, ty),
-        Inst::Length(_) | Inst::Host(Host::ArgSize, _) => Range::INDEX,
+        Inst::Length(_) | Inst::Host(Host::ArgSize, _) => Range::LENGTH,
+        Inst::Host(Host::ArgSide, _) => Range::SIDE,
         Inst::Global(slot) if ty.number() || ty.pointer() => *globals.get(usize::from(slot) - 1)?,
         Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
             if open(x) && matches!(f.repr[x.index()].ty(), NATS | NUMS) =>

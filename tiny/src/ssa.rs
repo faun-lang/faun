@@ -887,6 +887,7 @@ routines! {
     EqualPart(ANY, INDEX, INDEX, ANY) -> BOOL,
     ArgNat(INDEX, NAT) -> NAT,
     ArgSize(INDEX, NAT) -> NAT,
+    ArgSide(INDEX, NAT) -> NAT,
     PrintWord(U64) -> U64,
     PrintInt(INT) -> U64,
     PrintFixed(F64, INDEX) -> U64,
