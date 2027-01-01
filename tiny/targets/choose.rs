@@ -101,6 +101,18 @@ impl Code {
                 .all(|&v| !self.homes.double(v) && !self.homes.vector(v) && small(v))
     }
 
+    /// Load the operands of a comparison that an arm also reads. They can't stay in memory.
+    fn share_items(&mut self, f: &Ssa, head: usize, operands: [Val; 2]) {
+        let arms = [head + 1, head + 2].map(|arm| f.blocks[arm].range());
+        for &(_, inst) in arms.iter().flat_map(|arm| &f.code[arm.clone()]) {
+            inst.inputs(&f.operands, |v| {
+                if operands.contains(&v) {
+                    self.homes.read(v, 0);
+                }
+            });
+        }
+    }
+
     /// End a block by choosing. Give back the code that comes before.
     pub(super) fn choose<'a>(
         &mut self,
@@ -120,20 +132,18 @@ impl Code {
             self.jump(None, self.labels[to.index()]);
         }
         let near = self.homes.loc(result).register().unwrap_or(0);
+        // Both values are there before the comparison, so neither can replace a variable of
+        // a loop that the comparison reads.
+        let operands = self.fused(code, test).map_or([test; 2], |(_, vs, _)| vs);
+        for v in operands {
+            self.homes.occupy(self.homes.loc(v));
+        }
         let [a, b] = choice.values.map(|v| self.homes.read(v, near));
         let r = self.output(result);
         self.give(result, r);
         let before = if let Some((cc, [x, y], before)) = self.fused(code, test) {
             self.pick(cc, r, a, b);
-            // An item that an arm also reads can't stay in memory.
-            let arms = [head + 1, head + 2].map(|arm| f.blocks[arm].range());
-            for &(_, inst) in arms.iter().flat_map(|arm| &f.code[arm.clone()]) {
-                inst.inputs(&f.operands, |v| {
-                    if v == x || v == y {
-                        self.homes.read(v, 0);
-                    }
-                });
-            }
+            self.share_items(f, head, [x, y]);
             self.set_flags(before, x, y)
         } else {
             self.pick(EQUAL ^ 1, r, a, b);

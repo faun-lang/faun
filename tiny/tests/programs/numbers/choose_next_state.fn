@@ -1,0 +1,11 @@
+# The next state of a loop comes from comparing the last one and computing with it.
+main!(host) -> (
+  n = host.args!().size()
+  ones = List.range(n * 3).map(|i| U64.wrap(1 + i % 2))
+  first = ones.fold(U64.wrap(0), |sum, x| x.distance(sum))
+  second = ones.fold(U64.wrap(9), |sum, x| if x < sum then sum - x else x - sum)
+  third = n.times(U64.wrap(0), |sum| sum.distance(1))
+  fourth = ones.fold(U32.wrap(5), |sum, _| if sum > 3 then 3 - sum else sum - 3)
+  host.println!("${first} ${second} ${third} ${fourth}")
+  host.exit!(0)
+)

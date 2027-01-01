@@ -1,0 +1,9 @@
+# A join passes its value on, and code further down reads the value from the join too.
+main!(host) -> (
+  n = host.args!().size()
+  m = n.times(3, |v| v)
+  a = 7.max(2)
+  b = [U32.wrap(0)].fold(a, |v, _| v)
+  host.println!("${m} ${a} ${b}")
+  host.exit!(0)
+)

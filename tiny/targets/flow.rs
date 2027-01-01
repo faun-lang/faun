@@ -2,7 +2,7 @@
 //! stack frame and register moves.
 use super::{ARGS, Code, DOUBLES, EQUAL, FRAMED, Homes, Insts, Loc, Mask, REGS, RESULTS, WORDS};
 use crate::runtime::{Callee, Op};
-use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val, narrow, wide};
+use faun_tiny::ssa::{Bin, Block, BlockId, End, Host, Inst, Repr, Ssa, Val, narrow, wide};
 
 /// A loop, from its last block until its header is written.
 pub(super) struct Loop {
@@ -207,16 +207,33 @@ impl Code {
         self.choice = None;
     }
 
+    /// Whether a block only forwards its values. Code after the next block can
+    /// still read one of them, which then has a register already.
+    fn forwards(&self, f: &Ssa, block: &Block) -> bool {
+        f.forwards(block) && block.params().all(|p| self.homes.loc(p) == Loc::None)
+    }
+
+    /// Follow joins that only forward their values.
+    fn past_joins(&self, f: &Ssa, mut target: BlockId) -> BlockId {
+        loop {
+            let block = &f.blocks[target.index()];
+            match block.end {
+                End::Jump(next, _) if next > target && self.forwards(f, block) => target = next,
+                _ => return target,
+            }
+        }
+    }
+
     /// Whether jumps skip a block, because it only forwards its values.
     fn skips(&self, f: &Ssa, index: usize) -> bool {
         let block = &f.blocks[index];
-        f.forwards(block)
+        self.forwards(f, block)
             && match block.end {
                 // Only a branch can go to a block without parameters. The code
                 // that follows then has to be what the block jumps to.
                 End::Jump(to, _) => {
                     to.index() > index
-                        && (!block.params.is_empty() || self.falls_through(destination(f, to)))
+                        && (!block.params.is_empty() || self.falls_through(self.past_joins(f, to)))
                 }
                 _ => true,
             }
@@ -228,7 +245,7 @@ impl Code {
         if passes {
             self.labels[index] = self.position();
             if let End::Jump(to, _) = f.blocks[index].end {
-                self.needs[index] = self.needs[destination(f, to).index()];
+                self.needs[index] = self.needs[self.past_joins(f, to).index()];
             } else {
                 self.needs[index] = 0;
             }
@@ -242,7 +259,7 @@ impl Code {
         let Some((test, yes, no)) = question(f, index) else {
             return false;
         };
-        let [yes, no] = [yes, no].map(BlockId::index);
+        let [yes, no] = [yes, self.past_joins(f, no)].map(BlockId::index);
         let skip = self.homes.loc(test) == Loc::None
             && ![yes, no].iter().any(|&to| self.labels[to] == AWAY);
         if skip {
@@ -259,7 +276,7 @@ impl Code {
         let before = &f.blocks[index - 1];
         // A number compared with a word is an index, and the word a length.
         if let End::Jump(to, args) = block.end
-            && let to = destination(f, to)
+            && let to = self.past_joins(f, to)
             && to.index() > index
             && let Some(p) = f.blocks[to.index()].params().next()
             && self.homes.loc(p) != Loc::None
@@ -308,7 +325,7 @@ impl Code {
         let End::Branch(_, _, exit) = f.blocks[header].end else {
             return None;
         };
-        let exit = destination(f, exit).index();
+        let exit = self.past_joins(f, exit).index();
         let mut params = f.blocks[header].params();
         let ends = values[params.position(|p| p == count)?] == bound;
         if !ends || self.labels[exit] == AWAY {
@@ -377,12 +394,12 @@ impl Code {
         self.homes.live = match block.end {
             End::Return(_) => 0,
             End::Branch(_, yes, no) => {
-                self.needs[yes.index()] | self.needs[destination(f, no).index()]
+                self.needs[yes.index()] | self.needs[self.past_joins(f, no).index()]
             }
             End::Jump(to, _) if to.index() < index => {
-                self.needs[destination(f, BlockId::new(index + 1)).index()]
+                self.needs[self.past_joins(f, BlockId::new(index + 1)).index()]
             }
-            End::Jump(to, _) => self.needs[destination(f, to).index()],
+            End::Jump(to, _) => self.needs[self.past_joins(f, to).index()],
         };
         self.homes.bound(narrow(index));
         let vector = |c: &(Val, Inst)| c.0 != Val::NONE && self.homes.vector(c.0);
@@ -398,8 +415,8 @@ impl Code {
             }
             End::Branch(test, yes, no) => self
                 .compare_fields(f, code, test, yes, no)
-                .unwrap_or_else(|| self.branch(code, test, yes, destination(f, no))),
-            End::Jump(to, args) => self.leap(f, index, code, destination(f, to), f.args(args)),
+                .unwrap_or_else(|| self.branch(code, test, yes, self.past_joins(f, no))),
+            End::Jump(to, args) => self.leap(f, index, code, self.past_joins(f, to), f.args(args)),
         };
         for i in (0..code.len()).rev() {
             self.homes.reach(block.range().start + i);
@@ -427,7 +444,7 @@ impl Code {
             && !matches!(self.homes.loc(values[0]), Loc::Num(_))
             && self.labels[yes.index()] != AWAY
         {
-            return self.branch(code, values[0], yes, no);
+            return self.branch(code, values[0], yes, self.past_joins(f, no));
         }
         self.edge(f, index, to, values);
         code
@@ -650,7 +667,7 @@ impl Code {
             }
             _ => return None,
         };
-        let dest = if taken { yes } else { destination(f, no) };
+        let dest = if taken { yes } else { self.past_joins(f, no) };
         (self.labels[dest.index()] != AWAY).then_some(dest)
     }
 
@@ -837,7 +854,7 @@ fn question(f: &Ssa, index: usize) -> Option<(Val, BlockId, BlockId)> {
     let block = &f.blocks[index];
     match block.end {
         End::Branch(test, yes, no) if block.code.is_empty() && block.params().eq([test]) => {
-            Some((test, yes, destination(f, no)))
+            Some((test, yes, no))
         }
         _ => None,
     }
@@ -846,17 +863,6 @@ fn question(f: &Ssa, index: usize) -> Option<(Val, BlockId, BlockId)> {
 /// Whether a block only branches on its parameter.
 pub(super) fn asks(f: &Ssa, block: BlockId) -> bool {
     question(f, block.index()).is_some()
-}
-
-// Follow joins that only forward their values.
-fn destination(f: &Ssa, mut target: BlockId) -> BlockId {
-    loop {
-        let block = &f.blocks[target.index()];
-        match block.end {
-            End::Jump(next, _) if next > target && f.forwards(block) => target = next,
-            _ => return target,
-        }
-    }
 }
 
 impl Code {
@@ -920,7 +926,7 @@ fn large_arm(f: &Ssa, id: usize) -> Option<(usize, usize)> {
             (yes.index() == i + 1 && no.index() > i + 1 + n / 2).then_some((i + 1, no.index()))
         })?;
     // Some empty jumps to the other arm can precede its first block.
-    let returns = |b: &faun_tiny::ssa::Block| matches!(b.end, End::Jump(t,_) if t.index() + 1 == n);
+    let returns = |b: &Block| matches!(b.end, End::Jump(t,_) if t.index() + 1 == n);
     let end = start + f.blocks[start..no].iter().rposition(returns)? + 1;
     let arm = start..end;
     if f.code
