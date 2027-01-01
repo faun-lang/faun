@@ -1410,7 +1410,14 @@ whole between that field and a list. The choice depends only on the declaration,
 the front end makes it before inference ends. `Builder::resolve` finds which words
 hold pointers once the arguments of the type are known.
 
-`Read` and `Store` access one word, so reading an item doesn't allocate, and `update`
+A list with no pointer fields can use less space. Before inlining, the same
+bounds that check arithmetic give the largest unsigned number stored in any
+field. A field takes one, two or four bytes if every store fits. Otherwise
+it takes a word. All such lists with the same field count agree, so passing
+a list to a function or returning it never needs a conversion. For example,
+three `U8` fields can take three bytes per item.
+
+`Read` and `Store` access one field, so reading an item doesn't allocate, and `update`
 writes only the words that change. An arm of a match reads the fields that it
 uses. A record needs an allocation only where something asks for its
 address, such as a call that can't take its fields. The kind of a list says how many

@@ -186,6 +186,9 @@ impl Source {
 #[derive(Default)]
 struct Lengths {
     contents: Contents,
+    // All lists of the same shape have to agree, across calls and joins.
+    widths: [u8; 8],
+    stores: Vec<(usize, Val)>,
     sizes: Vec<Size>,
     fields: Vec<(u32, Val)>,
     sources: Vec<(Val, Source)>,
@@ -443,6 +446,26 @@ impl Lengths {
         }
     }
 
+    /// A list of plain records can use smaller fields if every write fits.
+    /// Let a copy keep its source's layout. Other producers need a whole word.
+    fn layout(&mut self, f: Body<'_>, base: usize, list: Repr, op: Inst) {
+        let fields = usize::from(list.stride() / 8);
+        match op {
+            Inst::Host(host, _) if copies(host) => return,
+            Inst::Literal(start, end) if start == end => return,
+            Inst::Store(_, _, x, _) => {
+                let ty = f.repr[x.index()];
+                let n = self.sizes[base + x.index()];
+                if ty.wraps() || ty == Repr::NAT || ty == Repr::NUMERAL && matches!(n, Known(_)) {
+                    self.stores.push((fields, x + base));
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.widths[fields] = 8;
+    }
+
     fn write(&mut self, f: Body<'_>, base: usize, code: usize, at: usize) {
         let (v, inst) = f.code[at];
         let list = match inst {
@@ -452,6 +475,9 @@ impl Lengths {
         };
         let list = f.repr[list.index()];
         let kind = list.ty();
+        if list.packed() && list.pointers() == 0 {
+            self.layout(f, base, list, inst);
+        }
         if !list.packed() && !matches!(payload(kind).unwrap_or(kind), NATS | NUMS) {
             return;
         }
@@ -748,6 +774,16 @@ impl Functions {
                 .contents
                 .most
                 .extend(fields.iter().copied().map(Size::most));
+            for (fields, x) in lengths.stores {
+                let bytes = match lengths.sizes[x.index()].most() {
+                    0..=0xff => 1,
+                    0x100..=0xffff => 2,
+                    0x1_0000..=0xffff_ffff => 4,
+                    _ => 8,
+                };
+                lengths.widths[fields] = lengths.widths[fields].max(bytes);
+            }
+            self.share.width = lengths.widths;
             self.share.contents = lengths.contents;
             self.out.fields = lengths.fields;
             self.out.bounds = lengths.sizes;

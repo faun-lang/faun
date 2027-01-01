@@ -97,7 +97,7 @@ fn pin(ssa: &mut Ssa) {
 fn words(ssa: &Ssa, list: Val) -> i64 {
     let repr = ssa.repr[list.index()];
     if repr.packed() {
-        i64::from(repr.stride() / 8)
+        i64::from(repr.stride() / repr.unit())
     } else {
         1
     }
@@ -240,6 +240,8 @@ impl Inst {
 pub(crate) struct Program {
     /// A bound shared by every list of naturals in this program.
     pub(crate) contents: crate::range::Contents,
+    /// The bytes per field in each pointer-free list, by field count.
+    pub(crate) width: [u8; 8],
     borrowed: Vec<Option<u64>>,
     /// The bounds of what each function returns.
     results: Vec<Results>,
@@ -406,6 +408,9 @@ impl Program {
             ssa.ranges[v.index()] = ssa.ranges[p.index()];
         }
         for (repr, range) in ssa.repr.iter_mut().zip(&ssa.ranges) {
+            if repr.packed() && repr.pointers() == 0 {
+                repr.compact(self.width[usize::from(repr.stride() / 8)]);
+            }
             if range.small() && repr.number() {
                 *repr = repr.borrowed();
             }

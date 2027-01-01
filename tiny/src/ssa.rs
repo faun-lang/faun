@@ -107,6 +107,11 @@ impl Default for Repr {
     }
 }
 
+// Immediately above the packed types. Three bits for the field count,
+// then two for log2(bytes per field). There is no pointer mask.
+const COMPACT: u16 = 0x7c00;
+const _: () = assert!(END_PACKED < 0x7c00 && LAST < 0x7c00);
+
 impl Repr {
     pub const BOOL: Self = Self::of(BOOL);
     pub const U8: Self = Self::of(U8);
@@ -144,7 +149,12 @@ impl Repr {
     }
 
     pub(crate) fn ty(self) -> Ty {
-        (self.0 & 0x7fff).into()
+        let t = self.0 & 0x7fff;
+        if t & 0x7fe0 == COMPACT {
+            PACKED + u32::from(t & 7)
+        } else {
+            t.into()
+        }
     }
 
     /// The image owns a literal. The caller owns a borrowed parameter.
@@ -217,16 +227,40 @@ impl Repr {
         (PACKED..=END_PACKED).contains(&self.ty())
     }
 
-    /// How many bytes an item takes in this list.
+    /// All fields of a packed item have the same width.
+    pub(crate) fn compact(&mut self, bytes: u8) {
+        let scale = match bytes {
+            1 => 0,
+            2 => 1,
+            4 => 2,
+            _ => return,
+        };
+        self.0 = (self.0 & 0x8007) | COMPACT | scale << 3;
+    }
+
+    /// The size of an indexed field, or of a scalar list item.
     #[must_use]
-    pub fn stride(self) -> u8 {
+    pub fn unit(self) -> u8 {
+        let t = self.0 & 0x7fff;
+        if t & 0x7fe0 == COMPACT {
+            return 1 << (t >> 3 & 3);
+        }
         let ty = self.ty();
         match payload(ty).unwrap_or(ty) {
             FLAGS | BYTES | TEXT => 1,
             SHORTS => 2,
             HALVES => 4,
-            PACKED..=END_PACKED => (self.0.to_le_bytes()[0] & 7) * 8,
             _ => 8,
+        }
+    }
+
+    /// How many bytes an item takes in this list.
+    #[must_use]
+    pub fn stride(self) -> u8 {
+        if self.packed() {
+            (self.0.to_le_bytes()[0] & 7) * self.unit()
+        } else {
+            self.unit()
         }
     }
 

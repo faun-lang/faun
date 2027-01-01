@@ -2776,6 +2776,23 @@ fn write_over_a_list_that_only_the_loop_needs() {
 }
 
 #[test]
+fn size_fields_for_every_write_before_inlining() {
+    let pixels = include_str!("../tests/programs/records/compact_fields.fn");
+    for (width, stride) in [("U8", 3), ("U16", 6), ("U32", 12), ("U64", 24)] {
+        let text = pixels.replace("U8", width);
+        let program = build("main.fn", &text).unwrap();
+        let lists = program
+            .functions
+            .values()
+            .flat_map(|f| &f.repr)
+            .filter(|r| r.packed())
+            .collect::<Vec<_>>();
+        assert!(!lists.is_empty());
+        assert!(lists.iter().all(|r| r.stride() == stride), "{width}");
+    }
+}
+
+#[test]
 fn store_fixed_rows_directly() {
     for (width, shift, whole, flat) in [
         ("8", "8 * i", true, true),

@@ -344,15 +344,18 @@ impl Code {
 
     pub(super) fn stride(&self, list: Val) -> u8 {
         // A record takes several words, which have indexes of their own.
-        self.homes.ty(list).stride().min(8)
+        self.homes.ty(list).unit()
     }
 
     /// The offset of a word of the first item from the list, and its size.
     pub(super) fn part(&self, list: Val, i: u8) -> (i32, u8) {
-        if i > 0 && self.stride(list) == 1 {
+        if i > 0 && self.homes.ty(list).stride() == 1 {
             return (8, i); // A wider number.
         }
-        (8 + 8 * i32::from(i), self.stride(list))
+        (
+            8 + i32::from(self.stride(list)) * i32::from(i),
+            self.stride(list),
+        )
     }
 
     fn read(&mut self, (list, index, i): (Val, Val, u8), result: Val) {
