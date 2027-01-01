@@ -13,6 +13,7 @@ mod flat;
 mod guards;
 mod holes;
 mod literals;
+mod recurrence;
 mod sizes;
 mod slices;
 mod trees;
@@ -480,6 +481,11 @@ impl Functions {
         let f = self.table[id];
         let mut windows = false;
         if f.recursive && !f.framed {
+            if self.out.recurrence(id, &mut self.spare) {
+                self.table[id].state = State::Done;
+                self.pass_on(id, body, false, emitter);
+                return;
+            }
             // Keep the original as the fallback. Only the guard and counted
             // loop go into the caller, with the same unpacked arguments.
             let inline = open && f.sites == [0, 1] && self.shapes.whole_result(f.signature);
@@ -497,16 +503,16 @@ impl Functions {
         if !windows {
             self.fill_holes(id, body, emitter);
         }
-        self.pass_on(id, body, emitter);
+        self.pass_on(id, body, open && !f.recursive && !f.framed, emitter);
     }
 
     /// Finish a function whose parameters start with those of another body.
-    fn pass_on(&mut self, id: usize, body: u32, emitter: &mut dyn Emitter) {
+    fn pass_on(&mut self, id: usize, body: u32, storage: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         self.parameter_ranges(wide(body), f.signature);
         let ssa = &mut self.out.ssa;
         (ssa.constant, ssa.framed) = (f.constant, f.framed);
-        self.share.add(id, ssa, emitter);
+        self.share.add(id, ssa, storage, emitter);
     }
 
     /// Unpack from the original body, or from the one just written.

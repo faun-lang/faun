@@ -243,7 +243,7 @@ impl Program {
                 require!(all.insert(v), "{v:?} is defined twice");
             }
         }
-        Self::renewals(f)?;
+        self.renewals(f)?;
         let open = |v: &Val| *v != Val::NONE && numerals(f.ty(*v));
         require!(!all.iter().any(open), "a list of numerals of any size");
         let mut starts = vec![None; f.blocks.len()];
@@ -361,42 +361,59 @@ impl Program {
         Ok(())
     }
 
-    /// Only a new record in its memory can use what `Renew` or `Space` gives.
-    fn renewals(f: &Ssa) -> Check {
+    /// A new record fills this memory once on every path. A helper may
+    /// receive it as the last argument and fill it there.
+    fn renewals(&self, f: &Ssa) -> Check {
         for (i, block) in f.blocks.iter().enumerate() {
             for at in block.range() {
                 let (v, inst) = f.code[at];
-                let x = match inst {
-                    Inst::Renew(x, ..) => x,
-                    Inst::Space(_) => v,
+                let (x, kept, words) = match inst {
+                    Inst::Renew(x, taken, _, kept, words) => (x, taken & kept, words),
+                    Inst::Space(words) => (v, 0, words),
                     _ => continue,
                 };
-                let mut seen = HashSet::from([i]);
-                let mut pending = vec![(i, at + 1)];
-                while let Some((b, from)) = pending.pop() {
-                    let code = &f.code[from..f.blocks[b].range().end];
-                    let fill = code
-                        .iter()
-                        .position(|c| matches!(c.1, Inst::Refill(args, _) if f.args(args)[0] == x));
-                    for &(_, inst) in &code[..fill.unwrap_or(code.len())] {
-                        inst.inputs(&f.operands, |y| assert_ne!(x, y, "{inst:?}"));
+                self.fills(f, x, (i, at + 1), Some(kept), words)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn fills(&self, f: &Ssa, x: Val, start: (usize, usize), kept: Option<u16>, words: u8) -> Check {
+        let kept_field =
+            |i: u32| i > 0 && i < u32::from(words) && kept.unwrap_or(0) & (1 << i) != 0;
+        let mut seen = HashSet::from([start.0]);
+        let mut pending = vec![start];
+        'path: while let Some((b, from)) = pending.pop() {
+            for &(_, inst) in &f.code[from..f.blocks[b].range().end] {
+                match inst {
+                    Inst::Field(y, i) if x == y && kept_field(i) => (),
+                    Inst::Refill(args, _) if f.args(args)[0] == x => {
+                        require!(
+                            args.len() == 1 + usize::from(words) && !f.args(args)[1..].contains(&x),
+                            "invalid refill of {x:?}"
+                        );
+                        continue 'path;
                     }
-                    if let Some(fill) = fill {
-                        let Inst::Refill(args, _) = code[fill].1 else {
-                            unreachable!()
-                        };
-                        require!(!f.args(args)[1..].contains(&x), "{x:?} holds itself");
-                        continue;
+                    Inst::Call(id, args) if kept.is_some() && f.args(args).last() == Some(&x) => {
+                        require!(
+                            !f.args(args)[..args.len() - 1].contains(&x),
+                            "passed {x:?} twice"
+                        );
+                        let g = &self.functions[&id.index()];
+                        let p = g.blocks[0].params().next_back().unwrap();
+                        self.fills(g, p, (0, g.blocks[0].range().start), None, words)?;
+                        continue 'path;
                     }
-                    let mut end = f.blocks[b].end;
-                    require!(!matches!(end, End::Return(_)), "lost the memory of {x:?}");
-                    end.each_target(|to| {
-                        if seen.insert(to.index()) {
-                            pending.push((to.index(), f.blocks[to.index()].range().start));
-                        }
-                    });
+                    _ => inst.inputs(&f.operands, |y| assert_ne!(x, y, "{inst:?}")),
                 }
             }
+            let mut end = f.blocks[b].end;
+            require!(!matches!(end, End::Return(_)), "lost the memory of {x:?}");
+            end.each_target(|to| {
+                if seen.insert(to.index()) {
+                    pending.push((to.index(), f.blocks[to.index()].range().start));
+                }
+            });
         }
         Ok(())
     }
@@ -553,6 +570,22 @@ impl Program {
                 // The compiler also counts with words, from a length that a program gave it.
                 _ => is(a, INDEX) && is(b, INDEX) && is(v, INDEX),
             },
+            // The old list supplies memory. Its item type can differ if the
+            // new items take the same space and both lists hold plain words.
+            Inst::Host(Host::ArrayOver, args) => {
+                let &[n, old] = f.args(args) else {
+                    return false;
+                };
+                is(n, INDEX)
+                    && f.repr[old.index()].stride() == f.repr[v.index()].stride()
+                    && [old, v].iter().all(|&x| {
+                        let r = f.repr[x.index()];
+                        list(r.ty())
+                            && !r.can_fail()
+                            && !r.has_records()
+                            && crate::share::mode(f, x) == 0
+                    })
+            }
             Inst::Host(routine, args) => {
                 let (params, result) = routine.signature();
                 let expected = |t| match t {
@@ -2630,11 +2663,47 @@ fn loop_over_short_new_lists_without_making_them() {
     }
 }
 
+fn writes_over_list(text: &str) -> bool {
+    let program = build("main.fn", text).unwrap();
+    program.functions.values().any(|f| {
+        program.function(f).unwrap();
+        let over = |i: &Inst| matches!(i, Inst::Host(Host::ArrayOver, _));
+        code(f).iter().any(over)
+    })
+}
+
+#[test]
+fn pass_the_parent_to_the_helper_after_a_recursive_call() {
+    let source = include_str!("../tests/programs/ownership/shared_branches.fn");
+    let program = build("main.fn", source).unwrap();
+    let found = program.functions.iter().any(|(&id, f)| {
+        program.function(f).unwrap();
+        let ops = code(f);
+        ops.iter().enumerate().any(|(i, op)| {
+            if !matches!(op, Inst::Call(to, _) if to.index() == id) {
+                return false;
+            }
+            let mut after = ops[i + 1..].iter();
+            let Some(Inst::Field(parent, _)) = after.next() else {
+                return false;
+            };
+            let next = after.find(|op| !matches!(op, Inst::Field(..)));
+            matches!(next, Some(Inst::Call(to, args)) if to.index() != id && f.args(*args).last() == Some(parent))
+                && ops[..i].iter().any(|op| matches!(op, Inst::Renew(x, ..) if x == parent))
+        })
+    });
+    assert!(found);
+}
+
 #[test]
 fn write_over_a_list_that_only_the_loop_needs() {
     for (body, over) in [
         ("xs.map2(ys, |x, y| x + y)", true),
         ("List.range(n).map(|i| xs.get(i).ok_or(1))", true),
+        (
+            "List.range(n).map(|i| fs.get(i).ok_or(1.5).to_bits())",
+            true,
+        ),
         (
             "List.range(n).map(|i| if i > 9 then xs.get(i).ok_or(1) else ys.get(i + 1).ok_or(2))",
             true,
@@ -2660,17 +2729,12 @@ fn write_over_a_list_that_only_the_loop_needs() {
   n = host.args!().size() + 9
   xs = List.range(n).map(|i| U64.wrap(i * i))
   ys = List.repeat(U64.wrap(n), n).append(3)
+  fs = List.repeat(1.25, n).append(2.5)
   out = {body}
   host.exit!(U8.wrap(out.fold(ys.get(4).ok_or(1), |h, x| h * 31 + x + out.get(2).ok_or(0))))
 )"
         );
-        let program = build("main.fn", &text).unwrap();
-        let found = program.functions.values().any(|f| {
-            program.function(f).unwrap();
-            let over = |i: &Inst| matches!(i, Inst::Host(Host::ArrayOver, _));
-            code(f).iter().any(over)
-        });
-        assert_eq!(found, over, "{body}");
+        assert_eq!(writes_over_list(&text), over, "{body}");
     }
 }
 
@@ -3077,5 +3141,26 @@ main!(h) -> h.exit!(U8.wrap(after([1, 2, 3], h.args!().size())))",
                 assert!(f.ranges[v.index()].small());
             }
         }
+    }
+}
+
+#[test]
+fn carry_earlier_terms_only_when_every_call_looks_back() {
+    for (lag, recursive) in [(3, false), (4, true)] {
+        // At n = 3 the fourth preceding index would wrap around.
+        let text = format!(
+            "series : U64 -> U64
+series(n) if n < 3 then n * 2
+series(n) -> series(n - 1) ^ series(n - {lag})
+main!(host) -> host.run!(|{{args}}| \"${{series(U64.wrap(args.size()))}}\")"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let calls_itself = program.functions.iter().any(|(&id, f)| {
+            program.function(f).unwrap();
+            code(f)
+                .iter()
+                .any(|op| matches!(op, Inst::Call(to, _) if to.index() == id))
+        });
+        assert_eq!(calls_itself, recursive, "{text}");
     }
 }

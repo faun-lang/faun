@@ -1,0 +1,14 @@
+# count: 0, 1, 2, 3, 5, 8, 13
+signal : U64 -> U64
+signal(n) if n < 3 then n * 5 + 7
+signal(n) -> (signal(n - 1) * signal(n - 3)) ^ (n - 4)
+
+stride : U64 -> U64
+stride(0) -> 7
+stride(1) -> 11
+stride(n) -> stride(n - 1) - stride(n - 2) + n
+
+main!(host) -> host.run!(|{args}| (
+  n = U64.wrap(args.size() - 1)
+  "${signal(n)} ${stride(n)}"
+))

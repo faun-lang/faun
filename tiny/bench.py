@@ -2,7 +2,7 @@
 
 programs  Check the programs of a faun-lang/benchmarks checkout, and compare their
           build time, run time and memory with another build of the compiler.
-          python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --baseline old/tiny-core
+          python3 tiny/bench.py programs target/release/tiny-core ../benchmarks --full --baseline old/tiny-core
 scale     Compare the build time of large generated programs.
           python3 tiny/bench.py scale target/release/tiny-core --baseline old/tiny-core
 
@@ -138,6 +138,8 @@ def programs(args, bench):
     sources = sorted((args.benchmarks / "programs").glob("*/main.fn"))
     if args.only:
         sources = [s for s in sources if s.parent.name in args.only]
+    if args.runs:
+        print("Timing full inputs" if args.full else "Timing check inputs (use --full for full inputs)")
     count, ratios = 0, []
     for source in sources:
         folder = source.parent
@@ -158,7 +160,8 @@ def programs(args, bench):
     if ratios:
         report = [f"{name} {geometric_mean(column):.3f} ({min(column):.2f} to {max(column):.2f})"
                   for name, column in zip(("build", "run", "memory"), zip(*ratios))]
-        print(f"new / old, geometric mean of {len(ratios)}: {', '.join(report)}")
+        inputs = "full" if args.full else "check"
+        print(f"new / old, {inputs} inputs, geometric mean of {len(ratios)}: {', '.join(report)}")
 
 
 def check_outputs(args, bench, compilers, source, settings):
@@ -203,10 +206,14 @@ def time_program(args, bench, compilers, source, settings):
     builds, runs = {c: [] for c in compilers}, {c: [] for c in compilers}
     names = list(compilers)
     for trial in range(args.runs):
+        expected = None
         bench_order.shuffle(names)
         for name in names:
             image, build = bench.build(compilers[name], source.read_text() + f"\n# {trial}\n")
-            _, ran = bench.measure([image, *command], data=data, cwd=bench.work)
+            output, ran = bench.measure([image, *command], data=data, cwd=bench.work)
+            if expected is not None and output != expected:
+                raise SystemExit(f"{source.parent.name} {size}: the outputs differ")
+            expected = output
             builds[name].append(build)
             runs[name].append(ran)
             bench.save(source.parent.name, size, name, trial, *build, *ran, image.stat().st_size)
@@ -368,7 +375,7 @@ def main():
     command.add_argument("--only", nargs="+")
     command.add_argument("--runs", type=int, default=9,
                          help="time this many builds and runs, or 0 to only check the output")
-    command.add_argument("--full", action="store_true", help="time the full size")
+    command.add_argument("--full", action="store_true", help="time the full size instead of the check size")
     command.set_defaults(action=programs, header="program size compiler trial build_ns build_cpu_ns "
                          "build_kib run_ns run_cpu_ns run_kib bytes")
     command = commands.add_parser("scale")

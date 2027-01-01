@@ -820,6 +820,13 @@ need a release. The new record then gets the same memory, and fields such as `m`
 and `b` stay where they are. If the old record is shared, the program lowers its
 count and copies those fields to new memory. `Refill` writes the other fields.
 
+In `balance(insert(a, n), m, b)`, the caller can also give the memory
+of the old node to `balance`. A helper that takes apart a node and always
+makes one of the same size can take this memory as a final parameter.
+When the old node holds `m` and `b`, saving its address over the call to
+`insert` is enough. The caller reads them again afterwards. A caller
+with no node to give passes fresh memory.
+
 `Node(make(n - 1), make(n - 1))` would put each node after everything under it, but most
 programs then read the node first. So before a call that gives a
 record, a function takes the `Space` for a record of the same type if every path makes one.
@@ -1081,6 +1088,20 @@ The read must stay inside the outer loop, where the grid has a row.
 
 The pass keeps the instructions of a function in order otherwise, and numbers
 the values again. A function without a loop is left alone.
+
+### Carrying earlier terms
+
+When a function of one `U64` combines its results at `n - 1` and `n - 3`,
+[a loop](src/inline/recurrence.rs) can carry the last three results.
+The compiler follows the tests on the index until it reaches a path that
+all larger indices take. It checks each initial term separately. Every
+recursive call must read an earlier term at a fixed distance. For example,
+a call at `n - 3` when `n` is 2 would wrap and rules out the loop.
+
+The loop can compute terms that the original calls skip, so the arithmetic
+must have no effects and cannot fail. It tests the index before adding 1
+so it can stop at the largest word. At most eight initial terms become
+loop parameters.
 
 ### Checking an interval once
 
@@ -1597,7 +1618,13 @@ free the value gets a stack slot. On x86-64 a value that the instruction right b
 its only use computes can stay in `rax` or `xmm0` instead, which nothing else
 holds from one instruction to the next. The emitter writes most functions without a
 frame, and starts again with one if a value gets a slot. A function with stack
-arguments or more than 64 values has a frame from the start.
+arguments or more than 64 values usually has a frame from the start.
+
+On x86-64, if most of a large function lies in one arm of a test and every
+way out of that arm returns, the emitter tries putting the frame there.
+For instance, inserting into a tree may need slots only when the tree
+needs a rotation. If a value from outside the arm needs a slot, the
+emitter starts again with a frame for the whole function.
 
 A comparison puts a small integer constant on the right. For example,
 `2 < xs.size()` becomes `xs.size() > 2`, so x86-64 can compare the length

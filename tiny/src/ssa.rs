@@ -358,19 +358,8 @@ impl Ssa {
     /// Later values are numbered after it.
     pub(crate) fn make_room(&mut self, i: usize, at: usize) -> Val {
         let x = self.next_value(i, at);
-        let moved = |v: Val| if v != Val::NONE && v >= x { v + 1 } else { v };
-        self.rename(moved);
-        for t in &mut self.tested {
-            t.v = moved(t.v);
-        }
-        for (v, _) in &mut self.code {
-            *v = moved(*v);
-        }
+        self.insert_value(x, Repr::WORD);
         for (b, block) in self.blocks.iter_mut().enumerate() {
-            if block.params.start >= narrow(x.index()) {
-                block.params.start += 1;
-                block.params.end += 1;
-            }
             // A loop's header can come from elsewhere in the code.
             if b == i {
                 block.code.end += 1;
@@ -380,11 +369,36 @@ impl Ssa {
             }
         }
         self.code.insert(at, (x, Inst::Argc));
-        self.repr.insert(x.index(), Repr::WORD);
+        x
+    }
+
+    /// Give the destination for a record its own parameter.
+    pub(crate) fn destination(&mut self, repr: Repr) -> Val {
+        let x = Val::new(self.arity());
+        self.insert_value(x, repr);
+        self.blocks[0].params.end += 1;
+        x
+    }
+
+    fn insert_value(&mut self, x: Val, repr: Repr) {
+        let moved = |v: Val| if v != Val::NONE && v >= x { v + 1 } else { v };
+        self.rename(moved);
+        for t in &mut self.tested {
+            t.v = moved(t.v);
+        }
+        for (v, _) in &mut self.code {
+            *v = moved(*v);
+        }
+        for block in &mut self.blocks {
+            if block.params.start >= narrow(x.index()) {
+                block.params.start += 1;
+                block.params.end += 1;
+            }
+        }
+        self.repr.insert(x.index(), repr);
         if !self.ranges.is_empty() {
             self.ranges.insert(x.index(), crate::range::Range::ANY);
         }
-        x
     }
 
     /// In the current block a value and its definition are the same
