@@ -94,7 +94,7 @@ send!(out, message) -> out.send!(Connection.server(0).send(message, Unmasked)?)
 
 tell_events! : (Shared(Room), Out, Nat) => Result({}, _)
 tell_events!(room, out, seen) -> (
-  events = room.read_when!(|state| state.after(seen))?
+  events = room.read_when!(.after(seen))?
   events.try_each!(|event| send!(out, Text(json_event(event))))?
   tell_events!(room, out, seen + events.size())
 )
@@ -131,7 +131,7 @@ draw!(host, room, out, number, view) -> (
     each_at_once!(cores, |_| left.change_when!(take_first), |tile| (
       shades = host.cores.run!(tile, render)
       room.change!(|state|
-        (state.count(|counts| {tiles: counts.tiles + 1, *counts}), {})
+        (state.count(|counts| {tiles: .add(1), *counts}), {})
       )
       _ = send!(out, Binary([U8.wrap(number), *place_of(tile), *shades]))
       {}

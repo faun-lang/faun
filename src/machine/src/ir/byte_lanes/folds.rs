@@ -203,12 +203,8 @@ impl Fold {
             state.push(first);
             r.stands_for(param, first);
         }
-        let Span {
-            mut refused,
-            last,
-            len,
-        } = self.map.span(r, b, start, RUN);
-        self.map.reach(r, b, &mut refused, last);
+        let Span { mut refused, len } = self.map.span(r, b, start, RUN);
+        let len = self.map.reach(r, b, &mut refused, len);
         if self.counts() {
             let most = b.constant(W, WHOLE / 2);
             refused.push(b.compare(Relation::Less, most, len));

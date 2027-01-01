@@ -133,12 +133,8 @@ impl Totals {
             state.push(first);
             r.stands_for(param, first);
         }
-        let Span {
-            mut refused,
-            last,
-            len,
-        } = self.map.span(r, b, start, BATCH);
-        self.map.reach(r, b, &mut refused, last);
+        let Span { mut refused, len } = self.map.span(r, b, start, BATCH);
+        let len = self.map.reach(r, b, &mut refused, len);
         let refused = any(b, refused);
         let mut tail = b.if_(
             refused,

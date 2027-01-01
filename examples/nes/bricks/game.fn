@@ -52,7 +52,7 @@ settle(game, At(brick)) if game.bricks.get(brick) == Ok(1) then
 settle(game, _) -> (game, Missed)
 
 broken(game, brick) ->
-  {bricks: game.bricks.set(brick, 0), vy: turned(game.vy), left: game.left - 1, *game}
+  {bricks: .set(brick, 0), vy: turned(game.vy), left: game.left - 1, *game}
 
 turned(Up) -> Down
 turned(Down) -> Up

@@ -75,9 +75,9 @@ add(patterns, shape) -> (
   )
   (
     {
-      shapes: patterns.shapes.append(shape),
-      looking: patterns.looking.append(looks),
-      ids: patterns.ids.insert(shape, id),
+      shapes: .append(shape),
+      looking: .append(looks),
+      ids: .insert(shape, id),
       *patterns,
     },
     id,
@@ -222,7 +222,7 @@ derive(patterns, id, reading) -> shape_of(patterns, id) is (
     key = (id, reading.class, before)
     if patterns.derivatives.get(key) is Ok(known) return (patterns, known)
     (more, derivative) = derive_shape(patterns, shape, reading)
-    ({derivatives: more.derivatives.insert(key, derivative), *more}, derivative)
+    ({derivatives: .insert(key, derivative), *more}, derivative)
   )
 )
 

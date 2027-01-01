@@ -35,9 +35,9 @@ flip : Tally -> Tally
 flip(tally) -> {left: tally.right, right: tally.left, draws: tally.draws}
 
 record : (Tally, Outcome) -> Tally
-record(tally, Left) -> {left: tally.left + 1, *tally}
-record(tally, Right) -> {right: tally.right + 1, *tally}
-record(tally, Draw) -> {draws: tally.draws + 1, *tally}
+record(tally, Left) -> {left: .add(1), *tally}
+record(tally, Right) -> {right: .add(1), *tally}
+record(tally, Draw) -> {draws: .add(1), *tally}
 
 # `seat` returns a player's state and its opening throw. `reply` returns its
 # next state and throw after it answers `seen`, the other side's throw.
@@ -112,9 +112,9 @@ settle(standings, left, right, tally) -> (
 # Adds a match to a bot's line, from a tally that has the bot on the left.
 credit : (Score, Tally) -> Score
 credit(score, tally) -> {
-  wins: score.wins + tally.left,
-  losses: score.losses + tally.right,
-  draws: score.draws + tally.draws,
+  wins: .add(tally.left),
+  losses: .add(tally.right),
+  draws: .add(tally.draws),
   *score,
 }
 

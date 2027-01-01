@@ -51,6 +51,7 @@ export {
   was_refused,
   was_reset,
   watch_number!,
+  word_at,
   leave_stops_to_others!,
   watch_stop_number!,
   take_stop!,
@@ -358,20 +359,20 @@ expect outcome(was_reset).map_error(receive_error) == Error(Reset)
 
 # Whether a test tries every order of what this does, and so answers in the system's place.
 is_tried! : {} => Bool
-is_tried!(_) -> load!(shared_words!({}) + is_testing) != 0
+is_tried!(_) -> load!(shared_words!({}) + testing_at) != 0
 
 set_tried! : Bool => {}
 set_tried!(is_tried) ->
-  store!(shared_words!({}) + is_testing, if is_tried then 1 else 0)
+  store!(shared_words!({}) + testing_at, if is_tried then 1 else 0)
 
 # Where the word is that says so, after those of the idle threads.
-is_testing : U64
-is_testing = 256
+testing_at : U64
+testing_at = 256
 
 # Whether to accept again. A signal, or the end of the one connection that would have been next, for which Linux
 # may return any network error (`man 2 accept`).
 accepts_again : Nat -> Bool
-accepts_again(code) -> [4, 64, 71, 92, 95, 100, 101, 103, 112, 113].contains(code)
+accepts_again(code) -> code is (4 | 64 | 71 | 92 | 95 | 100 | 101 | 103 | 112 | 113)
 
 bind_error : Nat -> BindError
 bind_error(13) -> Denied
@@ -405,11 +406,9 @@ send_error(110) -> TimedOut
 send_error(code) -> Other(code)
 
 send_datagram_error : Nat -> SendDatagramError
-send_datagram_error(1) -> Denied
-send_datagram_error(13) -> Denied
+send_datagram_error(1 | 13) -> Denied
 send_datagram_error(90) -> TooLong
-send_datagram_error(101) -> Unreachable
-send_datagram_error(113) -> Unreachable
+send_datagram_error(101 | 113) -> Unreachable
 send_datagram_error(code) -> Other(code)
 
 # Linux's `epoll`.
@@ -624,9 +623,9 @@ watch_number!(watcher, number) ->
   registered!(watcher, number, epoll_event(either_way, U64.wrap(number)))
 
 watch_stop_number! : (Queue, U64) => Result(Nat, Nat)
-watch_stop_number!(watcher, key) -> watch_stops!(watcher, key) is (
-  Ok(WatchedStopRequests(signals)) then released!(signals)
-  Error(code) then Error(code)
+watch_stop_number!(watcher, key) -> (
+  WatchedStopRequests(signals) = watch_stops!(watcher, key)?
+  released!(signals)
 )
 
 # The number of another descriptor of what the handle is one of, and none for the handle.

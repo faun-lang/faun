@@ -1,13 +1,21 @@
 # A client that connects for one request.
 
 import faun {Ip.*}
-import faun.host {Host, Address, TcpStream}
+import faun.host {Host, Address, Chunk, SendError}
 import client_connection {ClientConnection, ResponseEvent, ResponseFailure}
 import limits {Limits, default_limits}
 import request {Request}
 import response {Response}
 
-export {fetch!, fetch_with!, ClientSettings, default_client_settings, FetchError}
+export {
+  fetch!,
+  fetch_with!,
+  exchange!,
+  ClientSettings,
+  default_client_settings,
+  FetchError,
+  ExchangeError,
+}
 
 # What a client allows a server, which has `within` to send its whole response.
 ClientSettings = {limits: Limits, within: Duration}
@@ -47,20 +55,59 @@ fetch!(host, address, request) ->
 # Fetches as `fetch!` does, with other settings.
 fetch_with! : (Host, Address, ClientSettings, Request) => Result(Response, FetchError)
 fetch_with!(host, address, settings, request) -> (
-  (connection, pieces) = start(address, settings.limits, request)?
+  (connection, pieces) = start(host_text(address), settings.limits, request)?
   host.monotonic_clock.within!(settings.within, |_| (
     server = host.connections.open!(address, settings.within)?
-    fetched = exchange!(server, connection, pieces)
+    fetched = send!(
+      connection,
+      pieces,
+      |bytes| server.write_pieces!(bytes),
+      |_| server.read_some!(65536),
+    )
     _ = server.close!()
-    fetched
+    fetched is (
+      Ok(response) then Ok(response)
+      Error(Malformed(failure)) then Error(Malformed(failure))
+      Error(Reading(error)) then Error(error)?
+      Error(Writing(error)) then Error(error)?
+    )
   ))
 )
 
-start :
-  (Address, Limits, Request) -> Result((ClientConnection, List(List(U8))), FetchError)
-start(address, limits, request) -> (
-  last = {headers: request.headers.append(("Connection", "close")), *request}
-  ClientConnection.with_limits(host_text(address), limits).send(last) is (
+# Why there is no response over a stream that the caller opened. `Reading` has the stream's
+# own reason.
+ExchangeError(e) = [
+  InvalidTarget,
+  InvalidHeader(Str),
+  Malformed(ResponseFailure),
+  Reading(e),
+  Writing(SendError),
+]
+
+# Sends a request over any stream, such as an encrypted one, and returns the response with
+# its whole body. `write!` writes all of the pieces, and `read!` waits for bytes. The host,
+# such as `"example.org"`, is the `Host` where the request has no such header.
+#
+# The request asks the server to end the connection, so the stream cannot be used after.
+exchange! :
+  (
+    Str,
+    Limits,
+    Request,
+    List(List(U8)) => Result({}, SendError),
+    {} => Result(Chunk, e),
+  ) => Result(Response, ExchangeError(e))
+exchange!(host, limits, request, write!, read!) -> (
+  (connection, pieces) = start(host, limits, request)?
+  send!(connection, pieces, write!, read!)
+)
+
+start : (Str, Limits, Request) -> Result(
+  (ClientConnection, List(List(U8))), [InvalidTarget, InvalidHeader(Str)]
+)
+start(host, limits, request) -> (
+  last = {headers: .append(("Connection", "close")), *request}
+  ClientConnection.with_limits(host, limits).send(last) is (
     Ok(started) then Ok(started)
     Error(InvalidHeader(name)) then Error(InvalidHeader(name))
     Error(InvalidTarget | Closed) then Error(InvalidTarget)
@@ -76,45 +123,52 @@ host_text({ip, port}) -> ip is (
 expect host_text({ip: Ip.loopback, port: 80}) == "127.0.0.1:80"
 expect host_text({ip: V6(0x20010db800000000, 1), port: 80}) == "[2001:db8::1]:80"
 
+SendFailure(e) = [Malformed(ResponseFailure), Reading(e), Writing(SendError)]
+
 # A server may respond and close before it has read a whole request, which ends the
 # sending, and the response is still there to read.
-exchange! :
-  (TcpStream, ClientConnection, List(List(U8))) => Result(Response, FetchError)
-exchange!(server, connection, pieces) -> server.write_pieces!(pieces) is (
-  Ok(_) | Error(BrokenPipe | Reset) then receive!(server, connection, nothing_yet)
-  Error(error) then Error(error)
+send! :
+  (
+    ClientConnection,
+    List(List(U8)),
+    List(List(U8)) => Result({}, SendError),
+    {} => Result(Chunk, e),
+  ) => Result(Response, SendFailure(e))
+send!(connection, pieces, write!, read!) -> write!(pieces) is (
+  Ok(_) | Error(BrokenPipe | Reset) then receive!(connection, nothing_yet, read!)
+  Error(error) then Error(Writing(error))
 )
 
 nothing_yet : Response
 nothing_yet = {status: 0, headers: [], body: []}
 
-receive! : (TcpStream, ClientConnection, Response) => Result(Response, FetchError)
-receive!(server, connection, response) -> server.read_some!(65536)? is (
-  Data(bytes) then (
-    (heard, events) = connection.receive(bytes)
-    gather(response, events) is (
-      Gathered(result) then result
-      Gathering(partial) then receive!(server, heard, partial)
-    )
+receive! : (ClientConnection, Response, {} => Result(Chunk, e)) =>
+  Result(Response, SendFailure(e))
+receive!(connection, response, read!) -> (
+  chunk = read!({}).map_error(Reading)?
+  (heard, events) = chunk is (
+    Data(bytes) then connection.receive(bytes)
+    End then connection.receive_end()
   )
-  End then (
-    (_, events) = connection.receive_end()
-    gather(response, events) is (
-      Gathered(result) then result
-      Gathering(_) then Error(Malformed(Truncated))
-    )
+  (gather(response, events), chunk) is (
+    (Gathered(result), _) then result
+    (Gathering(partial), Data(_)) then receive!(heard, partial, read!)
+    (Gathering(_), End) then Error(Malformed(Truncated))
   )
 )
 
 # A response with the pieces of its body that the events add, or what became of
 # it once they end it.
 gather : (Response, List(ResponseEvent)) ->
-  [Gathering(Response), Gathered(Result(Response, FetchError))]
+  [
+    Gathering(Response),
+    Gathered(Result(Response, [Malformed(ResponseFailure)])),
+  ]
 gather(response, events) ->
   events.fold(Gathering(response), |gathered, event| (gathered, event) is (
     (Gathering(_), Responded(next)) then Gathering(next)
     (Gathering(partial), Data(piece)) then
-      Gathering({body: partial.body.concat(piece), *partial})
+      Gathering({body: .concat(piece), *partial})
     (Gathering(whole), Finished(_)) then Gathered(Ok(whole))
     (Gathering(_), Switched(next, _)) then Gathered(Ok(next))
     (Gathering(_), Failed(failure)) then Gathered(Error(Malformed(failure)))

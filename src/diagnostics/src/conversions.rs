@@ -58,7 +58,7 @@ impl Around {
     fn call(function: &str) -> Self {
         Self {
             before: format!("{function}("),
-            value: Piece::Source,
+            value: Piece::Value,
             after: ")".to_owned(),
         }
     }

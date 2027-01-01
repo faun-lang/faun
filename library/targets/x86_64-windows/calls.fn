@@ -242,7 +242,7 @@ read_environment!(_) -> (
 )
 
 units! : EnvironmentCopy => List(U8)
-units!(EnvironmentCopy(address)) if address == U64.zero then []
+units!(EnvironmentCopy(0)) -> []
 units!(copy) -> units_from!(copy, 0, 0, [])
 
 # The units from a place on, two bytes each, after `units`, up to the second of
@@ -252,5 +252,5 @@ units_from!(copy, at, before, units) -> (
   unit = copy.environment_unit!(at)
   if unit == 0 & before == 0 return units
   (high, low) = unit.to_be_bytes()
-  units_from!(copy, at + 1, unit, units.append(low).append(high))
+  units_from!(copy, at + 1, unit, [*units, low, high])
 )

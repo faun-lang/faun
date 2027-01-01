@@ -333,11 +333,7 @@ Str : List(U8).(
   inspect : Str -> Str
   inspect(Str(bytes)) -> (
     after = bytes.drop(1).append(0)
-    Str(
-      ['"']
-        .concat(bytes.zip(after).flat_map(|(byte, next)| literal_byte(byte, next)))
-        .append('"')
-    )
+    Str(['"', *bytes.zip(after).flat_map(|(byte, next)| literal_byte(byte, next)), '"'])
   )
   expect "hi".inspect() == "\"hi\""
   expect "a\tb".inspect() == "\"a\\tb\""

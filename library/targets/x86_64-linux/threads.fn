@@ -59,7 +59,7 @@ Running(r) : [Running(Handle, U64)].(
 
   # Whether `join!` returns at once.
   is_done! : Running(r) => Bool
-  is_done!(Running(_, parcel)) -> load!(parcel + is_done) != 0
+  is_done!(Running(_, parcel)) -> load!(parcel + done_at) != 0
 
   # Has the poller report under the key when the function has returned.
   register! : (Running(r), Queue, U64) => Result({}, Nat)
@@ -83,7 +83,7 @@ joined!(Running(ended, parcel), on_stop!) -> (
 # Lets other tasks go on until the function has returned, where there are any.
 wait_until_done! : (U64, {} => {}) => {}
 wait_until_done!(parcel, on_stop!) ->
-  if load!(parcel + is_done) != 0 then {}
+  if load!(parcel + done_at) != 0 then {}
   else wait_for_number!(load!(parcel + ended_event).to_nat()) is (
     Error(Alone) then {}
     Error(Stopped) then (
@@ -143,8 +143,8 @@ captured_at : U64
 captured_at = 32
 captured_size : U64
 captured_size = 40
-is_done : U64
-is_done = 48
+done_at : U64
+done_at = 48
 message_at : U64
 message_at = 56
 
@@ -152,7 +152,7 @@ message_at = 56
 # function or else a new one.
 begin! : (Nat, U64, List(U8)) => Nat
 begin!(function, parcel, captured) -> (
-  if captured != [] then (
+  if !captured.is_empty() then (
     address = mapped!(captured.size())
     copy_out!(address, captured)
     store!(parcel + captured_at, address)
@@ -193,7 +193,7 @@ work!(parcel, run!) -> (
   store!(parcel + answer_size, U64.wrap(result.size()))
   desk = desk!({})
   is_idle = be_idle!(desk)
-  store!(parcel + is_done, 1)
+  store!(parcel + done_at, 1)
   signal!(parcel + ended_event)
   if is_idle then run_next!(desk) else end!(desk)
 )
@@ -297,7 +297,7 @@ one = [1, 0, 0, 0, 0, 0, 0, 0]
 
 wait! : U64 => {}
 wait!(event) -> (
-  (_, answer) = Event(U32.wrap(load!(event).to_nat())).read!([], 8)
+  (_, answer) = Event(U32.wrap(load!(event))).read!([], 8)
   if outcome(answer) is Error(code) & is_passing(code) then wait!(event) else {}
 )
 
@@ -314,6 +314,6 @@ open_event!(_) -> (
 
 close_event! : U64 => {}
 close_event!(number) -> (
-  Handle(U32.wrap(number.to_nat())).close!()
+  Handle(U32.wrap(number)).close!()
   {}
 )

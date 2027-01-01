@@ -58,7 +58,7 @@ expect tiles(home).size() == 96
 away : (Nat, Nat) -> Nat
 away(start, size) -> (
   middle = start * 2 + side
-  if middle > size then middle - size else size - middle
+  middle.distance(size)
 )
 
 most_steps : Nat

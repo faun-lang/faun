@@ -1,0 +1,17 @@
+error: this record has no old value of `count`
+ --> a_section_as_a_field_needs_a_record_to_update.fn:2:20
+  |
+2 | f(name) -> {count: .add(1), name}
+  |                    ^^^^^^^
+  |
+  = note: a section as a field's value reads the field of the record after `*`
+  = help: update a record: `{count: .…, *base}`
+
+error: this record has no old value of `count`
+ --> a_section_as_a_field_needs_a_record_to_update.fn:4:32
+  |
+4 | g(name) -> Result.map2.{count: .add(1), name}
+  |                                ^^^^^^^
+  |
+  = note: a section as a field's value reads the field of the record after `*`
+  = help: update a record: `{count: .…, *base}`

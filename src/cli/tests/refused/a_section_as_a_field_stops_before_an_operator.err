@@ -1,0 +1,7 @@
+error: this short update cannot contain `*`
+ --> a_section_as_a_field_stops_before_an_operator.fn:2:25
+  |
+2 | f(m) -> {ticks: .add(1) * 2, *m}
+  |                         ^
+  |
+  = help: write the old value before the dot: `base.field.add(1) * 2`

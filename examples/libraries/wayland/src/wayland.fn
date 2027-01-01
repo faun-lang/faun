@@ -301,7 +301,7 @@ pooled!(socket, memory, state, size) -> (
     Ok(count) then Ok(WaylandWindow(
       socket,
       memory,
-      flushed!(socket, {outgoing: pooling.outgoing.drop(count), *pooling}),
+      flushed!(socket, {outgoing: .drop(count), *pooling}),
     ))
     Error(_) then (
       _ = socket.close!()
@@ -315,11 +315,11 @@ pooled!(socket, memory, state, size) -> (
 allocated : State -> (State, Nat)
 allocated(state) -> state.free_ids is (
   [id, *rest] then ({free_ids: rest, *state}, id)
-  [] then ({next_id: state.next_id + 1, *state}, state.next_id)
+  [] then ({next_id: .add(1), *state}, state.next_id)
 )
 
 sent : (State, List(U8)) -> State
-sent(state, bytes) -> {outgoing: state.outgoing.concat(bytes), *state}
+sent(state, bytes) -> {outgoing: .concat(bytes), *state}
 
 # Returns whether a picture can be shown. The compositor must have asked for
 # one, and a buffer must be free.
@@ -345,8 +345,7 @@ answered!(socket, state) -> (
   read!(socket, flushed) is (
     Ok(next) then answered!(socket, next)
     Error(_) then (
-      waited = socket.wait!()
-      if waited.is_error() then lost(flushed) else answered!(socket, flushed)
+      if socket.wait!().is_error() then lost(flushed) else answered!(socket, flushed)
     )
   )
 )
@@ -355,7 +354,7 @@ answered!(socket, state) -> (
 flushed! : (LocalSocket, State) => State
 flushed!(_, state) if state.outgoing.is_empty() then state
 flushed!(socket, state) -> socket.write_some!(state.outgoing) is (
-  Ok(count) then flushed!(socket, {outgoing: state.outgoing.drop(count), *state})
+  Ok(count) then flushed!(socket, {outgoing: .drop(count), *state})
   Error(WouldWait) then state
   Error(_) then lost(state)
 )
@@ -408,14 +407,14 @@ handled(state, {object, opcode, arguments})
 from_display : (State, Nat, List(U8)) -> State
 from_display(state, 0, _) -> lost(state)
 from_display(state, 1, arguments) ->
-  {free_ids: state.free_ids.append(word(arguments, 0)), *state}
+  {free_ids: .append(word(arguments, 0)), *state}
 from_display(state, _, _) -> state
 
 from_registry : (State, Nat, List(U8)) -> State
 from_registry(state, 0, arguments) -> (
   (interface, after) = text(arguments, 4)
   offered = {name: word(arguments, 0), interface, version: word(arguments, after)}
-  {globals: state.globals.append(offered), *state}
+  {globals: .append(offered), *state}
 )
 from_registry(state, _, _) -> state
 
@@ -518,20 +517,20 @@ with_key(state, key, False)
   else state
 
 reported : (State, WindowEvent) -> State
-reported(state, event) -> {events: state.events.append(event), *state}
+reported(state, event) -> {events: .append(event), *state}
 
 # A buffer the compositor no longer reads, destroyed where the window has changed
 # size. Any other object's first event is one the window does not need.
 released : (State, Nat) -> State
 released(state, object) -> state.buffers.find(|buffer| buffer.id == object) is (
   Ok(buffer) if is_fitting(state, buffer) then {
-    buffers: state.buffers.map(|each|
+    buffers: .map(|each|
       if each.id == object then {is_busy: False, *each} else each
     ),
     *state,
   }
   Ok(_) then sent(
-    {buffers: state.buffers.drop_if(|each| each.id == object), *state},
+    {buffers: .drop_if(|each| each.id == object), *state},
     request(object, 0, []),
   )
   Error(_) then state
@@ -580,7 +579,7 @@ fitted(state) ->
 room : (List(Buffer), Nat) -> Nat
 room(buffers, size) -> (
   ends = buffers.map(end)
-  [0].concat(ends).keep_if(|at| is_free(buffers, at, size)).min().ok_or(0)
+  [0, *ends].keep_if(|at| is_free(buffers, at, size)).min().ok_or(0)
 )
 
 is_free : (List(Buffer), Nat, Nat) -> Bool
@@ -773,4 +772,4 @@ shown(state) -> (
 )
 
 offsets : List(After) -> List(Nat)
-offsets(steps) -> steps.fold(shown(ready), after).buffers.map(|buffer| buffer.offset)
+offsets(steps) -> steps.fold(shown(ready), after).buffers.map(.offset)

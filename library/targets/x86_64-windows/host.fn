@@ -214,5 +214,5 @@ units_from! : (Nat, List(U8)) => List(U8)
 units_from!(place, units) -> command_unit!(place) is (
   0 then units
   unit then
-    units_from!(place + 1, units.append(U8.wrap(unit)).append(U8.wrap(unit >> 8)))
+    units_from!(place + 1, [*units, U8.wrap(unit), U8.wrap(unit >> 8)])
 )

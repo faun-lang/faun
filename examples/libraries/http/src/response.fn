@@ -40,7 +40,7 @@ redirect(location) -> {status: 303, headers: [("Location", location)], body: []}
 # Returns the response with a header added after its others.
 with_header : (Response, Str, Str) -> Response
 with_header(response, name, value) ->
-  {headers: response.headers.append((name, value)), *response}
+  {headers: .append((name, value)), *response}
 expect with_header(redirect("/a"), "Vary", "Cookie").headers
   == [("Location", "/a"), ("Vary", "Cookie")]
 

@@ -1,0 +1,38 @@
+# Every function here agrees with sorting the whole list.
+
+package {
+  uses: {
+    select: "../src/select",
+    proptest: "https://github.com/faun-lang/proptest/releases/download/v0.1.0/BuYhRriirB79WCJEqpS451F5sb4xkZUpEFDMWNoFKUHa.tar.zst",
+  },
+}
+
+import select {
+  select, median, smallest, radix_sort, merge, dedup, inversions, is_sorted,
+}
+import proptest {check}
+
+expect check(.pair(.list(30, .nat(20)), .nat(35)), |(xs, k)|
+  select(xs, k) == xs.sort().get(k)
+).passed()
+expect check(.list(30, .nat(20)), |xs|
+  median(xs) == xs.sort().get((xs.size() - 1) / 2).set_error(Empty)
+).passed()
+expect check(.pair(.list(30, .nat(20)), .nat(35)), |(xs, k)|
+  smallest(xs, k) == xs.sort().keep(k)
+).passed()
+expect check(.list(30, .nat(1 << 80)), |xs| radix_sort(xs) == xs.sort()).passed()
+expect check(.pair(.list(20, .nat(20)), .list(20, .nat(20))), |(xs, ys)|
+  merge(xs.sort(), ys.sort()) == xs.concat(ys).sort()
+).passed()
+expect check(.list(30, .nat(10)), |xs|
+  dedup(xs.sort()) == Set.of_list(xs).to_list().sort()
+).passed()
+expect check(.list(20, .nat(10)), |xs| is_sorted(xs) == (xs.sort() == xs)).passed()
+
+# Counts the pairs that are out of order one at a time.
+pairs_out_of_order : List(Nat) -> Nat
+pairs_out_of_order([]) -> 0
+pairs_out_of_order([x, *rest]) -> rest.count(|y| y < x) + pairs_out_of_order(rest)
+
+expect check(.list(20, .nat(10)), |xs| inversions(xs) == pairs_out_of_order(xs)).passed()

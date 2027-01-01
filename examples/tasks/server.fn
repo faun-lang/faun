@@ -31,7 +31,7 @@ Tally = {begun: Nat, answered: Nat, cut: Nat, open: Nat}
 
 serve! : (Host, Shared(Tally), Nat, TcpStream) => {}
 serve!(host, tally, times, client) -> (
-  tally.change!(|now| ({open: now.open + 1, *now}, {}))
+  tally.change!(|now| ({open: .add(1), *now}, {}))
   _ = converse!(host, tally, times, client, [])
   _ = client.close!()
   tally.change!(|now| ({open: now.open - 1, *now}, {}))
@@ -43,12 +43,12 @@ converse!(host, tally, times, client, unread) -> (
     host.monotonic_clock.within!(Duration.of_seconds(30), |_|
       read_request!(client, unread)
     )?
-  tally.change!(|now| ({begun: now.begun + 1, *now}, {}))
+  tally.change!(|now| ({begun: .add(1), *now}, {}))
   sent = host.monotonic_clock.finish_within!(Duration.of_seconds(3), |_|
     client.write_pieces!(List.repeat(request.reverse(), times).append([10]))
   )
-  if sent.is_ok() then tally.change!(|now| ({answered: now.answered + 1, *now}, {}))
-  else tally.change!(|now| ({cut: now.cut + 1, *now}, {}))
+  if sent.is_ok() then tally.change!(|now| ({answered: .add(1), *now}, {}))
+  else tally.change!(|now| ({cut: .add(1), *now}, {}))
   sent?
   converse!(host, tally, times, client, rest)
 )

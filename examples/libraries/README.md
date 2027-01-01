@@ -16,6 +16,7 @@ source are its examples and tests.
   [template](template/README.md)
 - **Programs:** [ansi](ansi/README.md), [dns](dns/README.md) (looking up
   names), [http](http/README.md) (a server and a client),
+  [https](https/README.md) (a client for encrypted requests),
   [poller](poller/README.md) (waiting for several things at once),
   [save](save/README.md) (replacing a file),
   [websocket](websocket/README.md)
@@ -39,4 +40,5 @@ Some libraries have repositories of their own:
 [proptest](https://github.com/faun-lang/proptest) (property testing),
 [sha256](https://github.com/faun-lang/sha256) and
 [tls](https://github.com/faun-lang/tls) (encrypted connections).
-Nothing here depends on them.
+Here, `https` depends on `tls`, and the tests of `heap`, `select`, `strings` and
+`trie` on `proptest`.

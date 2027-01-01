@@ -1,0 +1,4 @@
+# Nothing here has an old value of `count`.
+f(name) -> {count: .add(1), name}
+
+g(name) -> Result.map2.{count: .add(1), name}

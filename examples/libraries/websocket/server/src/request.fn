@@ -34,7 +34,7 @@ expect [
 ].all(|text| read_request(text.to_utf8(), 99) == Error(Malformed))
 
 head_size : (List(U8), Nat) -> Result(Nat, [Missing])
-head_size(['\r', '\n', '\r', '\n', *_], at) -> Ok(at)
+head_size(['\r', '\n', '\r', '\n', *], at) -> Ok(at)
 head_size([_, *rest], at) -> head_size(rest, at + 1)
 head_size([], _) -> Error(Missing)
 

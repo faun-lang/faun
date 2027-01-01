@@ -1,0 +1,76 @@
+# Each search agrees with the definition of what it finds, tried at every place.
+
+package {
+  uses: {
+    strings: "../src/strings",
+    proptest: "https://github.com/faun-lang/proptest/releases/download/v0.1.0/BuYhRriirB79WCJEqpS451F5sb4xkZUpEFDMWNoFKUHa.tar.zst",
+  },
+}
+
+import strings {
+  prefix_function, z_function, find_all, find_first, edit_distance, common_subsequence,
+}
+import proptest {check, Source}
+
+# Two letters make repeats and overlaps likely.
+word : (Source, Nat) -> (List(Nat), Source)
+word(source, longest) -> source.list(longest, .nat(1))
+
+starts : (List(Nat), List(Nat)) -> Bool
+starts(text, prefix) -> text.keep(prefix.size()) == prefix
+
+shared : (List(Nat), List(Nat)) -> Nat
+shared([x, *xs], [y, *ys]) if x == y then 1 + shared(xs, ys)
+shared(_, _) -> 0
+
+distance : (List(Nat), List(Nat)) -> Nat
+distance([], ys) -> ys.size()
+distance(xs, []) -> xs.size()
+distance(left is [x, *xs], right is [y, *ys]) ->
+  if x == y then distance(xs, ys)
+  else 1 + distance(xs, ys).min(distance(xs, right)).min(distance(left, ys))
+
+is_within : (List(Nat), List(Nat)) -> Bool
+is_within([], _) -> True
+is_within(_, []) -> False
+is_within(part is [x, *xs], [y, *ys]) ->
+  if x == y then is_within(xs, ys) else is_within(part, ys)
+
+expect check(.pair(|source| word(source, 20), |source| word(source, 4)), |(text, part)|
+  find_all(text, part)
+    == List.range(text.size() + 1).keep_if(|at| starts(text.drop(at), part))
+).passed()
+expect check(.pair(|source| word(source, 20), |source| word(source, 4)), |(text, part)|
+  find_first(text, part) == find_all(text, part).first().set_error(Missing)
+).passed()
+expect check(|source| word(source, 20), |xs|
+  z_function(xs).drop(1)
+    == List.range(xs.size()).drop(1).map(|at| shared(xs, xs.drop(at)))
+).passed()
+
+# The longest proper prefix of the list that also ends it.
+border : List(Nat) -> Nat
+border(xs) -> List.range(xs.size()).keep_if(|size|
+  xs.drop(xs.size() - size) == xs.keep(size)
+).max().ok_or(0)
+
+expect check(|source| word(source, 20), |xs|
+  prefix_function(xs) == xs.with_index().map(|(at, _)| border(xs.keep(at + 1)))
+).passed()
+
+expect check(.pair(|source| word(source, 6), |source| word(source, 6)), |(xs, ys)|
+  edit_distance(xs, ys) == distance(xs, ys)
+).passed()
+
+# The size of a longest common subsequence, from its recursive definition.
+common_size : (List(Nat), List(Nat)) -> Nat
+common_size([], _) -> 0
+common_size(_, []) -> 0
+common_size(left is [x, *xs], right is [y, *ys]) ->
+  if x == y then 1 + common_size(xs, ys)
+  else common_size(xs, right).max(common_size(left, ys))
+
+expect check(.pair(|source| word(source, 8), |source| word(source, 8)), |(xs, ys)| (
+  common = common_subsequence(xs, ys)
+  is_within(common, xs) & is_within(common, ys) & common.size() == common_size(xs, ys)
+)).passed()

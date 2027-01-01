@@ -99,6 +99,6 @@ is_due(event) -> event is Draw(_, _) | event == CloseRequested
 
 noted : (Frame, WindowEvent) -> Frame
 noted(frame, Draw(width, height)) -> {width, height, *frame}
-noted(frame, event) -> {events: frame.events.append(event), *frame}
+noted(frame, event) -> {events: .append(event), *frame}
 expect [KeyDown(4), Draw(3, 2), KeyUp(4)].fold({width: 0, height: 0, events: []}, noted)
   == {width: 3, height: 2, events: [KeyDown(4), KeyUp(4)]}

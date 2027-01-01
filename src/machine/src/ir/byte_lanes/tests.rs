@@ -448,6 +448,62 @@ fn floating_maps_preserve_partial_overlaps_in_place_updates_and_tails() {
     }
 }
 
+/// The index `ahead` past `at`, or `limit` where that is less.
+fn clamped(b: &mut Builder, at: ValueId, ahead: u64, limit: u64) -> ValueId {
+    let ahead = b.constant(W, ahead);
+    let limit = b.constant(W, limit);
+    let index = b.binary(Binary::Add, at, ahead);
+    let past = b.compare(Relation::Less, limit, index);
+    b.if_(past, &[W], |b| b.yield_(&[limit]), |b| b.yield_(&[index]))[0]
+}
+
+/// The sum of each number and the one `ahead` of it, or the one at `limit`.
+fn clamped_map(count: u64, ahead: u64, limit: u64) -> Program {
+    let (mut p, main) = Program::new("main");
+    p.bind_layout(Layout { word_bits: 64 }).unwrap();
+    let data = p.global(&patterns(Format::Binary64));
+    p.define(main, |b, _| {
+        let address = b.address_of(data);
+        let base = b.convert(W, address);
+        let [zero, one, end, offset] = [0, 1, count, 128].map(|value| b.constant(W, value));
+        let dst = b.binary(Binary::Add, base, offset);
+        b.loop_(&[zero], &[], |b, args| {
+            let at = args[0];
+            let next = b.binary(Binary::Add, at, one);
+            let index = clamped(b, at, ahead, limit);
+            let [near, far, write] = [(base, at), (base, index), (dst, at)].map(|(base, at)| {
+                let bytes = b.shift(W, Direction::Up, at, 3);
+                let address = b.binary(Binary::Add, base, bytes);
+                b.convert(Class::Address, address)
+            });
+            let values = [near, far]
+                .map(|at| b.load_as(Width::Word, at, Offset::Bytes(0), Class::fixed(64)));
+            let sum = b.float(folds::add(Format::Binary64), &values);
+            b.store(Width::Word, write, Offset::Bytes(0), sum);
+            let done = b.compare(Relation::Equal, next, end);
+            b.if_(done, &[], |b| b.break_(&[]), |b| b.continue_(&[next]));
+        });
+        b.ret(&[zero]);
+    });
+    p
+}
+
+#[test]
+fn floating_maps_stop_batching_where_an_index_is_clamped() {
+    for count in 1..=16 {
+        for ahead in 0..=5 {
+            for limit in 0..16 {
+                let p = clamped_map(count, ahead, limit);
+                let original = run(&p);
+                let wide = widen(p, Batch::Sixteen);
+                assert_eq!(wide.byte_chunks().len(), 1);
+                let case = format!("{count} {ahead} {limit}");
+                assert_eq!(original.globals, run(&wide).globals, "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn floating_maps_require_wide_vectors_and_separate_rounding_steps() {
     use barb::float::Operation::{Mul, ProductError};

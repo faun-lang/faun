@@ -8,6 +8,7 @@ mod directories;
 mod examples;
 mod files;
 mod http;
+mod https;
 mod lines;
 mod network;
 mod processes;

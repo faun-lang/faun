@@ -303,7 +303,7 @@ Host : {
   #
   # Use `host.stdout.write!` to handle the error yourself.
   print! : (Host, Str) => {}
-  print!(_, text) -> print_from!(text, U64.zero)
+  print!(_, text) -> print_from!(text, 0)
 
   # Writes the text followed by a newline to standard output. Exits with
   # status 1 on failure.

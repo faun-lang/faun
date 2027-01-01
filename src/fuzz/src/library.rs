@@ -470,6 +470,10 @@ fn field_read(wanted: &Ty, types: &mut Types<'_>, at: usize) -> Vec<Slot> {
     vec![Slot::Value(Ty::Record(fields))]
 }
 
+const fn is_number(slot: &Slot) -> bool {
+    matches!(slot, Slot::Value(ty) if ty.is_number())
+}
+
 /// The wanted record, and a new value for its field `at`.
 fn field_update(wanted: &Ty, _: &mut Types<'_>, at: usize) -> Option<Vec<Slot>> {
     let Ty::Record(fields) = wanted else {
@@ -669,5 +673,11 @@ pub(crate) const ENTRIES: &[Entry] = &[
     entry("{b: {1}, *{0}}", |wanted, types| {
         field_update(wanted, types, 1)
     }),
+    entry("{a: .add({1}), *{0}}", |wanted, types| {
+        field_update(wanted, types, 0).filter(|slots| is_number(&slots[1]))
+    }),
     entry("{a.a: {1}, *{0}}", path_update),
+    entry("{a.a: .max({1}), *{0}}", |wanted, types| {
+        path_update(wanted, types).filter(|slots| is_number(&slots[1]))
+    }),
 ];

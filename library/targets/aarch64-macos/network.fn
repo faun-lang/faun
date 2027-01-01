@@ -329,10 +329,7 @@ WatchedTcpListener : [WatchedTcpListener(Handle)].(
     Result(WatchedTcpStream, [WouldWait, TooManyOpen, Stopped, Other(Nat)])
   accept!(WatchedTcpListener(socket), Watcher(queue), key) ->
     accepted!(socket) is (
-      Ok(stream) then registering!(stream, queue, key) is (
-        Ok(watched) then Ok(WatchedTcpStream(watched))
-        Error(Other(code)) then Error(Other(code))
-      )
+      Ok(stream) then registering!(stream, queue, key).map(WatchedTcpStream)
       Error(code) if is_waiting(code) then Error(WouldWait)
         else Error(accept_error(code))?
     )
@@ -372,10 +369,7 @@ Connections : [Connections].(
     Result(ConnectingTcpStream, ConnectError)
   start!(_, address, Watcher(queue), key) -> (
     socket = connecting!(address)?
-    registering!(socket, queue, key) is (
-      Ok(watched) then Ok(ConnectingTcpStream(watched))
-      Error(Other(code)) then Error(Other(code))
-    )
+    registering!(socket, queue, key).map(ConnectingTcpStream)
   )
 )
 
@@ -758,7 +752,7 @@ datagram_in_turn!(socket, longest) -> datagram!(socket, longest) is (
     may_go_on!({})?
     datagram_in_turn!(socket, longest)
   )
-  received then Ok(received?)
+  received then received
 )
 
 send_datagram! : (Handle, List(U8), List(U8)) => Result({}, SendDatagramError)

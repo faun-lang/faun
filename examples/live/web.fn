@@ -35,7 +35,7 @@ converse! :
 converse!(host, room, client, conversation) -> (
   (conversation, request) = conversation.next_request!(host, client)?
   room.change!(|state|
-    (state.count(|counts| {requests: counts.requests + 1, *counts}), {})
+    (state.count(|counts| {requests: .add(1), *counts}), {})
   )
   if request is {segments: ["live"], headers, *}
     & accept(headers) is Ok(accepted) return (

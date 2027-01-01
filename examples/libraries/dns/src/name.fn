@@ -26,7 +26,7 @@ Name : [Name(List(List(U8)))].(
   # not a letter, a digit, `-` or `_` is written as `\` and three digits, since
   # a server may put any byte in a name.
   to_text : Name -> Str
-  to_text(Name(labels)) -> labels.map(|label| label.map(escaped).join("")).join(".")
+  to_text(Name(labels)) -> labels.map(.map(escaped).join("")).join(".")
 
   # Returns whether the names have the same labels, where ASCII letters are
   # equal in either case.
@@ -100,7 +100,7 @@ labels_at(message, at, {began, jumps, size, labels}) -> message.get(at) is (
       began,
       jumps,
       size: longer,
-      labels: labels.append(message.drop(at + 1).keep(count.to_nat())),
+      labels: labels.append(message.slice(at + 1, count.to_nat())),
     })
   )
   Ok(high) if high >= 192 then (
@@ -131,5 +131,5 @@ expect [100, 2000].map(|count| name_at(chain(count), count * 2 - 1).is_ok())
 
 chain : Nat -> List(U8)
 chain(count) -> List.range(count).fold([0], |message, at|
-  message.concat([U8.wrap(192 + (at * 2 - 1) / 256), U8.wrap(at * 2 - 1)])
+  [*message, U8.wrap(192 + (at * 2 - 1) / 256), U8.wrap(at * 2 - 1)]
 )

@@ -11,6 +11,7 @@ import pipes {InputPipe.*, OutputPipe.*, new_pipe!}
 import system {clock!, open_null!, probe!, start_program!, poll_any!}
 import calls {
   Handle,
+  word_at,
   number,
   outcome,
   opened!,
@@ -148,7 +149,7 @@ Programs : [Programs].(
   run_with!(_, command, limits) -> (
     description = described(command)?
     deadline = deadline!(limits.time)
-    open_plumbing!(limits.stdin != []) is (
+    open_plumbing!(!limits.stdin.is_empty()) is (
       Error(code) then unstarted(start_error(code))
       Ok({input, output, errors, feed, from_output, from_errors}) then (
         started = launch!(description, {
@@ -285,7 +286,7 @@ Description = {
 }
 
 none : U64
-none = U64.wrap(18446744073709551615)
+none = 18446744073709551615
 
 described : Command -> Result(Description, [Malformed])
 described({program, arguments, environment, directory}) -> (
@@ -294,11 +295,11 @@ described({program, arguments, environment, directory}) -> (
   if [words, variables, [directory.to_utf8()]].any(.any(.contains(0))) return
     Error(Malformed)
   directed =
-    if directory == "." then {strings: [], places: [U64.zero, none]}
-    else with_string({strings: [], places: [U64.zero]}, directory.to_utf8())
+    if directory == "." then {strings: [], places: [0, none]}
+    else with_string({strings: [], places: [0]}, directory.to_utf8())
   named = words.fold(directed, with_string)
   {strings, places} = variables.fold(
-    {places: named.places.append(none), *named}, with_string
+    {places: .append(none), *named}, with_string
   )
   Ok({
     strings,
@@ -338,7 +339,7 @@ paths(name, _) if name.contains('/') then [name]
 paths(name, environment) -> (
   directories(environment.get("PATH").ok_or([]), [])
     .keep_if(|directory| directory.first() == Ok('/'))
-    .map(|directory| directory.append('/').concat(name))
+    .map(.append('/').concat(name))
 )
 expect paths("a".to_utf8(), Environment.empty.insert("PATH", "/b::c:/d".to_utf8()))
   == ["/b/a".to_utf8(), "/d/a".to_utf8()]
@@ -410,8 +411,8 @@ start_at!(
 # Why a program did not start. The system answers the same where the program is
 # missing as where the directory is.
 why! : (Nat, Str) => StartError
-why!(code, directory) if directory != "." & [2, 13, 20].contains(code) then (
-  if outcome(probe!(directory.to_utf8().concat(['/', 0]))).is_error() then NoDirectory
+why!(code, directory) if directory != "." & code is (2 | 13 | 20) then (
+  if outcome(probe!([*directory.to_utf8(), '/', 0])).is_error() then NoDirectory
   else start_error(code)
 )
 why!(code, _) -> start_error(code)
@@ -423,13 +424,11 @@ start_error(7) -> TooBig
 start_error(8) -> NotExecutable
 start_error(13) -> Denied
 start_error(20) -> Missing
-start_error(23) -> TooManyOpen
-start_error(24) -> TooManyOpen
+start_error(23 | 24) -> TooManyOpen
 start_error(code) -> Other(code)
 
 opening_error : Nat -> [TooManyOpen, Other(Nat)]
-opening_error(23) -> TooManyOpen
-opening_error(24) -> TooManyOpen
+opening_error(23 | 24) -> TooManyOpen
 opening_error(code) -> Other(code)
 
 # The descriptor that becomes a stream, and what this program opened for it, to
@@ -533,11 +532,6 @@ info_of(code, value) -> [
   0,
 ]
 
-word_at : (List(U8), Nat) -> Nat
-word_at(bytes, at) -> [3, 2, 1, 0]
-  .fold(U32.zero, |word, k| (word << 8) | U32.wrap(bytes.get(at + k).ok_or(0)))
-  .to_nat()
-
 signalled! : (Handle, Nat) => Result({}, [Denied, Other(Nat)])
 signalled!(process, signal) -> outcome(process.signal!(signal)) is (
   Ok(_) | Error(3) then Ok({})
@@ -581,9 +575,9 @@ Plumbing = {
 Feed = [Feeding(Handle), Fed]
 
 open_plumbing! : Bool => Result(Plumbing, Nat)
-open_plumbing!(is_fed) -> open_input!(is_fed) is (
-  Error(code) then Error(code)
-  Ok((input, feed)) then open_ends!({}) is (
+open_plumbing!(is_fed) -> (
+  (input, feed) = open_input!(is_fed)?
+  open_ends!({}) is (
     Error(code) then (
       input.close!()
       close_feed!(feed)
@@ -602,16 +596,11 @@ open_plumbing!(is_fed) -> open_input!(is_fed) is (
 )
 
 open_input! : Bool => Result((Handle, Feed), Nat)
-open_input!(False) -> opened!(open_null!({})) is (
-  Ok(handle) then Ok((handle, Fed))
-  Error(code) then Error(code)
-)
-open_input!(True) -> open_ends!({}) is (
-  Ok((input, feed)) then (
-    never_wait!(feed)
-    Ok((input, Feeding(feed)))
-  )
-  Error(code) then Error(code)
+open_input!(False) -> opened!(open_null!({})).map(|handle| (handle, Fed))
+open_input!(True) -> (
+  (input, feed) = open_ends!({})?
+  never_wait!(feed)
+  Ok((input, Feeding(feed)))
 )
 
 close_feed! : Feed => {}
@@ -659,8 +648,7 @@ collect!(process, output, errors, feed, progress, limits) -> (
       (feeding, unsent) =
         if is_ready(ready, 0) then feed!(feed, progress.unsent)
         else (feed, progress.unsent)
-      gathered = gathered!(ready, progress, output, errors, limits.longest)
-      gathered is (
+      gathered!(ready, progress, output, errors, limits.longest) is (
         Ok((stdout, stderr)) if !is_ready(ready, 3) then
           collect!(process, output, errors, feeding, {unsent, stdout, stderr}, limits)
         result then (
@@ -721,8 +709,7 @@ more!(pipe, Open(bytes), longest) -> (
 )
 
 collected : Collected -> List(U8)
-collected(Open(bytes)) -> bytes
-collected(Ended(bytes)) -> bytes
+collected(Open(bytes) | Ended(bytes)) -> bytes
 
 # Writes what the pipe has room for, and closes it after the last. A program that
 # has stopped reading needs no more.
