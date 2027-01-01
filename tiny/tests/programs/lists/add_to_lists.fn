@@ -1,0 +1,60 @@
+# Lists that other lists are added to the end of or put between items.
+Name : {text: Str, n: Nat}
+
+around : (List(x), x, x) -> List(x)
+around(list, a, b) -> [a, *list, b]
+
+between : (List(x), x) -> List(x)
+between(list, a) -> [a, a, *list, a, *list, a]
+
+many : (List(x), x) -> List(x)
+many(list, a) -> list.concat([a, a]).concat([a, a, a, a, a, a])
+
+repeated : (List(x), x, Nat) -> List(x)
+repeated(list, a, n) -> list.concat(List.repeat(a, n))
+
+# A part of a list that goes after another, which can be the same one.
+parts : (List(x), List(x), Nat) -> List(x)
+parts(a, b, n) -> a.concat(b.drop(n)).concat(b.keep(n)).concat(a.slice(n, n))
+
+twice : (List(x), Nat) -> List(x)
+twice(list, n) -> list.concat(list.drop(n))
+
+turned : (List(x), Nat) -> List(x)
+turned(list, n) -> (
+  (front, rest) = list.split_at(n)
+  front.reverse().concat(rest)
+)
+
+result : Nat -> Result(Nat, Str)
+result(n) -> if n == 1 then Error("no".repeat(n)) else Ok(n)
+
+main!(host) -> (
+  n = host.args!().size() + 2
+  numbers = List.range(n).map(.add(n))
+  big = [10.pow(20 + n), n]
+  texts = ["a".repeat(n), "b"]
+  names = texts.map(|text| {text, n: text.size()})
+  none = numbers.keep_if(|x| x > 100)
+  [numbers, big, none].each!(|list| (
+    host.println!("${around(list, 1, 2)} ${between(list, 7)}")
+    host.println!("${many(list, 10.pow(18 + n))} ${repeated(list, 10.pow(18 + n), n)}")
+    host.println!("${repeated(list, 5, 0)} ${parts(list, big, 1)} ${parts(list, list, 1)}")
+    host.println!("${twice(list, 1)} ${turned(list, 1)} ${list}")
+  ))
+  [
+    around(texts, "x", "y"), between(texts, "z"), many(texts, "w"),
+    repeated(texts, "r".repeat(n), 3), parts(texts, texts, 1), twice(texts, 1), texts,
+  ].each!(|list| host.println!("${list}"))
+  [
+    between(names, {text: "c", n}), many(names, {text: "d", n: 0}), names,
+    repeated(names, {text: "e".repeat(n), n}, n), parts(names, names, 1),
+  ].each!(|list| host.println!("${list.map(|name| name.text)} ${list.map(|name| name.n)}"))
+  some = around(List.range(n).map(result), result(0), result(1))
+  host.println!(between(some, result(n)).map(|x| if x is Error(e) then e else "ok").join(" "))
+  host.println!("${around([0.5, 1.5], 2.5, 3.5)} ${repeated([1.5], 2.5, n)}")
+  bytes = "hello".to_utf8()
+  host.println!("${around(bytes, 1, 2)} ${repeated(bytes, 9, n)} ${parts(bytes, bytes, n)}")
+  host.println!("${numbers} ${big} ${bytes}")
+  host.exit!(0)
+)

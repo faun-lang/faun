@@ -985,7 +985,7 @@ impl Program {
     }
 
     fn call(&mut self, ssa: &Ssa, j: usize, after: usize, args: Args, taken: u64) {
-        use Host::{Append, Arguments, Array, Cons, Private, SplitText};
+        use Host::{Append, Arguments, Array, Cons, Grow, Private, SplitText};
         let args = ssa.args(args);
         let (v, inst) = ssa.code[j];
         // A call can borrow and take the same value. Keep the borrow live
@@ -996,7 +996,11 @@ impl Program {
             }
         }
         let grows = matches!(inst, Inst::Host(Append | Cons, _)) && ssa.repr[v.index()].packed();
-        if (grows || matches!(inst, Inst::Host(Private | Array | SplitText | Arguments, _)))
+        if (grows
+            || matches!(
+                inst,
+                Inst::Host(Private | Array | Grow | SplitText | Arguments, _)
+            ))
             && pointers(ssa, v)
         {
             self.effect(j + 1, Host::Manage, v);

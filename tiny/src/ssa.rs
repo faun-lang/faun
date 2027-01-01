@@ -422,12 +422,29 @@ impl Ssa {
         Some((op, self.args(args)))
     }
 
+    /// The list that the second of two lists to join is from, and where it starts there,
+    /// if it goes to the end.
+    fn rest(&self, lists: &[Val]) -> Option<[Val; 2]> {
+        if let &[_, list, start, count] = lists {
+            let Inst::Binary(Bin::Sub, size, n) = self.earlier(count)? else {
+                return None;
+            };
+            let whole = matches!(self.earlier(size)?, Inst::Length(x) if x == list);
+            return (whole && n == start).then_some([list, start]);
+        }
+        let (Host::Suffix, rest) = self.producer(lists[1])? else {
+            return None;
+        };
+        rest.try_into().ok()
+    }
+
     /// Reordering a prefix leaves the suffix in place. Joining the halves
     /// in the other order rotates the whole list.
-    pub(crate) fn rejoin(&mut self, a: Val, b: Val) -> Option<Inst> {
-        let (op, args) = self.producer(a)?;
+    pub(crate) fn rejoin(&mut self, lists: Args) -> Option<Inst> {
+        let lists = self.args(lists);
+        let (op, args) = self.producer(lists[0])?;
         if let (Host::Suffix, &[xs, by]) = (op, args) {
-            let (Host::Prefix, &[list, n, size]) = self.producer(b)? else {
+            let (Host::Prefix, &[list, n, size]) = self.producer(lists[1])? else {
                 return None;
             };
             ((xs, by) == (list, n)).then_some(())?;
@@ -439,10 +456,7 @@ impl Ssa {
         let (Host::Prefix, &[xs, n, _]) = self.producer(args[0])? else {
             return None;
         };
-        let (Host::Suffix, rest) = self.producer(b)? else {
-            return None;
-        };
-        (rest == [xs, n]).then_some(())?;
+        (self.rest(lists)? == [xs, n]).then_some(())?;
         let args = match *args {
             [_, end] => self.arguments([xs, end]),
             [_, end, by] => self.arguments([xs, end, by]),
@@ -509,6 +523,7 @@ impl Ssa {
             | Host::Reverse
             | Host::Rotate
             | Host::Concat
+            | Host::ConcatPart
             | Host::Grow
             | Host::Prefix
             | Host::Suffix
@@ -917,6 +932,7 @@ routines! {
     ArrayOver(INDEX, LIST) -> LIST,
     Cons(LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
+    ConcatPart(LIST, LIST, INDEX, INDEX) -> LIST,
     Prefix(LIST, INDEX, INDEX) -> LIST,
     Suffix(LIST, INDEX) -> LIST,
     Reverse(LIST, INDEX) -> LIST,

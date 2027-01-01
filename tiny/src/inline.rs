@@ -1315,9 +1315,7 @@ impl Writer {
     /// An operation other than a binary one that can give the same for less.
     fn simpler(&mut self, inst: Inst, ty: Repr) -> Option<Inst> {
         match inst {
-            Inst::Host(Host::Concat, args) if let &[a, b] = self.ssa.args(args) => {
-                self.ssa.rejoin(a, b)
-            }
+            Inst::Host(Host::Concat | Host::ConcatPart, args) => self.ssa.rejoin(args),
             Inst::Host(Host::EqualWords | Host::EqualPart, args) => self.equals_literal(args),
             _ => self.constant_field(inst, ty).map(Inst::Num),
         }
