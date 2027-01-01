@@ -1,0 +1,34 @@
+# Each step computes new inputs in the registers of those that they replace.
+mix : (U64, U64) -> U64
+mix(a, b) -> if a < 3 then b else mix(a / 2, b * 3 + a)
+
+# Both tail calls with new values for `a` compute them where it was.
+turn : (Nat, U64, U64, U64, U64, F64, Str, U64) -> Str
+turn(0, a, b, c, d, x, name, e) -> "${a} ${b} ${c} ${d} ${x.to_fixed(3)} ${name} ${e}"
+turn(n, a, b, c, d, x, name, e) ->
+    if a % 3 != 1 then
+        turn(n - 1, c, b, a, b, x, name, e)
+    if a % 2 == 0 then
+        turn(n - 1, mix(a, a), b, b / 7, b, x, name, c)
+    else
+        turn(n - 1, e ^ 3, d, b, d, x, name, b)
+
+# The inputs trade places, so each move needs the old values of the others.
+rotate : (Nat, U64, U64, U64) -> Str
+rotate(0, a, b, c) -> "${a} ${b} ${c}"
+rotate(n, a, b, c) -> rotate(n - 1, b, c, a)
+
+# The multiplication for a division by 7 must not lose the number.
+sevenths : (Nat, U64, U64, U64) -> U64
+sevenths(0, a, b, c) -> a ^ b ^ c
+sevenths(n, a, b, c) -> sevenths(n - 1, (a * 5) / 7, a + c, (b * 9) / 7)
+
+main!(host) -> (
+  n = host.args!().size()
+  [0, 1, 2, 5, 9, 30].each!(|k| (
+    host.println!(turn(k + n, 923896, 284320, 567266, 43192, 53.25, "s74", 518203))
+    host.println!(rotate(k + n, 1, 2, 3))
+    host.println!("${sevenths(k + n, 11400714819323198485, 7, 99)}")
+  ))
+  host.exit!(0)
+)
