@@ -4,7 +4,7 @@ use super::{Arg, DefId, Errors, Front, Value};
 use crate::{
     check::{
         BOOL, BYTES, EMPTY, END_RECORD, ERRORS, FAILED, INT, INTS, LAST, NAT, NUMS, RECORD, TEXT,
-        TRY, Ty, U64, integer, payload, scalar, word_equality,
+        TRY, Ty, U32, U64, integer, payload, scalar, word_equality,
     },
     index::Constructor,
     ssa::{Bin, Host, Inst, Val},
@@ -357,7 +357,7 @@ impl<'a> Front<'a, '_> {
             let (v, t) = self.invoke_values(own, &[a, b])?;
             let order = self.order_type()?;
             self.types.unify(t, order)?;
-            let code = self.field_of(v, 0, U64);
+            let code = self.field_of(v, 0, U32);
             if derived == Derived::Compare {
                 return Some((code, U64));
             }
@@ -561,12 +561,12 @@ impl<'a> Front<'a, '_> {
         if all.len() == 1 {
             return self.derive_case(derived, pairs, t, all[0]);
         }
-        let x = self.field_of(pairs.a, 0, U64);
+        let x = self.field_of(pairs.a, 0, U32);
         if derived == Derived::HashInto {
             let (b, u) = self.hash_word(x, (pairs.b, pairs.u))?;
             return self.derive_chain(derived, Pairs { b, u, ..pairs }, t, all);
         }
-        let y = self.field_of(pairs.b, 0, U64);
+        let y = self.field_of(pairs.b, 0, U32);
         let test = self.ssa.binary(Bin::Eq, x, y, BOOL);
         let yes = self.ssa.start();
         let same = self.derive_chain(derived, pairs, t, all)?;

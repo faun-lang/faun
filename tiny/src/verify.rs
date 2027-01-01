@@ -493,7 +493,7 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
-            Inst::Field(x, 0) if self.tagged.has(f.repr[x.index()]) => is(v, U32),
+            Inst::Field(x, 0) if self.tagged.has(f.repr[x.index()]) => f.ty(v) == U32,
             Inst::Field(x, _) | Inst::ReleaseRest(x, ..) | Inst::Renew(x, ..) => record(f.ty(x)),
             Inst::Refill(args, _) => {
                 let [old, tag, ..] = f.args(args) else {
