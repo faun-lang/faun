@@ -1,0 +1,14 @@
+# count: 0, 1, 5
+extend : (List(U8), Nat, Nat) -> List(U8)
+extend(xs, n, back) ->
+  n.times(xs, |ys| ys.append(ys.get(ys.size() - back).ok_or(9)))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() - 1
+  xs = [U8.wrap(n), 4]
+  a = extend(xs, n, 2)
+  b = extend([], n, 1)
+  c = extend(xs, n, 0)
+  d = n.times([U16.wrap(3)], |ys| ys.append(U16.wrap(ys.size())))
+  "${xs} ${a} ${b} ${c} ${d}"
+))

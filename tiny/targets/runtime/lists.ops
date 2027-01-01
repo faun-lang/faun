@@ -283,6 +283,13 @@ fn append(list, count, more) {
     return list;
 }
 
+# Extend a list once before filling its new items.
+fn grow(list, more, stride) {
+    if !more { return list; }
+    if (more | (load(list) + more)) >> 40 { exit 1; }
+    return move_items(list, more, stride);
+}
+
 fn set_word(list, at, value, more) {
     mode = more & 3;
     stride = more >> 2;

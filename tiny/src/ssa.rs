@@ -494,6 +494,7 @@ impl Ssa {
             | Host::Reverse
             | Host::Rotate
             | Host::Concat
+            | Host::Grow
             | Host::Prefix
             | Host::Suffix
             | Host::Sublist
@@ -906,6 +907,7 @@ routines! {
     Rotate(LIST, INDEX, INDEX) -> LIST,
     Swap(LIST, INDEX, INDEX) -> LIST,
     Append(LIST, INDEX) -> LIST,
+    Grow(LIST, INDEX) -> LIST,
     RoundWord(U64) -> F64,
     IntegerPart(F64, INT, BOOL) -> INT,
     Fresh,

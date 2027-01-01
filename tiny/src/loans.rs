@@ -15,6 +15,7 @@ pub(crate) const fn takes(op: Host) -> u64 {
         | Host::Rotate
         | Host::Swap
         | Host::Append
+        | Host::Grow
         | Host::Prefix
         | Host::Suffix
         | Host::Sublist
