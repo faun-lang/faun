@@ -6,9 +6,9 @@ import system {start_task!, key_of}
 import calls {
   set_tried!, would_wait, still_connecting, was_refused, was_reset
 }
-import tasks {
+import tasks {Call.*, first_pretended}
+import loop {
   Wait.*,
-  Call.*,
   Answer.*,
   Rest.*,
   World: Tasks,
@@ -25,7 +25,6 @@ import tasks {
   stops_told,
   time_passed,
   parts_of,
-  first_pretended,
 }
 
 export {try_every_order!, World, Tried}

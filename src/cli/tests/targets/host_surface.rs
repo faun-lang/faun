@@ -210,6 +210,7 @@ fn copied_target_modules_agree() {
         ("clocks.fn", &without_tasks),
         ("clocks.fn", &networked),
         ("tasks.fn", &networked),
+        ("loop.fn", &networked),
         ("orders.fn", &networked),
         ("entropy.fn", &everywhere),
         ("environment.fn", &networked),
