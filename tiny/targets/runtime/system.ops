@@ -8,21 +8,24 @@ fn map(size, flags) {
 # Set once Linux has no huge page to give. The next word is for its answer.
 const SMALL_PAGES = 3464;
 
-# Map memory for the heap, in huge pages of 2 MiB if possible. They avoid most
-# page faults. Without free ones Linux stops to look for room every time, so
-# try the first huge page and give up for good if it didn't work.
-fn map_heap(size) {
-    p = map(size, 0);
-    at = (p + HUGE - 1) & -HUGE;
+# Use huge pages of 2 MiB for some memory if possible. They avoid most page
+# faults. Without free ones Linux stops to look for room every time, so try the
+# one at `at` and give up for good if it didn't work.
+fn advise(p, size, at) {
     if HUGE && at + HUGE <= p + size && !load(heap + SMALL_PAGES) {
         call(MADVISE, p, size, 14, 0);
-        store(at, 0);
+        store(at, load(at));
         call(MINCORE, at + PAGE, PAGE, heap + SMALL_PAGES + 8, 0);
         if !(load(heap + SMALL_PAGES + 8) & 1) {
             store(heap + SMALL_PAGES, 1);
             call(MADVISE, p, size, 15, 0);
         }
     }
+}
+
+fn map_heap(size) {
+    p = map(size, 0);
+    advise(p, size, (p + HUGE - 1) & -HUGE);
     return p;
 }
 

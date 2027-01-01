@@ -62,6 +62,8 @@ impl System {
             ("NORESERVE", sys(0x4000, 0x4000, 64)),
             ("MMAP", sys(9, 222, 197)),
             ("MUNMAP", sys(11, 215, 73)),
+            // macOS can't move pages.
+            ("MREMAP", sys(25, 216, 0)),
             ("MADVISE", sys(28, 233, 0)),
             ("MINCORE", sys(27, 232, 0)),
             ("HUGE", sys(1 << 21, 1 << 21, 0)),
