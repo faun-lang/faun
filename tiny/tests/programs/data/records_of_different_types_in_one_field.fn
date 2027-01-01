@@ -1,0 +1,14 @@
+# The first field is a record in both constructors, but the numbers in the two
+# records have different places and limits.
+# run: 0, 61
+Named = {name: Str, n: Nat}
+Entry : [Of(Named), Pair((Nat, Str), Int)]
+weigh : Entry -> Nat
+weigh(Of(x)) -> x.n + x.name.size()
+weigh(Pair((n, name), _)) -> n + name.size() + 1
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  pairs = List.repeat(Pair((2.pow(n + 2), "pair ${n}"), 0 - 5), 2)
+  xs = pairs.append(Of({name: "named", n}))
+  "${pairs.map(weigh)} ${xs.map(weigh)}"
+))

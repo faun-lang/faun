@@ -50,10 +50,14 @@ pub(super) const NAMED: Ty = END_RECORD - narrow(UNDECLARED);
 pub(super) const UNDECLARED: usize = 38;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
-/// In a finished function, a list of records that have `PACKED` less than this
-/// many words, side by side.
-pub(super) const PACKED: Ty = 0x7f00;
-pub(super) const END_PACKED: Ty = PACKED + 14;
+/// In a finished function, a list with the words of its items side by side. The low
+/// bits have the number of words. The next ones say which words are pointers. In the
+/// last half, the first word is a tag.
+pub(super) const PACKED: Ty = 0x7800;
+pub(super) const PACKED_TAGS: Ty = PACKED + 0x400;
+pub(super) const END_PACKED: Ty = PACKED_TAGS + 0x3f7;
+/// The most words that an item of such a list can have.
+pub(super) const MOST_WORDS: usize = 7;
 const _: () = assert!(LAST < PACKED);
 
 /// The generic type of tuples with `n` members.
@@ -186,6 +190,123 @@ struct Open {
     args: Vec<Ty>,
 }
 
+/// What a word of a list item can be. A word has one meaning to the runtime in every
+/// item, so constructors can only share it between fields that count alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Word {
+    #[default]
+    Unused,
+    /// The index of a constructor.
+    Tag,
+    /// A number or a constructor that is never a pointer.
+    Small,
+    /// A number that can be a pointer to its digits.
+    Number,
+    /// Any bits, including those that look like such a pointer.
+    Bits,
+    Pointer,
+    /// A pointer to a record of this type. What is known about the fields of a record
+    /// depends on its type, so no other record shares the word.
+    Record(Ty),
+    /// What the argument with this number is.
+    Argument(u8),
+    /// A result with this argument as its value.
+    Outcome(u8),
+}
+
+impl Word {
+    /// The word for a field of a known type, if a list can hold one.
+    pub(super) fn of(t: Ty) -> Option<Self> {
+        Some(match payload(t).unwrap_or(t) {
+            INT | NAT => Self::Number,
+            U8 | U16 | U32 | BOOL => Self::Small,
+            U64 | F64 => Self::Bits,
+            t @ RECORD..=END_RECORD => Self::Record(t),
+            t if crate::share::managed(t) => Self::Pointer,
+            _ => return None,
+        })
+    }
+
+    /// The word for a result with a value of this type.
+    pub(super) fn outcome(t: Ty) -> Option<Self> {
+        // Some values go in a record.
+        result(t).map_or(Some(Self::Pointer), Self::of)
+    }
+
+    const fn pointer(self) -> bool {
+        matches!(self, Self::Pointer | Self::Record(_))
+    }
+
+    /// One word for the fields of two constructors.
+    fn shared(self, other: Self) -> Option<Self> {
+        match (self, other) {
+            (Self::Unused, x) | (x, Self::Unused) => Some(x),
+            (Self::Small, Self::Number) | (Self::Number, Self::Small) => Some(Self::Number),
+            _ => (self == other).then_some(self),
+        }
+    }
+}
+
+/// The words of the items of a list, if they are side by side.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Flat {
+    width: u8,
+    mixed: bool,
+    /// Whether another record can hold the words, which are the numbers of a record.
+    pub(super) plain: bool,
+    /// Whether a declared type has a field of this one. Its items often move whole
+    /// between such a field and a list, so any with pointers stay behind one.
+    held: bool,
+    words: [Word; MOST_WORDS],
+}
+
+impl Flat {
+    /// Where a table has a type: the last ones first, which every program has.
+    fn place(t: Ty) -> Option<usize> {
+        Some(match t {
+            ERRORS..=END_RECORD => wide(END_RECORD - t),
+            RECORD..ERRORS => wide(t - RECORD + END_RECORD + 1 - ERRORS),
+            _ => return None,
+        })
+    }
+
+    /// Use the words of a record with these types. Return whether they are all numbers.
+    pub(super) fn set(&mut self, types: impl Iterator<Item = Ty> + Clone, owner: Ty) -> bool {
+        let held = self.held;
+        *self = Self::default();
+        self.add(types.clone().map(|t| Word::of(t).filter(|_| t != owner)));
+        self.held = held;
+        self.plain = !self.mixed && types.into_iter().all(scalar);
+        self.plain
+    }
+
+    /// Keep the items behind pointers if they can't be side by side, or if they are
+    /// mostly pointers. A copy has to count each of those.
+    pub(super) fn finish(&mut self) {
+        let pointers = self.words.iter().filter(|w| w.pointer()).count();
+        let most = pointers > 1 && 2 * pointers > self.width.into();
+        if self.mixed || self.held && pointers > 0 || most {
+            self.width = 0;
+        }
+    }
+
+    /// Add the words of a constructor. No list holds items side by side if
+    /// they are too long or if their constructors can't share a word.
+    pub(super) fn add(&mut self, words: impl Iterator<Item = Option<Word>>) {
+        let mut n = 0;
+        for word in words {
+            let shared = word.and_then(|w| self.words.get(usize::from(n))?.shared(w));
+            let Some(word) = shared else {
+                self.mixed = true;
+                return;
+            };
+            self.words[usize::from(n)] = word;
+            n += 1;
+        }
+        self.width = self.width.max(n);
+    }
+}
+
 enum Need {
     Unsigned,
     Signed,
@@ -217,9 +338,8 @@ pub(super) struct Types {
     /// record that is the same as the argument can then look like it needs a `Shape`.
     pub(super) unsure: bool,
     pub(super) error: Option<String>,
-    /// How many words an item takes in a list of each declared record, or 0
-    /// for a pointer. Empty if every record is behind one.
-    pub(super) widths: Vec<u8>,
+    /// How a list holds the items of each declared type.
+    pub(super) flats: Vec<Flat>,
     /// Whether each declared record holds the words of another one.
     pub(super) nested: Vec<bool>,
 }
@@ -233,12 +353,84 @@ impl Types {
     }
     /// How many words a field with this type takes, if it holds a record.
     pub(super) fn inner(&self, field: Ty) -> Option<u8> {
-        self.width(field).filter(|_| !self.nested(field))
+        let flat = self.flats.get(Flat::place(field)?)?;
+        flat.plain.then_some(flat.width)
+    }
+    /// The entry in the table for a declared type.
+    pub(super) fn entry(&mut self, t: Ty) -> &mut Flat {
+        let i = Flat::place(t).unwrap();
+        if i >= self.flats.len() {
+            self.flats.resize(i + 1, Flat::default());
+        }
+        &mut self.flats[i]
+    }
+    /// Note that a declared type has a field with this type.
+    pub(super) fn hold(&mut self, field: Option<Ty>) {
+        if let Some(t @ RECORD..=END_RECORD) = field.map(|t| payload(t).unwrap_or(t)) {
+            self.entry(self.declared(t)).held = true;
+        }
+    }
+    /// The declaration that a type with known arguments comes from.
+    pub(super) fn declared(&self, t: Ty) -> Ty {
+        let i = wide((ERRORS - 1).wrapping_sub(t));
+        self.generics.applied.get(i).map_or(t, |a| a.0)
+    }
+    fn flat(&self, item: Ty) -> Option<&Flat> {
+        let place = Flat::place(self.declared(item))?;
+        self.flats.get(place).filter(|f| f.width != 0)
     }
     /// How many words the items of a list have, if it has no pointers to them.
     pub(super) fn width(&self, item: Ty) -> Option<u8> {
-        let width = self.widths.get(wide(item.checked_sub(RECORD)?));
-        width.copied().filter(|&n| n != 0)
+        Some(self.flat(item)?.width)
+    }
+    /// The type in a finished function of a list with its items side by side, or
+    /// nothing while an argument that can be a pointer has no type.
+    pub(super) fn packed(&mut self, t: Ty, last: bool) -> Option<Ty> {
+        let ty = self.layout(t);
+        let rows = payload(ty).unwrap_or(ty);
+        if !(RECORDS..=END_RECORDS).contains(&rows) {
+            return Some(ty);
+        }
+        let Some(&flat) = self.flat(rows - STRIDE) else {
+            return Some(ty);
+        };
+        let mut root = self.root(t);
+        if (OPEN..LISTS).contains(&root) {
+            root = self.root(self.argument(root, 0));
+        }
+        let item = if root < LISTS {
+            rows - STRIDE
+        } else {
+            self.item(root)?
+        };
+        let mut pointers = 0;
+        for (i, &word) in flat.words[..flat.width.into()].iter().enumerate() {
+            pointers |= Ty::from(self.points(word, item, last)?) << i;
+        }
+        let start = if flat.words[0] == Word::Tag {
+            PACKED_TAGS
+        } else {
+            PACKED
+        };
+        Some(start + Ty::from(flat.width) + (pointers << 3))
+    }
+    /// Whether a word of an item has pointers.
+    fn points(&mut self, word: Word, item: Ty, last: bool) -> Option<bool> {
+        let (Word::Argument(n) | Word::Outcome(n)) = word else {
+            return Some(word.pointer());
+        };
+        let given = self.given(item, n.into());
+        let given = given.map_or(NAT, |t| self.layout(t));
+        if variable(given) && !self.undecided(given) && !self.is_never(given) && !last {
+            return None;
+        }
+        let given = if given > LAST { NAT } else { given };
+        let word = if matches!(word, Word::Argument(_)) {
+            Word::of(given)
+        } else {
+            Word::outcome(given)
+        };
+        Some(word.is_some_and(Word::pointer))
     }
     pub(super) fn fresh(&mut self) -> Ty {
         self.var(0)
@@ -482,8 +674,7 @@ impl Types {
         if payload(t).is_some() {
             return RESULT;
         }
-        let i = wide((ERRORS - 1).wrapping_sub(t));
-        self.generics.applied.get(i).map_or(t, |a| a.0)
+        self.declared(t)
     }
     // The type for a generic one whose arguments are known.
     fn applied(&mut self, root: Ty) -> Option<Ty> {

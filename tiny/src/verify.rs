@@ -306,7 +306,9 @@ impl Program {
                     for (p, &v) in params.params().zip(f.args(args)) {
                         defined(v)?;
                         // Sums may start at integer zero.
-                        let zero = f.ty(p) == F64 && f.number(v, 0);
+                        let zero = f.ty(p) == F64 && f.number(v, 0)
+                            // Only the arms for other constructors read a missing field.
+                            || f.repr[v.index()] == Repr::MISSING && crate::check::integer(f.ty(p));
                         let (a, b) = (f.ty(v), f.ty(p));
                         let error = b == FAILED && f.stops(v);
                         // A short circuit passes the loop bound as the next index.
@@ -497,6 +499,10 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
+            Inst::Item(x, at) => {
+                let tagged = f.repr[x.index()].tags() == self.tagged.has(f.repr[v.index()]);
+                packed(f.ty(x)) && tagged && is(at, INDEX) && record(f.ty(v))
+            }
             Inst::Field(x, 0) if self.tagged.has(f.repr[x.index()]) => f.ty(v) == U32,
             Inst::Field(x, _) | Inst::ReleaseRest(x, ..) | Inst::Renew(x, ..) => record(f.ty(x)),
             Inst::Refill(args, _) => {
@@ -515,9 +521,9 @@ impl Program {
             Inst::TakeField(x, i) => {
                 record(f.ty(x)) && i < 64 && (record(f.ty(v)) || list(f.ty(v)))
             }
-            Inst::TakeItem(x, at) => {
+            Inst::TakeItem(x, at, _) => {
                 is(at, INDEX)
-                    && element(x).is_some_and(|t| is(v, t))
+                    && (packed(f.ty(x)) || element(x).is_some_and(|t| is(v, t)))
                     && (record(f.ty(v)) || list(f.ty(v)))
             }
             Inst::Binary(op, a, b) => match op {
@@ -892,8 +898,8 @@ main!(h) -> (
     let main = &program.functions[&0];
     program.function(main).unwrap();
     let records = |i: &&_| matches!(i, Inst::Record(..));
-    // The map makes one.
-    assert_eq!(code(main).iter().filter(records).count(), 1);
+    // The list holds the fields of each item.
+    assert_eq!(code(main).iter().filter(records).count(), 0);
 }
 
 #[test]
@@ -2101,7 +2107,7 @@ main!(h) -> (
         let &(field, _) = main
             .code
             .iter()
-            .find(|i| matches!(i.1, Inst::Field(_, 0)))
+            .find(|i| matches!(i.1, Inst::Read(_, _, 0)))
             .unwrap();
         assert_eq!(main.ranges[field.index()].small(), small);
     }
@@ -2157,7 +2163,7 @@ main!(host) -> host.exit!(U8.wrap(offsets.count(|(x, y)| x + y > 5)))"
         let &(y, _) = main
             .code
             .iter()
-            .find(|i| matches!(i.1, Inst::Field(_, 1)))
+            .find(|i| matches!(i.1, Inst::Read(_, _, 1)))
             .unwrap();
         assert_eq!(main.ranges[y.index()].small(), small);
     }
@@ -2176,8 +2182,8 @@ main!(h) -> h.exit!(U8.wrap(last(h.args!().size())))";
 fn borrow_a_map_slot_even_with_a_literal_fallback() {
     let text = "main!(h) -> (
   n = h.args!().size()
-  xs = List.range(10).fold(Map.empty, |m, x| m.insert(x, x + n))
-  h.exit!(U8.wrap(xs.get(n).ok_or(0)))
+  xs = List.range(10).fold(Map.empty, |m, x| m.insert(x, [x + n]))
+  h.exit!(U8.wrap(xs.get(n).ok_or([]).size()))
 )";
     let program = build("main.fn", text).unwrap();
     let main = &program.functions[&0];

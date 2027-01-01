@@ -12,10 +12,18 @@ struct Counted {
     /// The block that jumps back, and what it passes.
     last: usize,
     next: Args,
-    /// The item that each step starts by reading from a constant list.
-    item: Option<(Val, Inst)>,
+    items: Option<Items>,
     /// The blocks that stop the loop early, by setting the index to the count.
     stops: Vec<usize>,
+}
+
+/// What each step starts by reading from a constant list.
+#[derive(Clone, Copy)]
+struct Items {
+    list: Inst,
+    /// How many instructions find the first word of an item, and then read words.
+    first: usize,
+    reads: usize,
 }
 
 impl Body<'_> {
@@ -37,7 +45,7 @@ impl Body<'_> {
     /// The loop whose body starts at block `i`, if it's worth writing out.
     fn short(self, i: usize, calls: &Calls<'_>) -> Option<Counted> {
         let counted = self.counted(i)?;
-        let known = counted.item.is_some();
+        let known = counted.items.is_some();
         let body = &self.blocks[i..=counted.last];
         let mut size = 0;
         let mut constant = vec![counted.index];
@@ -112,7 +120,7 @@ impl Body<'_> {
             count: usize::try_from(count).ok()?,
             last,
             next,
-            item: self.item(i, index),
+            items: self.items_read(i, index),
             stops,
         })
     }
@@ -166,44 +174,55 @@ impl Body<'_> {
         })
     }
 
-    /// The item that block `i` starts by reading from a constant list.
-    fn item(self, i: usize, index: Val) -> Option<(Val, Inst)> {
-        match *self.code[self.blocks[i].range()].first()? {
-            (item, Inst::Read(list, at, 0)) if at == index => self
-                .defined(i - 1, list)
-                .filter(|list| matches!(list, Inst::Global(_) | Inst::Literal(..)))
-                .map(|list| (item, list)),
-            _ => None,
-        }
+    /// The items that block `i` starts by reading from a constant list.
+    fn items_read(self, i: usize, index: Val) -> Option<Items> {
+        let code = &self.code[self.blocks[i].range()];
+        let (first, at) = match *code {
+            [(n, Inst::Num(_)), (at, Inst::Binary(Bin::Mul, x, y)), ..] if (x, y) == (index, n) => {
+                (2, at)
+            }
+            _ => (0, index),
+        };
+        let Inst::Read(list, ..) = code.get(first)?.1 else {
+            return None;
+        };
+        let read = |c: &&(Val, Inst)| matches!(c.1, Inst::Read(x, i, _) if (x, i) == (list, at));
+        let reads = code[first..].iter().take_while(read).count();
+        self.defined(i - 1, list)
+            .filter(|list| reads > 0 && matches!(list, Inst::Global(_) | Inst::Literal(..)))
+            .map(|list| Items { list, first, reads })
     }
 }
 
 impl Writer {
-    /// For an array initialized in order, copy the values without the stores.
-    fn records_from(&mut self, table: Body<'_>, list: Val, count: usize) -> Option<Vec<Val>> {
-        let (made, writes) = table
-            .code
-            .split_at_checked(table.code.len().checked_sub(2 * count)?)?;
-        let [fields @ .., (array, Inst::Host(Host::Array, _))] = made else {
+    /// For an array initialized in order, copy the words of its items without the
+    /// stores.
+    fn records_from(&mut self, table: Body<'_>, list: Val) -> Option<Vec<Val>> {
+        let array = table.code.iter().position(|c| c.0 == list)?;
+        let (fields, [(_, Inst::Host(Host::Array, _)), writes @ ..]) = table.code.split_at(array)
+        else {
             return None;
         };
-        if *array != list
-            || !fields
-                .iter()
-                .all(|x| matches!(x.1, Inst::Num(_) | Inst::Record(_)))
+        if !fields
+            .iter()
+            .all(|x| matches!(x.1, Inst::Num(_) | Inst::Record(_)))
         {
             return None;
         }
-        let mut items = Vec::with_capacity(count);
-        for pair in writes.as_chunks::<2>().0 {
-            let &[(at, Inst::Num(i)), (_, Inst::Store(dst, index, item, 0))] = pair else {
-                return None;
-            };
-            if dst != list || index != at || item >= list || usize::try_from(i).ok()? != items.len()
-            {
-                return None;
+        let mut items = Vec::with_capacity(writes.len());
+        let mut place = (list, 0);
+        for &(v, inst) in writes {
+            match inst {
+                Inst::Num(i) => place = (v, i),
+                Inst::Store(to, at, x, i)
+                    if (to, at) == (list, place.0)
+                        && x < list
+                        && usize::try_from(place.1).ok()? + usize::from(i) == items.len() =>
+                {
+                    items.push(x);
+                }
+                _ => return None,
             }
-            items.push(item);
         }
         let base = self.names.len();
         self.names.resize(base + table.repr.len(), Val::NONE);
@@ -254,7 +273,7 @@ impl Writer {
         if let [(_, literal @ Inst::Literal(..))] = table.code {
             return self.items(table, *literal, count, repr, calls);
         }
-        self.records_from(table, array, count)
+        self.records_from(table, array)
     }
 
     /// Write out every step of a loop whose body starts at block `i`. Return the
@@ -265,39 +284,41 @@ impl Writer {
             count,
             last,
             next,
-            item,
+            items,
             stops,
         } = f.short(i, calls)?;
         let limit = i64::try_from(count).ok()?;
-        let items = match item {
-            Some((item, list)) => self.items(f, list, count, f.repr[item.index()], calls)?,
-            None => vec![],
+        let (start, reads, words) = match items {
+            Some(x) => {
+                let (start, code) = f.code[f.blocks[i].range()].split_at(x.first);
+                let words = self.items(f, x.list, count, f.repr[code[0].0.index()], calls)?;
+                (start, &code[..x.reads], words)
+            }
+            None => (&[][..], &[][..], vec![]),
         };
+        let width = words.len() / count;
         self.ssa.blocks[self.starts[i - 1].index()].end =
             End::Jump(BlockId::new(i), Args::default());
         let first = wide(f.blocks[i - 1].params.start);
         let mut stopped = vec![];
         for (step, n) in (0..count).zip(0..) {
             self.names[index.index()] = self.push(Inst::Num(n), f.repr[index.index()]);
-            if let Some((item, _)) = item {
-                self.names[item.index()] = items[step];
+            self.code(f, 0, 0, start, None);
+            for &(v, inst) in reads {
+                if let Inst::Read(_, _, word) = inst {
+                    self.names[v.index()] = words[step * width + usize::from(word)];
+                }
             }
-            self.unrolling = true;
-            let skip = items.len().min(1);
+            let skip = start.len() + reads.len();
             self.append_step(f, i..last + 1, skip, calls, (&stops, &mut stopped));
-            self.unrolling = false;
             self.carry(f, next, first);
         }
         if !stopped.is_empty() {
-            let end = first + next.len();
-            self.meet(first + 1..end, &f.repr[first + 1..end], &stopped);
-            // The loop is over, so the index is the count.
-            self.names[first] = self.push(Inst::Num(limit), f.repr[first]);
+            self.meet(f, first..first + next.len(), limit, &stopped);
         }
         self.end(End::Jump(BlockId::new(last + 1), Args::default()), true);
         // The blocks after the first are part of the copies.
-        let start = self.starts[i];
-        self.starts.resize(last + 1, start);
+        self.starts.resize(last + 1, self.starts[i]);
         Some(last)
     }
 
@@ -313,13 +334,16 @@ impl Writer {
     }
 
     /// Start a block for what follows a loop. Its parameters are the values that the
-    /// last step leaves in `names`, or that the blocks in `stopped` pass after an index.
-    fn meet(&mut self, names: std::ops::Range<usize>, to: &[Repr], stopped: &[usize]) {
+    /// last step leaves in `names`, or that the blocks in `stopped` pass. The first of
+    /// both is an index, which is now `count`.
+    fn meet(&mut self, f: Body<'_>, names: std::ops::Range<usize>, count: i64, stopped: &[usize]) {
+        let index = names.start;
+        let names = index + 1..names.end;
         let args = self.names[names.clone()].iter().copied();
         let args = self.ssa.arguments(args);
         let exit = BlockId::new(self.ssa.blocks.len());
         self.end(End::Jump(exit, args), true);
-        let first = self.start(to.iter().copied());
+        let first = self.start(f.repr[names.clone()].iter().copied());
         for (k, i) in names.enumerate() {
             self.names[i] = first + k;
         }
@@ -330,6 +354,7 @@ impl Writer {
                 *end = End::Jump(exit, Args::new(args.start + 1..args.end));
             }
         }
+        self.names[index] = self.push(Inst::Num(count), f.repr[index]);
     }
 
     /// Append the body of a loop to the current block, without its first `skip`
@@ -343,6 +368,7 @@ impl Writer {
         calls: &Calls<'_>,
         (stops, stopped): (&[usize], &mut Vec<usize>),
     ) {
+        self.unrolling = true;
         let first = self.starts.len();
         for i in body.clone() {
             let block = &f.blocks[i];
@@ -373,5 +399,6 @@ impl Writer {
                 .each_target(|t| *t = starts[t.index() - body.start - 1]);
         }
         self.starts.truncate(first);
+        self.unrolling = false;
     }
 }

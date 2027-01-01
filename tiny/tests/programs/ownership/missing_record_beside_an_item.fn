@@ -1,0 +1,19 @@
+# One arm reads a record from a list and the other has no record. The code after
+# them reads every field of the one that is there.
+# run: 0, 1, 4
+Pair : [Pair(U8, U32)].(inspect : Pair -> Str)
+Size : [Word(U16), Two(Pair, Pair)].(inspect : Size -> Str)
+pair : Nat -> Pair
+pair(n) -> Pair(U8.wrap(n), U32.wrap(n * 123456789))
+size : Nat -> Size
+size(n) -> Word(U16.wrap(n))
+out(n) -> {first: size(n), inner: {p: pair(n + 1)}, last: pair(n)}
+spin(o, 0) -> o
+spin(o, n) -> spin({first: size(n), inner: {p: o.last, *o.inner}, *o}, n - 1)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  rows = List.range(n).map(out)
+  more = rows.update(n / 3, |o| {inner.p: pair(n + 5), *o}).append(spin(out(3), n))
+  last = List.range(n).fold(out(0), |o, i| {inner: {p: pair(i), *o.inner}, first: size(i), *o})
+  "${more.get(n / 2)} ${last.first}"
+))

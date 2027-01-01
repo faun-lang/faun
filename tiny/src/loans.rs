@@ -3,7 +3,7 @@
 
 use crate::{
     share::{counts, owns},
-    ssa::{End, Host, Inst, Ssa, Val, narrow, wide},
+    ssa::{Args, BlockId, End, Host, Inst, Ssa, Val, narrow, wide},
 };
 
 /// The arguments a routine takes. It only reads the others.
@@ -30,12 +30,19 @@ pub(crate) const fn takes(op: Host) -> u64 {
 struct Uses {
     /// The first place that takes the value, among those after the current one.
     taken: usize,
+    /// The first place that control can reach after something takes the value.
+    next: usize,
     /// The last place that reads it or something borrowed from it.
     last: usize,
     /// The block that defines the value.
     block: u32,
     /// Whether something takes a field or an item of it.
     opened: bool,
+    /// Whether something writes over an item of it.
+    updated: bool,
+    /// Whether a record or a later block gets it. The mask of a record leaves out
+    /// borrowed fields, and a block can need a reference of its own.
+    passed: bool,
     loan: Loan,
 }
 
@@ -63,8 +70,12 @@ enum Loan {
 #[derive(Default)]
 pub(crate) struct Loans {
     uses: Vec<Uses>,
+    /// Where control goes after the current instruction if that ends its block.
+    next: usize,
     /// The first block that leads to each block after the first.
     sources: Vec<usize>,
+    /// Whether something takes an item that a list lends, so that has to count it.
+    pub(crate) given: bool,
 }
 
 impl Loans {
@@ -88,7 +99,7 @@ impl Loans {
     ) -> (bool, u64) {
         self.prepare(ssa, borrowed);
         let mut reads = Reads {
-            reader: true,
+            reader: !self.given,
             mask: u64::MAX,
             late: Some(u64::MAX),
         };
@@ -133,7 +144,7 @@ impl Loans {
             {
                 ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
             }
-            Inst::Read(x, ..) => self.lend(ssa, v, x, u64::MAX),
+            Inst::Read(x, ..) | Inst::Item(x, _) => self.lend(ssa, v, x, u64::MAX),
             Inst::Field(x, k) => {
                 self.lend(ssa, v, x, 1u64.checked_shl(k).unwrap_or(u64::MAX));
             }
@@ -141,18 +152,28 @@ impl Loans {
         }
     }
 
-    fn prepare(&mut self, ssa: &Ssa, borrowed: &[Option<u64>]) {
+    fn prepare(&mut self, ssa: &mut Ssa, borrowed: &[Option<u64>]) {
         self.uses.clear();
+        self.given = false;
+        // A record can copy an item that has only numbers.
+        let copies = |x: &Val| {
+            let at = ssa.code.binary_search_by_key(x, |c| c.0);
+            at.is_ok_and(|at| matches!(ssa.code[at].1, Inst::Read(_, _, 0)))
+        };
         let source = |&(v, inst): &(Val, Inst)| {
             matches!(inst, Inst::Read(..) | Inst::Field(..)) && owns(ssa, v)
+                || matches!(inst, Inst::Record(args) if ssa.args(args).first().is_some_and(copies))
         };
         if !ssa.code.iter().any(source) {
             return;
         }
         let unused = Uses {
             taken: usize::MAX,
+            next: usize::MAX,
             last: 0,
             opened: false,
+            updated: false,
+            passed: false,
             loan: Loan::Unseen,
             block: 0,
         };
@@ -171,15 +192,23 @@ impl Loans {
 
     fn take(&mut self, v: Val, at: usize) {
         self.read(v, at);
-        self.uses[v.index()].taken = at;
+        let next = self.next.max(at);
+        let uses = &mut self.uses[v.index()];
+        (uses.taken, uses.next) = (at, next.min(uses.next));
     }
 
     /// Go through a block backwards. Each instruction has an even place and the
     /// end of a block an odd one.
-    fn uses(&mut self, ssa: &Ssa, i: usize, borrowed: &[Option<u64>]) {
-        let block = &ssa.blocks[i];
-        let end = 2 * wide(block.code.end) + 1;
-        match block.end {
+    fn uses(&mut self, ssa: &mut Ssa, i: usize, borrowed: &[Option<u64>]) {
+        let (range, finish) = (ssa.blocks[i].range(), ssa.blocks[i].end);
+        let end = 2 * range.end + 1;
+        let start = |b: BlockId| 2 * ssa.blocks[b.index()].range().start;
+        self.next = match finish {
+            End::Return(_) => usize::MAX,
+            End::Jump(to, _) => start(to),
+            End::Branch(_, yes, no) => start(yes).min(start(no)),
+        };
+        match finish {
             End::Return(args) => ssa.args(args).iter().for_each(|&x| self.take(x, end)),
             End::Jump(to, args) => self.jump(ssa, i, to.index(), ssa.args(args), end),
             End::Branch(_, yes, no) => {
@@ -187,27 +216,66 @@ impl Loans {
                 self.sources[no.index() - 1] = i;
             }
         }
-        for j in block.range().rev() {
+        for j in range.clone().rev() {
             let (v, inst) = ssa.code[j];
             if v != Val::NONE {
                 self.uses[v.index()].block = narrow(i);
             }
             let at = 2 * j + 2;
-            match inst {
-                Inst::Record(args) => ssa.args(args).iter().for_each(|&x| self.take(x, at)),
-                Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) => {
-                    self.read(to, at);
-                    self.take(x, at);
-                }
-                Inst::Call(f, args) => {
-                    self.arguments(ssa.args(args), at, !known(borrowed, f.index()));
-                }
-                Inst::Host(op, args) => self.arguments(ssa.args(args), at, takes(op)),
-                Inst::Read(base, ..) | Inst::Field(base, _) if owns(ssa, v) => {
-                    self.projection(ssa, v, base, at, matches!(inst, Inst::Field(..)));
-                }
-                _ => inst.inputs(&ssa.operands, |x| self.read(x, at)),
+            if j + 1 != range.end {
+                self.next = 0;
             }
+            if let Inst::Record(args) = inst
+                && let Some((list, first)) = copied(ssa, range.start, j, args)
+                // The list counts references to its items' words, but not to an item.
+                && !self.uses[v.index()].passed
+                && self.lendable(v, list, false)
+            {
+                ssa.code[j].1 = Inst::Item(list, first);
+                self.read(first, at);
+                self.projection(ssa, v, list, at, false);
+            } else {
+                self.instruction(ssa, (v, inst), at, borrowed);
+            }
+        }
+    }
+
+    #[inline]
+    fn instruction(
+        &mut self,
+        ssa: &Ssa,
+        (v, inst): (Val, Inst),
+        at: usize,
+        borrowed: &[Option<u64>],
+    ) {
+        match inst {
+            Inst::Record(args) => {
+                for &x in ssa.args(args) {
+                    self.take(x, at);
+                    self.uses[x.index()].passed = true;
+                }
+            }
+            Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) => {
+                if ssa.repr[to.index()].packed() {
+                    self.take(to, at);
+                    self.uses[to.index()].updated = true;
+                }
+                self.read(to, at);
+                self.take(x, at);
+            }
+            Inst::Call(f, args) => {
+                self.arguments(ssa.args(args), at, !known(borrowed, f.index()));
+            }
+            Inst::Host(op, args) => {
+                self.arguments(ssa.args(args), at, takes(op));
+                if matches!(op, Host::Private | Host::SetWord | Host::Swap) {
+                    self.uses[ssa.args(args)[0].index()].updated = true;
+                }
+            }
+            Inst::Read(base, ..) | Inst::Field(base, _) if owns(ssa, v) => {
+                self.projection(ssa, v, base, at, matches!(inst, Inst::Field(..)));
+            }
+            _ => inst.inputs(&ssa.operands, |x| self.read(x, at)),
         }
     }
 
@@ -230,7 +298,9 @@ impl Loans {
             let uses = self.uses[p.index()];
             if to > from && uses.taken == usize::MAX {
                 self.read(x, uses.last.max(at));
-                self.uses[x.index()].opened |= uses.opened;
+                let passed = &mut self.uses[x.index()];
+                passed.opened |= uses.opened;
+                passed.passed = true;
             } else {
                 self.take(x, at);
                 self.take(p, at);
@@ -238,14 +308,27 @@ impl Loans {
         }
     }
 
-    /// Decide whether `v` can borrow from `base`, which it comes from.
-    fn projection(&mut self, ssa: &Ssa, v: Val, base: Val, at: usize, field: bool) {
+    /// Whether `v` can borrow from `base`, which it comes from.
+    fn lendable(&self, v: Val, base: Val, field: bool) -> bool {
         let uses = self.uses[v.index()];
         let whole = self.uses[base.index()];
         // If `base` can give `v` away, `v` can give its own parts away in turn.
         let gives = uses.opened && (field || whole.taken != usize::MAX);
         // A later update can only change `base` in place if nothing else needs it.
-        if uses.taken == usize::MAX && whole.taken > uses.last && !gives {
+        uses.taken == usize::MAX && whole.taken > uses.last && !gives
+    }
+
+    /// Decide whether `v` borrows from `base`.
+    fn projection(&mut self, ssa: &Ssa, v: Val, base: Val, at: usize, field: bool) {
+        let uses = self.uses[v.index()];
+        let whole = self.uses[base.index()];
+        // If a list outlives an item, only what takes the item has to count it. But an
+        // update can move the item out.
+        let outlives = whole.last > uses.last || !owns(ssa, base);
+        let apart = !field && !uses.passed && !whole.updated && whole.next > uses.last && outlives;
+        if apart || self.lendable(v, base, field) {
+            self.given |= uses.taken != usize::MAX;
+            self.uses[v.index()].taken = usize::MAX;
             self.read(base, uses.last);
         } else {
             self.uses[v.index()].taken = at;
@@ -309,6 +392,29 @@ impl Loans {
     }
 }
 
+/// The list and the index of the item that a record copies, if it still has the item.
+fn copied(ssa: &Ssa, start: usize, j: usize, args: Args) -> Option<(Val, Val)> {
+    let args = ssa.args(args);
+    let code = &ssa.code[start..j];
+    let at = code.binary_search_by_key(args.first()?, |c| c.0).ok()?;
+    let Inst::Read(list, first, 0) = code[at].1 else {
+        return None;
+    };
+    let repr = ssa.repr[list.index()];
+    let mut words = 0;
+    for &(v, inst) in &code[at..] {
+        match inst {
+            Inst::Read(x, y, i) if (x, y, Some(&v)) == (list, first, args.get(wide(i.into()))) => {
+                words += 1;
+            }
+            Inst::Store(to, ..) | Inst::Replace(to, ..) if to == list => return None,
+            _ => {}
+        }
+    }
+    (repr.packed() && usize::from(repr.stride() / 8) == args.len() && words == args.len())
+        .then_some((list, first))
+}
+
 fn returns(ssa: &Ssa, end: End, v: Val) -> bool {
     matches!(end, End::Jump(_, a) | End::Return(a) if ssa.args(a).first() == Some(&v))
 }
@@ -326,6 +432,7 @@ struct Reads {
 }
 
 impl Reads {
+    #[inline]
     fn instruction(
         &mut self,
         ssa: &Ssa,
@@ -362,10 +469,12 @@ impl Reads {
                     }
                 }
             }
-            Inst::Field(x, _) | Inst::Read(x, ..) if owns(ssa, v) => self.mask &= !x.bit(),
+            Inst::Field(x, _) | Inst::Read(x, ..) | Inst::Item(x, _) if owns(ssa, v) => {
+                self.mask &= !x.bit();
+            }
             Inst::Result(_) => self.reader &= !owns(ssa, v),
             Inst::Host(..) if !owns(ssa, v) => (),
-            Inst::Host(..) | Inst::Record(..) | Inst::Store(..) => {
+            Inst::Host(..) | Inst::Record(..) | Inst::Store(..) | Inst::Replace(..) => {
                 self.reader = false;
                 inst.inputs(&ssa.operands, |x| self.mask &= !x.bit());
             }

@@ -2,11 +2,11 @@
 use super::{DefId, Front, Value, boxed::untyped};
 use crate::{
     check::{
-        BOOL, END_LIST, END_RECORD, ERRORS, NAMED, NUM, RECORD, RESULT, TEXT, TEXTS, Ty, numerals,
-        scalar,
+        BOOL, END_LIST, END_RECORD, ERRORS, Flat, INT, NAMED, NAT, NUM, PAIR, RECORD, RESULT, TEXT,
+        TEXTS, TUPLES, Ty, U16, U32, Word, numerals, scalar,
     },
     index::{Constructor, MAX_FIELDS, NAMED_FIELD, SCHEMA},
-    ssa::{REGISTER_ARGUMENTS, Val, narrow, wide},
+    ssa::{Val, narrow, wide},
     standard::ty,
 };
 use faun_syntax::lex::Kind::{
@@ -14,6 +14,27 @@ use faun_syntax::lex::Kind::{
     RParen, Star,
 };
 use faun_syntax::lex::Token;
+use std::rc::Rc;
+
+/// A word of a list item.
+#[derive(Clone, Copy)]
+pub(super) struct ItemWord {
+    pub(super) ty: Ty,
+    /// Whether some constructors don't have it.
+    pub(super) optional: bool,
+    /// Whether constructors have fields of other types here.
+    pub(super) mixed: bool,
+}
+
+impl ItemWord {
+    const fn plain(ty: Ty) -> Self {
+        Self {
+            ty,
+            optional: false,
+            mixed: false,
+        }
+    }
+}
 
 /// A named constructor and the arguments to its type.
 pub(super) type Shape<'a> = (&'a Constructor<'a>, super::signature::Bindings);
@@ -389,6 +410,8 @@ impl<'a> Front<'a, '_> {
             let c = slot.get_or_init(|| {
                 let ty = NAMED + narrow(i);
                 self.types.declare(ty, values.len());
+                let words = (0..8).take(values.len()).map(|i| Some(Word::Argument(i)));
+                self.types.entry(ty).add(words);
                 Constructor::record(ty, values.len(), names().collect())
             });
             if c.names.iter().copied().eq(names()) {
@@ -517,22 +540,26 @@ impl<'a> Front<'a, '_> {
         Some(self.ssa.record(self.inputs.drain(start..), ty))
     }
 
-    /// The type of each word of a declared record that holds no pointers.
-    pub(super) fn flat_record(&self, t: Ty) -> Option<impl Iterator<Item = Ty> + use<'a>> {
-        matches!(t, RECORD..=END_RECORD).then_some(())?;
+    /// The types of the words of a record with named fields.
+    fn record_words(&self, t: Ty) -> Option<Vec<Ty>> {
         let fields = self.fields(t)?;
-        let plain = |f: &[(&str, Ty)]| f.iter().all(|&(name, ty)| !name.is_empty() && scalar(ty));
-        let parts = if self.types.nested(t) {
-            let part = |f: &'a (&'a str, Ty)| match self.types.inner(f.1) {
-                Some(_) => self.fields(f.1),
-                None => Some(std::slice::from_ref(f)),
-            };
-            fields.iter().map(part).collect::<Option<Vec<_>>>()?
-        } else {
-            vec![fields]
-        };
-        let flat = !fields.is_empty() && parts.iter().all(|f| plain(f));
-        flat.then(|| parts.into_iter().flatten().map(|f| f.1))
+        (!fields.first()?.0.is_empty()).then_some(())?;
+        let mut words = Vec::with_capacity(fields.len());
+        for &(_, ty) in fields {
+            if self.types.nested(t) && self.types.inner(ty).is_some() {
+                words.extend(self.fields(ty)?.iter().map(|f| f.1));
+            } else {
+                words.push(ty);
+            }
+        }
+        Some(words)
+    }
+
+    /// The type of each word of a declared record that holds no pointers.
+    pub(super) fn flat_record(&self, t: Ty) -> Option<Vec<Ty>> {
+        matches!(t, RECORD..=END_RECORD).then_some(())?;
+        self.record_words(t)
+            .filter(|words| words.iter().all(|&t| scalar(t)))
     }
 
     pub(super) fn fields(&self, t: Ty) -> Option<&'a [(&'a str, Ty)]> {
@@ -580,31 +607,115 @@ impl<'a> Front<'a, '_> {
         Some(())
     }
 
-    /// Find the records that a list can hold without a pointer to each. A
-    /// larger record takes too long to rebuild for a call that needs a pointer.
+    /// Find the types that a list can hold without a pointer to each item. A larger
+    /// one takes too long to rebuild for a call that needs a pointer.
     pub(super) fn pack_records(&mut self) {
-        let n = wide(self.files[self.sources - 1].end().1 - RECORD);
-        let width = |f: &Self, i| {
-            let words = f.flat_record(RECORD + narrow(i))?;
-            u8::try_from(words.count())
-                .ok()
-                .filter(|&n| usize::from(n) <= REGISTER_ARGUMENTS)
-        };
-        let widths = |f: &Self| (0..n).map(|i| width(f, i).unwrap_or(0)).collect::<Vec<_>>();
-        let all = widths(self);
-        if all.iter().any(|&n| n != 0) {
-            self.types.widths = all;
-            self.types.nested = (0..n).map(|i| self.embeds(RECORD + narrow(i))).collect();
-            if self.types.nested.contains(&true) {
-                self.types.widths = widths(self);
+        self.types.flats.reserve(256);
+        for file in &self.files {
+            for c in &file.constructors {
+                // A result in a list has a record that says so.
+                if !matches!(c.ty, TUPLES..=PAIR if c.fields.len() < 2) {
+                    let tag = (c.slot(0) != 0).then(|| (c.index < 256).then_some(Word::Tag));
+                    let fields = c.fields.iter().map(|&t| file.word(t, c.ty));
+                    self.types.entry(c.ty).add(tag.into_iter().chain(fields));
+                }
+                for &t in &*c.fields {
+                    self.types.hold(file.held(t));
+                }
             }
         }
+        for t in [PAIR, ERRORS] {
+            *self.types.entry(t) = Flat::default();
+        }
+        let types = RECORD..self.files[self.sources - 1].end().1;
+        let mut plain = false;
+        for t in types.clone() {
+            if let Some(fields @ [(name, _), ..]) = self.fields(t)
+                && !name.is_empty()
+            {
+                for f in fields {
+                    self.types.hold(Some(f.1));
+                }
+                plain |= self.types.entry(t).set(fields.iter().map(|f| f.1), t);
+            }
+        }
+        if plain {
+            self.types.nested = types.map(|t| self.embeds(t)).collect();
+            for t in (RECORD..).take(self.types.nested.len()) {
+                if self.types.nested(t) {
+                    let words = self.record_words(t).unwrap();
+                    let flat = self.types.entry(t);
+                    flat.set(words.into_iter(), t);
+                    flat.plain = false;
+                }
+            }
+        }
+        self.types.flats.iter_mut().for_each(Flat::finish);
+    }
+
+    /// The types of the words that a list has for an item, if it has several.
+    pub(super) fn item_words(&mut self, t: Ty) -> Option<Rc<[ItemWord]>> {
+        let layout = self.types.layout(t);
+        // The arguments of an open type can still change.
+        let known = self.types.root(t) == layout;
+        if known && let Some(item) = self.items.iter().find(|x| x.0 == layout) {
+            return Some(Rc::clone(&item.1));
+        }
+        let words = match self.record_words(layout) {
+            Some(words) => words.into_iter().map(ItemWord::plain).collect(),
+            None => self.union_words(t, layout)?.into(),
+        };
+        if known {
+            self.items.push((layout, Rc::clone(&words)));
+        }
+        Some(words)
+    }
+
+    fn union_words(&mut self, t: Ty, layout: Ty) -> Option<Vec<ItemWord>> {
+        let n = self.types.width(layout)?;
+        let mut words = vec![ItemWord::plain(U32); n.into()];
+        let template = self.types.template(t);
+        let mut args = self.parameters_of(template, t)?;
+        let tag = usize::from(self.constructors(template).next()?.slot(0) != 0);
+        for (i, word) in words[tag..].iter_mut().enumerate() {
+            let mut known = false;
+            for c in self.constructors(template) {
+                let Some(&field) = c.fields.get(i) else {
+                    word.optional = true;
+                    continue;
+                };
+                let ty = self.schema(c.ty, field, None, &mut args)?;
+                if !known {
+                    (word.ty, known) = (ty, true);
+                } else if self.types.root(ty) != self.types.root(word.ty) {
+                    word.mixed = true;
+                    if self.wider(ty, word.ty) {
+                        word.ty = ty;
+                    }
+                }
+            }
+        }
+        Some(words)
+    }
+
+    /// Whether a word with values of both types needs the first one.
+    fn wider(&mut self, a: Ty, b: Ty) -> bool {
+        let rank = |t| match t {
+            INT => 5,
+            NAT => 4,
+            U32 => 3,
+            U16 => 2,
+            // A list can be large, so nothing can treat it as a record.
+            RECORD..=END_RECORD => 0,
+            _ => 1,
+        };
+        rank(self.types.layout(a)) > rank(self.types.layout(b))
     }
 
     /// Whether the fields of small records can go in this one.
     fn embeds(&self, t: Ty) -> bool {
         let fields = self.fields(t).unwrap_or_default();
-        let words = |f: &(&str, Ty)| self.types.width(f.1).map_or(1, usize::from);
+        let words = |f: &(&str, Ty)| self.types.inner(f.1).map_or(1, usize::from);
         let total: usize = fields.iter().map(words).sum();
         (fields.len() + 1..=16).contains(&total) && fields.iter().all(|f| !f.0.is_empty())
     }

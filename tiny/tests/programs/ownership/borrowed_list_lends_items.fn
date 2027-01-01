@@ -1,0 +1,27 @@
+# A function that only checks the order of a list doesn't own its items. The
+# comparison that it calls takes them.
+# run: 0, 10
+Size : [Width(U16)].(
+  compare : (Size, Size) -> Order
+  compare(a, b) -> b.rank().compare(a.rank())
+  rank(Width(x)) -> x.to_nat() + 0
+  inspect : Size -> Str
+)
+Side : [Left(Size)].(
+  compare : (Side, Side) -> Order
+  inspect : Side -> Str
+)
+Edge : [Edge(Size)].(
+  compare : (Edge, Edge) -> Order
+  inspect : Edge -> Str
+)
+Part : [Start(Edge), Other(Side), Flag(Bool), Empty].(
+  compare : (Part, Part) -> Order
+  inspect : Part -> Str
+)
+part(n) if n % 9 == 7 then Flag(n % 2 == 0)
+part(_) -> Empty
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${List.range(n).map(part).sort()}"
+))

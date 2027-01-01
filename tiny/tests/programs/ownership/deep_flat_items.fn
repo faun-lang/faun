@@ -1,0 +1,12 @@
+# Release a chain whose links are in flat items without a stack frame for each.
+# run: 0, 100000
+Link = {name: Str, next: List(Chain), n: Nat}
+Chain : [End, More(Str, List(Chain))]
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  chain = List.range(n).fold([End], |rest, i| [More("item ${i}", rest), End, More("x", [])])
+  links = [{name: "first", next: chain, n: 1}, {name: "second", next: chain, n: 2}]
+  names = links.map(.name)
+  sizes = links.map(|link| link.next.size() * link.n)
+  "${names} ${sizes}"
+))

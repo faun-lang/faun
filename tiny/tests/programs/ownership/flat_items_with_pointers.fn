@@ -1,0 +1,51 @@
+# A list keeps strings, lists and large numbers next to each other in its items.
+# run: 0, 1, 2, 7
+import faun {Reverse}
+Shape : [Blank, Named(Str, Nat), Many(List(Nat), Nat), Big(List(Nat)), Pair((Str, Str))]
+size : Shape -> Nat
+size(shape) -> shape is (
+  Blank then 1
+  Named(name, n) then name.size() + n
+  Many(xs, n) then xs.sum() + n
+  Big(xs) then xs.size()
+  Pair((a, b)) then a.size() * 10 + b.size()
+)
+make : Nat -> Shape
+make(i) -> (i % 5) is (
+  0 then Blank
+  1 then Named("name ${i}", i * 36893488147419103232)
+  2 then Many([i, i + 36893488147419103232], i)
+  3 then Big(List.repeat(i, i))
+  _ then Pair(("a${i}", "bc${i}"))
+)
+Row = {key: Str, cells: List(Nat), total: Nat}
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0) + 6
+  shapes = List.range(n).map(make)
+  kept = shapes
+  changed = shapes.set(1, Named("other", n)).update(2, |s| if size(s) > 3 then Blank else s)
+  swapped = changed.swap(0, 4)
+  joined = shapes.concat(swapped).append(Big([n]))
+  fewer = joined.drop(2).keep(n + 3)
+  back = fewer.reverse()
+  chosen = joined.keep_if(|s| size(s) % 2 == 1)
+  rows = List.range(n).map(|i| {key: "k${(i * 7) % n}", cells: [i, n], total: i})
+  sorted = rows.sort_on(|row| (Reverse(row.cells.sum()), row.key))
+  grown = rows.map(|row| {cells: row.cells.append(row.total), *row})
+  nested = rows.map(|row| [row, {key: "x", *row}])
+  found = rows.find(|row| row.key == "k3").map(|row| row.cells).ok_or([])
+  (sum, texts) = rows.map_with_state(0, |sum, row| (sum + row.total, (row.key, sum)))
+  zipped = rows.zip(shapes).map(|(row, shape)| (row.key, size(shape), row.cells))
+  [
+    "${kept.map(size)}",
+    "${changed.map(size)}",
+    "${swapped.map(size)}",
+    "${joined.map(size).sum()} ${fewer.map(size)} ${back.map(size)}",
+    "${chosen.map(size)}",
+    "${sorted.map(.key)} ${sorted.map(.cells)}",
+    "${grown.map(.cells)} ${rows.map(.cells)}",
+    "${nested.map(|pair| pair.map(.key))}",
+    "${found} ${sum} ${texts}",
+    "${zipped}",
+  ].join("\n")
+))

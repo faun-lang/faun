@@ -189,14 +189,25 @@ impl Code {
     // Where an item is, once `locate` has run, and its size. Items follow the
     // length word, which has index -1.
     fn item(&self, list: Val, index: Val, field: u8) -> (Rm, u8) {
-        let size = self.stride(list);
+        let (stride, (first, size)) = (self.stride(list), self.part(list, field));
         let list = self.input(list, RAX);
-        let first = 8 + 8 * i32::from(field);
         match self.homes.loc(index) {
             Loc::Num(-1) => (Rm::Mem(list, 0), 8),
-            Loc::Num(n @ 0..1024) => (Rm::Mem(list, first + i32::from(size) * n), size),
-            _ => (Rm::Index(list, self.input(index, R14), size, first), size),
+            Loc::Num(n @ 0..1024) => (Rm::Mem(list, first + i32::from(stride) * n), size),
+            _ => (Rm::Index(list, self.input(index, R14), stride, first), size),
         }
+    }
+
+    /// The address of an item, whose words are like the fields of a record.
+    fn point(&mut self, list: Val, index: Val, result: Val) {
+        self.homes.read(list, 0);
+        self.homes.read(index, 0);
+        let r = self.output(result);
+        self.give(result, r);
+        let tags = self.homes.ty(list).tags();
+        let (from, _) = self.item(list, index, tags.into());
+        self.op(LEA, r, from);
+        self.locate(list, index);
     }
 
     fn locate(&mut self, list: Val, index: Val) {
@@ -225,6 +236,10 @@ impl Code {
             Loc::Num(n) if size == 8 => {
                 self.put(n.to_le_bytes());
                 self.op(0xc7, 0, to);
+            }
+            Loc::Num(n) if size == 1 => {
+                self.put([n.to_le_bytes()[0]]);
+                self.encode(0x40, 0xc6, 0, to);
             }
             _ if matches!(to, Rm::Mem(..)) => {
                 self.put_item(R14, to, size);

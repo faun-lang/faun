@@ -5,12 +5,12 @@ mod walk;
 
 use crate::{
     check::{
-        BOOL, END_RECORDS, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED, RECORDS, SMALL,
-        STRIDE, Ty, Types, U64, numerals, payload,
+        BOOL, END_PACKED, END_RECORDS, INT, LAST, LISTS, NAT, NATS, NOTHING, NUM, NUMS, PACKED,
+        RECORDS, SMALL, Ty, Types, U64, numerals, payload,
     },
     ssa::{Args, Bin, Block, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
-use std::iter::once;
+use std::{iter::once, ops::RangeInclusive};
 
 #[derive(Debug, Default)]
 pub(crate) struct Builder {
@@ -36,6 +36,14 @@ pub(crate) struct Builder {
     pub(crate) found: Option<(Val, BlockId)>,
     /// How many records need an address.
     needed: usize,
+    /// How many of those have their first use in a later block.
+    late: usize,
+    /// The type of some value that can be a list of records, or 0.
+    rows: Ty,
+    /// Words of list items that only some constructors use, and 0 in others.
+    optional: Vec<Val>,
+    /// Updates of a field whose type the checker still has to decide.
+    replaced: Vec<(Val, Ty)>,
     /// Values whose exact integer type can change an instruction.
     arithmetic: u64,
     /// Loops around the current block.
@@ -53,6 +61,22 @@ struct Record {
     block: BlockId,
     at: u32,
     needed: bool,
+    /// Where a list has it.
+    item: Option<Item>,
+    /// A constructor without fields is a literal, which already has an address.
+    literal: bool,
+}
+
+/// The first word of a list item.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Item {
+    pub(crate) list: Val,
+    pub(crate) first: Val,
+    /// The words that depend on the constructor. A pattern reads them again
+    /// after it checks the constructor, as long as the list can't have changed.
+    pub(crate) varied: bool,
+    /// The words whose type also depends on it.
+    pub(crate) mixed: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,6 +103,12 @@ impl Resolution {
             return Some(Repr::NEVER);
         }
         if ty <= LAST {
+            let rows = ty >= RECORDS && payload(ty).unwrap_or(ty) >= RECORDS;
+            let ty = if rows {
+                types.packed(t, self != Self::Defer)?
+            } else {
+                ty
+            };
             return Some(Repr::of(ty));
         }
         if !types.undecided(ty) {
@@ -98,6 +128,22 @@ impl Resolution {
         }
         Some(Repr::of(NAT))
     }
+}
+
+/// The last block that control goes through before both of these, given the last one
+/// before each block. Either can be missing.
+fn common(before: &[usize], mut a: usize, mut b: usize) -> usize {
+    while a != b {
+        if a.max(b) == usize::MAX {
+            return a.min(b);
+        }
+        if a > b {
+            a = before[a];
+        } else {
+            b = before[b];
+        }
+    }
+    a
 }
 
 impl Builder {
@@ -123,6 +169,10 @@ impl Builder {
         self.taken = None;
         self.found = None;
         self.needed = 0;
+        self.late = 0;
+        self.rows = 0;
+        self.optional.clear();
+        self.replaced.clear();
         self.arithmetic = 0;
         self.loops = 0;
         self.splits = false;
@@ -177,22 +227,43 @@ impl Builder {
         Some(&mut self.ssa)
     }
 
-    /// Give the lists of records without pointers their own representation.
-    fn pack(&mut self, types: &Types) {
-        if types.widths.is_empty() {
-            return;
+    /// Give the lists whose items are side by side their own representation.
+    fn pack(&mut self, types: &mut Types) {
+        if self.rows != 0 {
+            let mut last = (0, None);
+            for slot in &mut self.ssa.repr {
+                let ty = slot.ty();
+                if !(RECORDS..=END_RECORDS).contains(&payload(ty).unwrap_or(ty)) {
+                    continue;
+                }
+                if last.0 != ty {
+                    last = (ty, types.packed(ty, true));
+                }
+                if let Some(packed @ PACKED..=END_PACKED) = last.1 {
+                    let packed = Repr::of(packed);
+                    *slot = if slot.is_borrowed() {
+                        packed.borrowed()
+                    } else {
+                        packed
+                    };
+                }
+            }
         }
-        for slot in &mut self.ssa.repr {
-            let ty = slot.ty();
-            if let RECORDS..=END_RECORDS = payload(ty).unwrap_or(ty)
-                && let Some(n) = types.width(payload(ty).unwrap_or(ty) - STRIDE)
-            {
-                let list = Repr::of(PACKED + Ty::from(n));
-                *slot = if slot.is_borrowed() {
-                    list.borrowed()
-                } else {
-                    list
-                };
+        for v in &self.optional {
+            let slot = &mut self.ssa.repr[v.index()];
+            *slot = slot.optional();
+        }
+        for (v, t) in self.replaced.drain(..) {
+            let ty = types.layout(t);
+            if matches!(ty, INT | NAT) || types.undecided(ty) || crate::share::managed(ty) {
+                continue;
+            }
+            for (x, inst) in &mut self.ssa.code {
+                if *x == v
+                    && let Inst::Replace(a, b, c, i) = *inst
+                {
+                    *inst = Inst::Store(a, b, c, i);
+                }
             }
         }
     }
@@ -219,6 +290,9 @@ impl Builder {
         } else if ty == NOTHING {
             Repr::NEVER
         } else {
+            if ty >= RECORDS {
+                self.rows = ty;
+            }
             Repr::of(ty)
         }
     }
@@ -274,6 +348,13 @@ impl Builder {
         self.bind(Inst::Num(n), NUM)
     }
 
+    /// What a constructor has in place of a field that only others have.
+    pub(crate) fn missing(&mut self) -> Val {
+        let zero = self.int(0);
+        self.ssa.repr[zero.index()] = Repr::MISSING;
+        zero
+    }
+
     pub(crate) fn fields(&self, v: Val) -> Option<Args> {
         Some(self.records[self.record_index(v)?].fields)
     }
@@ -290,8 +371,8 @@ impl Builder {
 
     #[inline]
     pub(crate) fn field(&mut self, base: Val, index: usize, ty: Ty) -> Val {
-        if let Some(args) = self.fields(base) {
-            return self.ssa.args(args)[index];
+        if let Some(i) = self.record_index(base) {
+            return self.part_of(i, index, ty);
         }
         // Reuse nearby projections in the same block. A record doesn't change.
         for &(v, op) in self.recent() {
@@ -301,6 +382,78 @@ impl Builder {
         }
         self.bind(Inst::Field(base, narrow(index)), ty)
     }
+    /// The field of a local record. Reading it from its list in the arm that needs it
+    /// saves other arms the work.
+    fn part_of(&mut self, i: usize, index: usize, ty: Ty) -> Val {
+        let word = self.ssa.args(self.records[i].fields)[index];
+        let Some(item) = self.records[i].item.filter(|_| index != 0) else {
+            return word;
+        };
+        let field = u8::try_from(index).unwrap();
+        if item.varied && self.unchanged(i, item.list) {
+            for &(v, op) in self.recent() {
+                if matches!(op, Inst::Read(x, at, j) if (x, at, j) == (item.list, item.first, field))
+                    && v != word
+                {
+                    return v;
+                }
+            }
+            return self.read_field(item.list, item.first, field, ty);
+        }
+        if item.mixed >> field & 1 == 0 {
+            return word;
+        }
+        if crate::check::scalar(ty) {
+            return self.bind(Inst::Binary(Bin::To, word, word), ty);
+        }
+        self.bind(Inst::Field(self.records[i].value, narrow(index)), ty)
+    }
+
+    /// A word of a local record as it was when the record came into being.
+    pub(crate) fn word_of(&self, record: Val, i: usize) -> Val {
+        self.ssa.args(self.fields(record).unwrap())[i]
+    }
+
+    /// Whether nothing since this record could have updated the list that has it.
+    fn unchanged(&mut self, i: usize, list: Val) -> bool {
+        let r = &self.records[i];
+        let (ssa, mut same) = (&self.ssa, true);
+        let start = wide(r.at).min(ssa.code.len());
+        for (_, inst) in &ssa.code[start..] {
+            if !matches!(inst, Inst::Read(..) | Inst::Length(_) | Inst::Binary(..)) {
+                inst.inputs(&ssa.operands, |x| same &= x != list);
+            }
+        }
+        for block in &ssa.blocks[r.block.index()..self.ssa.blocks.len() - 1] {
+            if let End::Jump(_, args) | End::Return(args) = block.end {
+                same &= !ssa.args(args).contains(&list);
+            }
+        }
+        same &= start == wide(r.at);
+        if !same && let Some(item) = &mut self.records[i].item {
+            item.varied = false;
+        }
+        same
+    }
+
+    /// Where a list has a value that came from one.
+    pub(crate) fn item_of(&self, v: Val) -> Option<Item> {
+        self.records[self.record_index(v)?].item
+    }
+
+    /// Whether `x` is field `i` of an item, or another copy of it.
+    pub(crate) fn same_word(&self, x: Val, old: Val, i: usize) -> bool {
+        let Some(r) = self.record_index(old).map(|i| &self.records[i]) else {
+            return false;
+        };
+        let read = |item: Item| {
+            let code = self.ssa.code.iter().rev().find(|c| c.0 == x);
+            matches!(code, Some(&(_, Inst::Read(list, at, j)))
+                if (list, at, usize::from(j)) == (item.list, item.first, i))
+        };
+        self.ssa.args(r.fields).get(i) == Some(&x) || r.item.is_some_and(read)
+    }
+
     pub(crate) fn read(&mut self, base: Val, index: Val, ty: Ty) -> Val {
         self.read_field(base, index, 0, ty)
     }
@@ -316,12 +469,15 @@ impl Builder {
     /// Write over a field of this type.
     pub(crate) fn replace_field(&mut self, place: (Val, Val, u8), value: Val, ty: Ty) {
         let (base, index, field) = place;
-        let inst = if matches!(ty, INT | NAT) {
+        let inst = if ty > LAST || matches!(ty, INT | NAT) || crate::share::managed(ty) {
             Inst::Replace(base, index, value, field)
         } else {
             Inst::Store(base, index, value, field)
         };
-        self.bind(inst, U64);
+        let v = self.bind(inst, U64);
+        if ty > LAST {
+            self.replaced.push((v, ty));
+        }
     }
 
     /// The index of the first word of an item that takes several.
@@ -354,10 +510,11 @@ impl Builder {
             return;
         };
         let r = &mut self.records[i];
-        if r.needed {
+        if r.needed || r.literal {
             return;
         }
         r.needed = true;
+        self.late += usize::from(r.block.index() + 1 != self.ssa.blocks.len());
         self.needed += 1;
         if i != 0 {
             let fields = r.fields;
@@ -504,14 +661,48 @@ impl Builder {
     pub(crate) fn record(&mut self, fields: impl IntoIterator<Item = Val>, ty: Ty) -> Val {
         let fields = self.ssa.arguments(fields);
         let value = self.value(ty);
+        self.describe(value, fields);
+        value
+    }
+
+    /// The record that a list has in several words.
+    pub(crate) fn item(&mut self, words: &[Val], ty: Ty, item: Item) -> Val {
+        let value = self.record(words.iter().copied(), ty);
+        self.records.last_mut().unwrap().item = Some(item);
+        value
+    }
+
+    /// A constructor without fields. The literal has as many words as other
+    /// constructors, so that a list can copy all of them.
+    pub(crate) fn empty(&mut self, tag: i64, words: usize, ty: Ty) -> Val {
+        let zeros = std::iter::repeat_n(0, words - 1);
+        if words == 1 {
+            return self.literal([tag], ty);
+        }
+        let (tag_word, zero) = (self.int(tag), self.missing());
+        let value = self.literal(once(tag).chain(zeros), ty);
+        let fields = once(tag_word).chain(std::iter::repeat_n(zero, words - 1));
+        let fields = self.ssa.arguments(fields);
+        self.describe(value, fields);
+        self.records.last_mut().unwrap().literal = true;
+        value
+    }
+
+    fn describe(&mut self, value: Val, fields: Args) {
         self.records.push(Record {
             value,
             fields,
             block: self.block(),
             at: narrow(self.ssa.code.len()),
             needed: false,
+            item: None,
+            literal: false,
         });
-        value
+    }
+
+    /// Note that a word can be 0.
+    pub(crate) fn may_miss(&mut self, v: Val) {
+        self.optional.push(v);
     }
 
     // A call, jump, store or return can still need the address. Insert those
@@ -519,6 +710,9 @@ impl Builder {
     fn emit_records(&mut self) {
         let mut n = self.needed;
         self.records.retain(|r| r.needed);
+        if self.late != 0 {
+            self.sink_records();
+        }
         if self.moved {
             self.records.sort_by_key(|r| (r.block.index(), r.at));
         }
@@ -539,6 +733,59 @@ impl Builder {
             s.code[at + n] = (r.value, Inst::Record(r.fields));
             end = at;
         }
+    }
+
+    /// Make each record in the first arm that needs it, unless that is in a loop.
+    fn sink_records(&mut self) {
+        let mut places = vec![usize::MAX; self.records.len()];
+        let (before, loops) = self.find_uses(&mut places);
+        for r in (0..places.len()).rev() {
+            let from = self.records[r].block.index();
+            let mut to = places[r];
+            if to == usize::MAX {
+                to = from;
+            }
+            while loops.iter().any(|l| l.contains(&to) && !l.contains(&from)) {
+                to = before[to];
+            }
+            for v in self.ssa.args(self.records[r].fields) {
+                if let Some(x) = self.record_index(*v) {
+                    places[x] = common(&before, places[x], to);
+                }
+            }
+            if to != from {
+                let record = &mut self.records[r];
+                record.block = BlockId::new(to);
+                record.at = self.ssa.blocks[to].code.start;
+                self.moved = true;
+            }
+        }
+    }
+
+    /// Find the last block that control goes through before all uses of each record.
+    /// Return the last one before each block, and the blocks of each loop.
+    fn find_uses(&self, places: &mut [usize]) -> (Vec<usize>, Vec<RangeInclusive<usize>>) {
+        let ssa = &self.ssa;
+        let (mut before, mut loops) = (vec![usize::MAX; ssa.blocks.len()], vec![]);
+        for (i, block) in ssa.blocks.iter().enumerate() {
+            let mut used = |v: Val| {
+                if let Some(r) = self.record_index(v) {
+                    places[r] = common(&before, places[r], i);
+                }
+            };
+            for (_, inst) in &ssa.code[block.range()] {
+                inst.inputs(&ssa.operands, &mut used);
+            }
+            if let End::Jump(_, args) | End::Return(args) = block.end {
+                ssa.args(args).iter().copied().for_each(used);
+            }
+            let mut end = block.end;
+            end.each_target(|t| match t.index() {
+                t if t <= i => loops.push(t..=i),
+                t => before[t] = common(&before, before[t], i),
+            });
+        }
+        (before, loops)
     }
 
     /// Where the next instruction and the next record go, for `move_to_arm`.
@@ -564,6 +811,9 @@ impl Builder {
             block.code.end += n;
         }
         for (i, r) in self.records.iter_mut().enumerate() {
+            if let Some(item) = &mut r.item {
+                item.varied = false;
+            }
             if i >= records {
                 r.at = r.at - narrow(code) + narrow(end);
                 r.block = BlockId::new(arm);
@@ -773,7 +1023,7 @@ impl Builder {
 
     /// Read each item from the private list that will receive its replacement.
     /// Other uses still name the original, so a captured list gets copied.
-    pub(crate) fn map_over(&mut self, header: BlockId, source: Val, end: usize, packed: bool) {
+    pub(crate) fn map_over(&mut self, header: BlockId, source: Val, end: usize, item: Option<Val>) {
         let before = &self.ssa.blocks[header.index() - 1];
         let (dst, inst) = &mut self.ssa.code[before.range().end - 1];
         let Inst::Host(Host::Array, args) = *inst else {
@@ -783,15 +1033,29 @@ impl Builder {
         *inst = Inst::Host(Host::Private, args);
         let dst = *dst;
         let start = self.ssa.blocks[header.index()].range().end;
+        let first = item.and_then(|x| self.item_of(x)).map(|i| i.first);
+        // The callback can read more fields of the item before it's replaced.
+        let end = if first.is_some() {
+            self.ssa.code.len()
+        } else {
+            end
+        };
         for (_, inst) in &mut self.ssa.code[start..end] {
-            if let Inst::Read(base, at, _) = inst {
-                debug_assert_eq!(*base, source);
-                if packed {
+            if let Inst::Read(base, at, _) = inst
+                && *base == source
+                && first.is_none_or(|f| f == *at)
+            {
+                if first.is_some() {
                     *base = dst;
                 } else {
                     *inst = Inst::MoveItem(dst, *at);
                 }
             }
+        }
+        if let Some(r) = item.and_then(|x| self.record_index(x))
+            && let Some(item) = &mut self.records[r].item
+        {
+            item.list = dst;
         }
     }
 
@@ -1011,6 +1275,7 @@ impl Builder {
         let block = self.block();
         if let Some(r) = self.records.last_mut()
             && r.value == value
+            && !r.literal
             && r.block.index() + 1 == block.index()
             && wide(r.at) + 1 == self.ssa.code.len()
         {

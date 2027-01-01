@@ -62,6 +62,9 @@ impl Code {
 
     /// Give back a large number in a list, before another one takes its place.
     pub(super) fn drop_slot(&mut self, list: Val, index: Val, field: u8) {
+        if self.homes.ty(list).pointers() >> field & 1 != 0 {
+            return self.drop_pointer(list, index, field);
+        }
         let end = self.position();
         let test = self.check_integer(X17);
         let ((base, offset), _) = self.item(list, index, field);
@@ -115,10 +118,17 @@ impl Code {
         self.memory(LOAD, X17, list, 0);
     }
 
-    /// Note that a list has pointers.
-    pub(super) fn manage(&mut self, list: u8) {
+    /// Add bits to the kind of a list.
+    pub(super) fn add_kind(&mut self, list: u8, kind: i32) {
         self.memory(STORE_HALF, X17, list, -4);
-        self.number(X17, 1);
+        self.op(OR, X17, X17, X16);
+        self.memory(LOAD_HALF, X17, list, -4);
+        self.number(X16, kind.into());
+    }
+
+    pub(super) fn set_kind(&mut self, list: u8, kind: i32) {
+        self.memory(STORE_HALF, X17, list, -4);
+        self.number(X17, kind.into());
     }
 
     pub(super) fn compare_exact(&mut self, a: Val, b: Val) {

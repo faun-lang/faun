@@ -56,7 +56,7 @@ fn family(repr: Repr) -> u64 {
 
 pub(crate) fn pointers(ssa: &Ssa, v: Val) -> bool {
     let t = ssa.repr[v.index()].ty();
-    item(payload(t).unwrap_or(t)).is_some_and(managed)
+    ssa.repr[v.index()].pointers() != 0 || item(payload(t).unwrap_or(t)).is_some_and(managed)
 }
 
 /// What a routine has to count when it adds items to a list: nothing, pointers
@@ -116,12 +116,67 @@ fn tested(ssa: &Ssa, block: usize) -> [Val; 2] {
     }
 }
 
+fn definition(ssa: &Ssa, v: Val) -> Option<Inst> {
+    let at = ssa.code.binary_search_by_key(&v, |c| c.0).ok()?;
+    Some(ssa.code[at].1)
+}
+
+/// How many words an item of a list has.
+fn words(ssa: &Ssa, list: Val) -> i64 {
+    let repr = ssa.repr[list.index()];
+    if repr.packed() {
+        i64::from(repr.stride() / 8)
+    } else {
+        1
+    }
+}
+
+/// What identifies an index: a value, or a constant. An item with several words
+/// starts at its own index times their number, which each block can compute anew.
+fn index(ssa: &Ssa, list: Val, at: Val) -> (Val, i64) {
+    let words = words(ssa, list);
+    match definition(ssa, at) {
+        Some(Inst::Num(n)) => (Val::NONE, n),
+        Some(Inst::Binary(Bin::Mul, x, n))
+            if words != 1 && matches!(definition(ssa, n), Some(Inst::Num(n)) if n == words) =>
+        {
+            (x, 0)
+        }
+        _ => (at, 0),
+    }
+}
+
+/// Whether a block ends with a test that is true if the index of a slot is in range.
+fn in_range(ssa: &Ssa, block: usize, slot: Slot) -> bool {
+    let Some((Bin::Lt, at, length, ..)) = ssa.blocks[block].test(&ssa.code) else {
+        return false;
+    };
+    let (at, first) = index(ssa, length, at);
+    (at, first * words(ssa, slot.list)) == slot.index
+        && matches!(definition(ssa, length), Some(Inst::Length(x)) if x == slot.list)
+}
+
+/// An item that a list update will replace, and the words of it that nothing
+/// reads before that. The last read of one can move it out of the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Slot {
+    list: Val,
+    index: (Val, i64),
+    words: u8,
+}
+
+impl Slot {
+    const fn new(list: Val, index: (Val, i64), words: u8) -> Self {
+        Self { list, index, words }
+    }
+}
+
 /// Each live reference needs either the whole value (all bits set) or
 /// specific fields. A list update also names the slot it will replace.
 #[derive(Default)]
 struct Live {
     values: Vec<(Val, u64)>,
-    slot: Option<(Val, Val)>,
+    slot: Option<Slot>,
 }
 
 impl Live {
@@ -156,7 +211,7 @@ impl Live {
 struct Plan {
     start: usize,
     live: Args,
-    slot: Option<(Val, Val)>,
+    slot: Option<Slot>,
     /// What to do first, from `Program::sunk`.
     sunk: Args,
     dead: Args,
@@ -241,10 +296,11 @@ impl Program {
             pin(ssa);
         }
         self.bound(id, ssa);
-        if ssa.repr.iter().copied().any(Repr::counted) {
+        let counted = ssa.repr.iter().copied().any(Repr::counted);
+        if counted {
             self.borrow_parameters(id, ssa);
         }
-        if ssa.repr.iter().copied().any(Repr::counted) {
+        if counted && self.loans.given || ssa.repr.iter().copied().any(Repr::counted) {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();
@@ -611,10 +667,14 @@ impl Program {
             }
             self.sink(ssa, [yes, no], at);
         }
-        let slot = self.plan[yes].slot;
-        if slot == self.plan[no].slot {
-            self.live.slot = slot;
-        }
+        self.live.slot = self.plan[yes].slot.and_then(|a| match self.plan[no].slot {
+            Some(b) if (a.list, a.index) == (b.list, b.index) => Some(Slot {
+                words: a.words & b.words,
+                ..a
+            }),
+            // Whatever reads the item before this test has an index in range.
+            _ => in_range(ssa, i, a).then_some(a),
+        });
     }
 
     /// Let the other arm release what only this one needs, unless that arm has
@@ -682,7 +742,7 @@ impl Program {
             }
             return false;
         }
-        if self.live.slot.is_some_and(|(x, _)| x == v) {
+        if self.live.slot.is_some_and(|s| s.list == v) {
             self.live.slot = None;
         }
         let last = self.live.insert(v, u64::MAX) == 0;
@@ -704,7 +764,7 @@ impl Program {
         if !counts(ssa, value) {
             return;
         }
-        if self.live.slot.is_some_and(|(x, _)| x == value) {
+        if self.live.slot.is_some_and(|s| s.list == value) {
             self.live.slot = None;
         }
         if self.live.insert(value, fields) == 0 {
@@ -837,22 +897,23 @@ impl Program {
         let used = self.result(ssa, j, after);
         let (v, op) = ssa.code[j];
         match op {
-            Inst::Read(base, at, _)
-                if used && self.live.slot == Some((base, at)) && owns(ssa, v) =>
-            {
-                ssa.code[j].1 = Inst::TakeItem(base, at);
-                self.barrier = self.edits.len();
-                self.use_value(ssa, base, j, false);
-            }
             Inst::Field(base, i) => self.field(ssa, j, base, i, used),
-            Inst::Read(base, ..) => {
-                self.use_value(ssa, base, j, false);
-                if used {
-                    self.effect(after, Host::Hold, v);
-                }
+            Inst::Read(base, at, i) => self.item(ssa, (j, after), (base, at, i), used),
+            Inst::Replace(to, at, x, i) if ssa.repr[to.index()].pointers() != 0 => {
+                let index = index(ssa, to, at);
+                let same = |s: &Slot| (s.list, s.index) == (to, index);
+                let words = 1 << i | self.live.slot.filter(same).map_or(0, |s| s.words);
+                self.use_value(ssa, to, j, false);
+                self.use_value(ssa, x, j, true);
+                self.live.slot = Some(Slot::new(to, index, words));
             }
             Inst::Store(to, _, x, _) | Inst::Replace(to, _, x, _) | Inst::StoreBytes(to, _, x) => {
-                self.use_value(ssa, to, j, false);
+                // An update also writes the words that hold no pointer.
+                if ssa.repr[to.index()].packed() {
+                    self.pass(ssa, to, j);
+                } else {
+                    self.use_value(ssa, to, j, false);
+                }
                 self.use_value(ssa, x, j, true);
             }
             Inst::Record(args) => self.give_all(ssa, j, args),
@@ -861,7 +922,8 @@ impl Program {
                 self.call(ssa, j, after, args, taken);
             }
             Inst::Host(op, args) => self.call(ssa, j, j + 1, args, takes(op)),
-            Inst::Length(x) | Inst::MoveItem(x, _) => {
+            Inst::Length(x) => self.pass(ssa, x, j),
+            Inst::MoveItem(x, _) | Inst::Item(x, _) => {
                 self.use_value(ssa, x, j, false);
             }
             Inst::Binary(Bin::To, a, _) if same_number(ssa, v, a) => {
@@ -875,8 +937,42 @@ impl Program {
         }
     }
 
+    /// Use a list in a way that doesn't look at the slot an update will replace.
+    fn pass(&mut self, ssa: &Ssa, list: Val, j: usize) {
+        let slot = self.live.slot;
+        self.use_value(ssa, list, j, false);
+        self.live.slot = slot;
+    }
+
+    /// Read a word of an item, or take it out of a list that an update will write it to.
+    fn item(
+        &mut self,
+        ssa: &mut Ssa,
+        (j, after): (usize, usize),
+        (list, at, i): (Val, Val, u8),
+        used: bool,
+    ) {
+        let v = ssa.code[j].0;
+        let word = 1_u8.checked_shl(i.into()).unwrap_or(0);
+        let same = |s: &Slot| s.list == list && s.index == index(ssa, list, at);
+        let slot = self.live.slot.filter(same);
+        let takes = used && owns(ssa, v) && slot.is_some_and(|s| s.words & word != 0);
+        if takes {
+            ssa.code[j].1 = Inst::TakeItem(list, at, i);
+            self.barrier = self.edits.len();
+        }
+        self.use_value(ssa, list, j, false);
+        self.live.slot = slot.map(|s| Slot {
+            words: s.words & !word,
+            ..s
+        });
+        if used && !takes {
+            self.effect(after, Host::Hold, v);
+        }
+    }
+
     fn call(&mut self, ssa: &Ssa, j: usize, after: usize, args: Args, taken: u64) {
-        use Host::{Arguments, Array, Private, SplitText};
+        use Host::{Append, Arguments, Array, Cons, Private, SplitText};
         let args = ssa.args(args);
         let (v, inst) = ssa.code[j];
         // A call can borrow and take the same value. Keep the borrow live
@@ -886,7 +982,8 @@ impl Program {
                 self.use_value(ssa, x, after - 1, false);
             }
         }
-        if matches!(inst, Inst::Host(Private | Array | SplitText | Arguments, _))
+        let grows = matches!(inst, Inst::Host(Append | Cons, _)) && ssa.repr[v.index()].packed();
+        if (grows || matches!(inst, Inst::Host(Private | Array | SplitText | Arguments, _)))
             && pointers(ssa, v)
         {
             self.effect(j + 1, Host::Manage, v);
@@ -896,7 +993,14 @@ impl Program {
         if let Inst::Host(Host::SetWord, _) = inst {
             self.use_value(ssa, args[2], j, true);
             if self.use_value(ssa, args[0], j, true) && pointers(ssa, v) {
-                self.live.slot = Some((args[0], args[1]));
+                let index = index(ssa, args[0], args[1]);
+                self.live.slot = Some(Slot::new(args[0], index, 1));
+            }
+        } else if let Inst::Host(Private, _) = inst {
+            // A word that an update replaces can move out of the list before that.
+            let slot = self.live.slot.filter(|s| s.list == v);
+            if self.use_value(ssa, args[0], j, true) {
+                self.live.slot = slot.map(|s| Slot { list: args[0], ..s });
             }
         } else if taken != 0 {
             for (i, &x) in args.iter().enumerate() {

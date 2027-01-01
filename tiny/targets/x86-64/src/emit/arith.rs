@@ -93,7 +93,7 @@ impl Code {
         let (base, index, size) = match load {
             Inst::Length(base) => (base, None, self.width(loaded)),
             Inst::Field(base, i) => (base, None, self.place(base, loaded, i).1),
-            Inst::Read(list, index, _) => (list, Some(index), self.stride(list)),
+            Inst::Read(list, index, i) => (list, Some(index), self.part(list, i).1),
             _ => return None,
         };
         let number = self.compares_with(loaded, size, a, b)?;

@@ -1,0 +1,31 @@
+# Every constructor keeps its list in the same word, with items of another size.
+Thing : [Words(Str), Pairs(List((Nat, Nat))), Bytes(List(U8)), Nums(List(U64)), Blank]
+deep : (Thing, Nat) -> Nat
+deep(t, n) -> if n > 3 then deep(t, n - 4) + 1 else t is (
+  Words(s) then s.size() * 3 + s.to_utf8().get(1).ok_or(9).to_nat()
+  Pairs(ps) then ps.map(|(a, b)| a * b).sum() + ps.size()
+  Bytes(b) then b.get(2).ok_or(7).to_nat() + b.size()
+  Nums(b) then b.get(2).ok_or(7).to_nat() + b.size()
+  Blank then 5
+)
+shallow : (Thing, Nat) -> Nat
+shallow(t, n) -> t is (
+  Words(s) then s.size() * n + s.to_utf8().get(1).ok_or(9).to_nat()
+  Pairs(ps) then ps.map(|(a, b)| a * b).sum() + ps.size()
+  Bytes(b) then b.get(2).ok_or(7).to_nat() + b.size()
+  Nums(b) then b.get(2).ok_or(7).to_nat() + b.size()
+  Blank then n
+)
+thing : (Nat, Nat) -> Thing
+thing(i, n) -> (i % 5) is (
+  0 then Words("ab${i}")
+  1 then Pairs([(i, n), (n, 4)])
+  2 then Bytes([1, 2, 3, U8.wrap(i)])
+  3 then Nums([1, 2, U64.wrap(n)])
+  _ then Blank
+)
+main!(h) -> h.run!(|{args}| (
+  n = args.size() + 5
+  ts = List.range(n).map(|i| thing(i, n))
+  "${ts.map(|t| deep(t, 9))} ${ts.map(|t| shallow(t, n))} ${ts.fold(0, |s, t| s + shallow(t, s))}"
+))
