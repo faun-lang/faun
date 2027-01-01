@@ -1,0 +1,24 @@
+# run: 0, 1, 2, 7, 17
+Summary = {
+  left: Nat, right: Nat, checksum: Nat, low: Nat, high: Nat,
+  x: Nat, y: Nat, z: Nat, name: Str
+}
+
+summary : (Nat, Nat, Str) -> Summary
+summary(n, 0, name) -> {
+  left: n * n, right: n + 1, checksum: n * n * n, low: 0, high: n,
+  x: n % 3, y: n % 5, z: n % 7, name
+}
+summary(n, i, name) -> summary(n + 1, i - 1, name)
+
+choose : (Summary, Summary, Nat) -> Summary
+choose(_, b, 0) -> b
+choose(a, b, n) -> choose(b, a, n - 1)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  a = summary(n, n, "a${n}")
+  b = summary(n + 2, n + 3, "b${n}")
+  s = choose(a, b, n)
+  "${s.name} ${s.z} ${a.right}"
+))

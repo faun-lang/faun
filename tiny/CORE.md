@@ -1198,6 +1198,14 @@ One with the same item in every lane, such as a constant, is made once before th
 
 ### Passing the fields of a record
 
+[A summary](tests/programs/records/summary.fn) has nine fields. The caller
+reads one and passes the summary to a recursive function that returns one
+of its arguments. The caller reads two more fields of that result. Before
+choosing what fits in registers, [group](src/inline/project.rs) the values
+that meet at a parameter or a return. The three field reads tell the
+builder what to put in the record. A store into another record or a list
+keeps every field, as does a use with an unknown layout.
+
 A function that isn't copied often makes a record only for its caller to read a
 field or two. In
 

@@ -13,6 +13,7 @@ mod flat;
 mod guards;
 mod holes;
 mod literals;
+mod project;
 mod recurrence;
 mod sizes;
 mod slices;
@@ -396,6 +397,7 @@ impl Functions {
             self.slices(types);
         }
         if self.arrays || self.table.len() > 1 {
+            self.project();
             self.sizes(types);
         }
         self.spread();

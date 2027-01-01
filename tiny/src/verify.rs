@@ -788,6 +788,27 @@ fn fold_new_trees_and_share_repeated_subtrees() {
 }
 
 #[test]
+fn recursive_results_keep_the_fields_read_after_a_call() {
+    let program = build(
+        "main.fn",
+        include_str!("../tests/programs/records/summary.fn"),
+    )
+    .unwrap();
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+        for &(_, op) in &f.code {
+            if let Inst::Record(args) = op {
+                assert!(args.len() <= 3);
+            }
+        }
+    }
+    let source = r#"Pair = {x: Nat, y: Str}
+        pair(n) -> if n == 0 then {x: n, y: "hello"} else pair(n - 1)
+        main!(h) -> h.exit!(U8.wrap(pair(h.args!().size()).x))"#;
+    no_record_pointer(source);
+}
+
+#[test]
 fn two_folds_share_one_tree_builder() {
     no_record_pointer(include_str!("../tests/programs/fusion/two_weights.fn"));
     no_record_pointer(include_str!("../tests/programs/fusion/two_folds.fn"));
@@ -2478,16 +2499,18 @@ main!(h) -> (
 
 #[test]
 fn an_update_ends_a_borrow() {
-    // The unread flag keeps the record whole. The loop takes `path` but still reads `delta`.
+    // A constant keeps the record whole. The loop takes `path` but still reads `delta`.
     let text = "Closure = {path: List(Nat), delta: List(Nat), initial: Bool}
 grow : (Closure, Nat) -> Closure
 grow(c, n) -> if n == 0 then c else (
   grown = c.delta.fold(c.path, |path, x| path.append(x))
   grow({path: grown, delta: [n], initial: False}, n - 1)
 )
-main!(h) -> h.exit!(U8.wrap(grow({path: [1], delta: [2], initial: True}, h.args!().size()).path.size()))";
+start : Closure
+start = {path: [1], delta: [2], initial: True}
+main!(h) -> h.exit!(U8.wrap(grow(start, h.args!().size()).path.size()))";
     let program = build("main.fn", text).unwrap();
-    let grow = &program.functions[&1];
+    let grow = &program.functions[&2];
     program.function(grow).unwrap();
     assert!(
         code(grow)
