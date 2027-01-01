@@ -1,0 +1,42 @@
+# The smaller or larger of a number and a constant, in the order where -0.0 comes
+# before 0.0 and NaN comes last.
+bounds : F64 -> List(F64)
+bounds(x) -> [
+  x.max(0.0), x.max(1.5), x.max(-1.5), 2.5.max(x), 0.0.max(x),
+  x.min(0.0), x.min(1.5), x.min(-1.5), 2.5.min(x), x.max(-0.0), x.min(-0.0),
+  x.max(F64.nan), x.min(F64.nan), x.max(F64.infinity), x.min(-F64.infinity),
+  F64.nan.min(1.5), F64.nan.max(1.5), (-0.0).max(0.0), (-0.0).min(1.5),
+]
+
+# The written comparison and the methods agree.
+clamp : F64 -> F64
+clamp(x) -> (
+  low = if x < 0.0 then 0.0 else x
+  if low > 255.0 then 255.0 else low
+)
+
+# So many numbers are in use that some are in memory.
+spread : (F64, F64) -> F64
+spread(x, y) -> (
+  (a, b, c, d) = (x * 2.0, x * 3.0, x * 5.0, x * 7.0)
+  (e, f, g, h) = (y * 2.0, y * 3.0, y * 5.0, y * 7.0)
+  (i, j, k, l) = (x + y, x - y, x * y, y - x)
+  (m, n, o, p) = (a + e, b + f, c + g, d + h)
+  first = x.max(0.0).min(2.0) + y.min(1.0).max(-1.0)
+  second = a.max(1.0) + b.min(4.0) + c.max(0.0) + d.min(9.0)
+  first + second + a * e + b * f + c * g + d * h + i * m + j * n + k * o + l * p
+)
+
+main!(host) -> (
+  zero = List.range(9).fold(0.0, |sum, _| sum * 0.5)
+  numbers = [
+    0.0, -0.0, 1.0, 1.5, -1.5, 2.5, 300.0, -300.0, F64.nan, zero / zero, F64.infinity,
+    -F64.infinity, F64.smallest_subnormal, -F64.smallest_subnormal,
+  ]
+  numbers.each!(|x| (
+    bits = bounds(x).map(|y| "${y.to_bits()}").join(" ")
+    host.println!("${bits} ${clamp(x).to_bits()} ${x.max(0.0).min(255.0).to_bits()}")
+  ))
+  host.println!("${spread(zero + 1.25, zero - 3.5)} ${spread(zero - 7.0, zero + 0.25)}")
+  host.exit!(0)
+)

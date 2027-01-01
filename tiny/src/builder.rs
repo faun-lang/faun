@@ -1179,6 +1179,11 @@ impl Builder {
             Bin::Gt | Bin::Ge => false,
             _ => return None,
         };
+        let op = if less == (arms[0] == x) {
+            Bin::Min
+        } else {
+            Bin::Max
+        };
         let repr = Repr::of(ty);
         let fits = |v: Val| [repr, Repr::NUMERAL].contains(&self.ssa.repr[v.index()]);
         if v != test
@@ -1188,21 +1193,34 @@ impl Builder {
                 .any(|c| wide(c.start) != end)
             || wide(block.code.end) != end
             || ![[x, y], [y, x]].contains(&arms)
-            || !(repr.exact() || repr.wraps())
+            || !(repr.exact() || repr.wraps() || repr == Repr::DOUBLE)
             || !fits(x)
             || !fits(y)
         {
             return None;
         }
+        let (x, y) = self.limit(op, repr, x, y)?;
         self.ssa.blocks.truncate(first + 1);
         self.ssa.code.pop();
         self.ssa.repr.pop();
-        let op = if less == (arms[0] == x) {
-            Bin::Min
-        } else {
-            Bin::Max
-        };
         Some(self.binary(op, x, y, ty))
+    }
+
+    /// Operands that a machine can choose from without a branch. Of two doubles, the
+    /// second is a constant, since zeros differ by their sign and NaN is larger than
+    /// any other number.
+    fn limit(&self, op: Bin, repr: Repr, a: Val, b: Val) -> Option<(Val, Val)> {
+        let simple = |v| {
+            self.number(v).is_some_and(|bits| {
+                bits == 0 && op == Bin::Max
+                    || bits << 1 != 0 && !f64::from_bits(bits.cast_unsigned()).is_nan()
+            })
+        };
+        if repr != Repr::DOUBLE || simple(b) {
+            Some((a, b))
+        } else {
+            simple(a).then_some((b, a))
+        }
     }
 
     /// A conservative set of values read by the completed blocks since `first`.

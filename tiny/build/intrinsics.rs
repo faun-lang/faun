@@ -242,6 +242,8 @@ const RULES: &[(&str, &str, Option<&str>, &str)] = &[
     ("nat", "decimal", None, "f([],n) -> Ok(n); f([x,*t],n) if x.r_digit() then f(t,n*10+(x.r_byte()-'0')); f(_,_) -> Error(Malformed)"),
     ("nat", "unsigned", None, "f([]) -> Error(Malformed); f(x) -> r_decimal(x,0)"),
     ("Nat", "", Some("FromUtf8"), "f(['+',*t]) -> r_unsigned(t); f(x) -> r_unsigned(x)"),
+    ("F64", "", Some("Min"), "f(a,b) -> (a<=b).r_choose(a,b)"),
+    ("F64", "", Some("Max"), "f(a,b) -> (a<=b).r_choose(b,a)"),
     ("F64", "", Some("Floor"), "f(x) -> integral64(x,Down)"),
     ("F64", "", Some("Sqrt"), "f(x) -> wrap64(sqrt_unpacked(binary64,unpack64(x)))"),
     ("F64", "", Some("Fixed"), r#"f(x,n) -> Str.r_ascii(fixed(binary64,unpack64(x),n)).r_default("")"#),
