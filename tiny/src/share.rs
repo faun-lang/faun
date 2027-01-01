@@ -222,10 +222,13 @@ impl Origin {
 impl Inst {
     /// Each of these returns a list with one owner.
     const fn fresh_list(self) -> bool {
-        use Host::{Append, Array, Cons, Flatten, RepeatWord, Sublist};
+        use Host::{Append, Array, Cons, CopyPart, Flatten, RepeatWord, Sublist};
         matches!(
             self,
-            Self::Host(Array | Append | RepeatWord | Flatten | Cons | Sublist, _)
+            Self::Host(
+                Array | Append | RepeatWord | Flatten | Cons | Sublist | CopyPart,
+                _
+            )
         )
     }
 }

@@ -1162,10 +1162,10 @@ main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\"))
         let program = build("main.fn", &text).unwrap();
         let counts = program.functions.values().map(|f| {
             let count = |op| {
-                let is = |c: &&(Val, Inst)| matches!(c.1, Inst::Host(x, _) if x == op);
-                f.code.iter().filter(is).count()
+                let is = |i: &&Inst| matches!(i, Inst::Host(x, _) if *x == op);
+                code(f).iter().filter(is).count()
             };
-            [Host::SplitTogether, Host::CopyItem].map(count)
+            [Host::SplitPlaces, Host::CopyPart].map(count)
         });
         counts.max().unwrap()
     };
