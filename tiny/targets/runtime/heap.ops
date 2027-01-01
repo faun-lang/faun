@@ -749,3 +749,9 @@ fn fill(to, value, count) {
         store(to + count * 8, value);
     }
 }
+
+# A range read without storage must still fit in a list index.
+fn array_size(count) {
+    if count >> 40 { exit 1; }
+    return count;
+}

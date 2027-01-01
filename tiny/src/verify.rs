@@ -2635,6 +2635,25 @@ fn check_compilable_programs() {
 }
 
 #[test]
+fn return_the_first_number_and_length_of_a_range() {
+    let source = include_str!("../tests/programs/fusion/series.fn");
+    let escaped = source.replace("${negative}", "${negative} ${series(21, n)}");
+    for (text, stored) in [(source, false), (escaped.as_str(), true)] {
+        assert!(verify("main.fn", text));
+        let program = build("main.fn", text).unwrap();
+        let has = |host| {
+            program.functions.values().any(|f| {
+                f.code
+                    .iter()
+                    .any(|(_, op)| matches!(op, Inst::Host(h, _) if *h == host))
+            })
+        };
+        assert_eq!(has(Host::Array), stored);
+        assert_eq!(has(Host::ArraySize), !stored);
+    }
+}
+
+#[test]
 fn store_only_the_length_or_number_of_a_name() {
     let count = r#"names.count(|s| s == "red")"#;
     let total = "names.map(.size()).sum()";

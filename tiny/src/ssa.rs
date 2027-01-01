@@ -1035,4 +1035,5 @@ routines! {
     // Return the value from the function that has this frame.
     Leave(ANY, ANY) -> ANY,
     Arguments() -> LIST,
+    ArraySize(INDEX) -> U64,
 }

@@ -1069,6 +1069,15 @@ A copied body can have different types from its caller. A record can stand for a
 other record and a numeral for any integer type. Another value passes through the
 parameter of a new block, which has the type that the code after it expects.
 
+### Returning a range
+
+A [shifted range](tests/programs/fusion/series.fn) can cross a call as
+its first number and its length. The [inliner](src/inline/series.rs)
+checks that every call immediately takes the length and every other use
+reads an item. The length keeps its value number as the second result.
+The caller adds the index to the first number at each read. The builder
+still checks that the length fits, even though it no longer allocates.
+
 ### Folding a tree as it grows
 
 In [weight(grow(n))](tests/programs/fusion/tree.fn), only `weight` reads

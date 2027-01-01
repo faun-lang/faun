@@ -16,6 +16,7 @@ mod holes;
 mod literals;
 mod project;
 mod recurrence;
+mod series;
 mod sizes;
 mod slices;
 mod streams;
@@ -402,6 +403,9 @@ impl Functions {
         self.fuse();
         if self.cuts {
             self.slices(types);
+        }
+        if self.arrays {
+            self.series();
         }
         self.project();
         if self.arrays || self.table.len() > 1 {
