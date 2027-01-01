@@ -1,0 +1,213 @@
+# Tasks that take turns, over whatever answers their requests.
+#
+# A task is a `Step`: its end, or what it asks for with the rest of it. `run_with!` passes
+# what they ask for to a driver, and goes on with a task when its answer comes.
+
+import system {
+  Step.*, Rest, Wrapped, Fault.*,
+  start_task!, resume_task!, sleep_until!, now!, wrap, unwrap, exit!,
+}
+import proactor {Proactor, Request.*, Answer.*}
+
+export {run_with!, both!, first!, within!, sleep!, Driver, ReadKey, CountKey}
+
+# ---- What a program calls
+
+# Runs two functions at once. The first `Error` stops the other and is returned.
+both! : ({} => Result(a, e), {} => Result(b, e)) => Result((a, b), e)
+both!(one!, two!) -> (
+  one = start_task!({}, |_| ended(one!({})))
+  two = start_task!({}, |_| ended(two!({})))
+  (one, two, is_second_first) = run_both!(one, two)
+  joined(unwrap(one), unwrap(two), is_second_first)
+)
+
+# Runs two tasks, and also returns whether the second ended first. Outside a loop this
+# starts one, which ends with them.
+run_both! : (Step, Step) => (Wrapped, Wrapped, Bool) where Waits(Both)
+run_both!(one, two) ->
+  turns!(paired!(new(Proactor.empty), 0, one, two, Finish)) is (
+    Two(first, second, is_second_first) then (first, second, is_second_first)
+    One(_) then exit!(249)
+  )
+
+ended : Result(a, e) -> Step
+ended(result) -> Done(result.is_error(), wrap(result))
+
+joined : (Result(a, e), Result(b, e), Bool) -> Result((a, b), e)
+joined(_, Error(error), True) -> Error(error)
+joined(Error(error), _, _) -> Error(error)
+joined(_, Error(error), _) -> Error(error)
+joined(Ok(one), Ok(two), _) -> Ok((one, two))
+
+# Runs two functions until one ends, stops the other and returns the first result.
+first! : ({} => a, {} => a) => a
+first!(one!, two!) -> both!(|_| Error(one!({})), |_| Error(two!({}))) is (
+  Error(result) then result
+  Ok((never, _)) then never
+)
+
+# Stops the function after some nanoseconds, and returns `Error(TimedOut)` then.
+within! : (U64, {} => Result(a, _)) => Result(a, _)
+within!(limit, work!) -> first!(
+  |_| work!({}),
+  |_| (
+    sleep!(limit)?
+    Error(TimedOut)
+  ),
+)
+
+sleep! : U64 => Result({}, Fault)
+sleep!(duration) -> sleep_until!(now!({}) + duration).map(|_| {})
+
+# ---- The loop
+
+# Whose answer it is. Each has the rest of the task, so its type says what the answer is.
+ReadKey = (Nat, Rest(Result(List(U8), Fault)))
+CountKey = (Nat, Rest(Result(Nat, Fault)))
+
+# The tasks by number. A task that runs two others waits for both.
+World(d) = {
+  driver: d,
+  pairs: Map(Nat, Pair),
+  parents: Map(Nat, Nat),
+  # Those told to stop, whose every wait fails.
+  told: Set(Nat),
+  next: Nat,
+  result: Result(End, [Unfinished]),
+}
+
+# What the task of a loop returned, or the two tasks of one and whether the second ended
+# first.
+End : [One(Wrapped), Two(Wrapped, Wrapped, Bool)]
+
+# What a task waits for that runs two others: which they are, what each returned, and the
+# rest of it, which is also told whether the second ended first.
+Pair = {one: Nat, two: Nat, results: Map(Nat, Wrapped), next: Next}
+Next : [GoOn(Rest((Wrapped, Wrapped, Bool))), Finish]
+
+# What answers requests: `Proactor`, or a type of your own with these methods.
+Driver(d) = where
+    d.submit! : (d, Request(ReadKey, CountKey)) => d
+    & d.wait! : d => (d, List(Answer(ReadKey, CountKey)))
+    & d.cancel! : (d, ReadKey -> Bool, CountKey -> Bool) => d
+    & d.now! : d => U64
+    & d.close! : d => {}
+
+# Runs a function whose requests the driver answers.
+run_with! : (d, {} => a) => a where Driver(d)
+run_with!(driver, work!) -> (
+  step = start_task!({}, |_| Done(False, wrap(work!({}))))
+  turns!(step!(new(driver), 0, step)) is (
+    One(result) then unwrap(result)
+    Two(_, _, _) then exit!(249)
+  )
+)
+
+new : d -> World(d) where Driver(d)
+new(driver) -> {
+  driver, pairs: Map.empty, parents: Map.empty, told: Set.empty, next: 1,
+  result: Error(Unfinished),
+}
+
+turns! : World(d) => End where Driver(d)
+turns!(world) -> world.result is (
+  Ok(result) then (
+    world.driver.close!()
+    result
+  )
+  Error(_) then (
+    (driver, answers) = world.driver.wait!()
+    turns!(answers!({driver, *world}, answers))
+  )
+)
+
+answers! : (World(d), List(Answer(ReadKey, CountKey))) => World(d) where Driver(d)
+answers!(world, []) -> world
+answers!(world, [Bytes(result, (id, rest)), *answers]) ->
+  answers!(step!(world, id, resume_task!(rest, result)), answers)
+answers!(world, [Count(result, (id, rest)), *answers]) ->
+  answers!(step!(world, id, resume_task!(rest, result)), answers)
+
+# Goes on with a task from where it got to.
+step! : (World(d), Nat, Step) => World(d) where Driver(d)
+step!(world, id, step) -> step is (
+  Now(_, rest) then step!(world, id, resume_task!(rest, world.driver.now!()))
+  Step.Close(socket, rest) then submitted!(world, Request.Close(socket, (id, rest)))
+  Step.Read(_, _, rest) if world.told.contains(id) then
+    step!(world, id, resume_task!(rest, Error(Stopped)))
+  (Step.Write(_, _, rest) | Step.Accept(_, rest) | Step.Until(_, rest)) if world.told.contains(id) then
+    step!(world, id, resume_task!(rest, Error(Stopped)))
+  Step.Read(socket, count, rest) then submitted!(world, Request.Read(socket, count, (id, rest)))
+  Step.Write(socket, bytes, rest) then submitted!(world, Request.Write(socket, bytes, (id, rest)))
+  Step.Accept(socket, rest) then submitted!(world, Request.Accept(socket, (id, rest)))
+  Step.Until(time, rest) then submitted!(world, Request.Until(time, (id, rest)))
+  Both(first, second, rest) then paired!(world, id, first, second, GoOn(rest))
+  Done(stops, result) then ended!(world, id, stops, result)
+)
+
+# Runs two tasks for the one of the number, which goes on once both have ended.
+paired! : (World(d), Nat, Step, Step, Next) => World(d) where Driver(d)
+paired!(world, id, first, second, next) -> (
+  (one, two) = (world.next, world.next + 1)
+  is_told = world.told.contains(id)
+  world = {
+    pairs: world.pairs.insert(id, {one, two, results: Map.empty, next}),
+    parents: world.parents.insert(one, id).insert(two, id),
+    told: if is_told then world.told.insert(one).insert(two) else world.told,
+    next: two + 1,
+    *world,
+  }
+  step!(step!(world, one, first), two, second)
+)
+
+submitted! : (World(d), Request(ReadKey, CountKey)) => World(d) where Driver(d)
+submitted!(world, request) -> {driver: world.driver.submit!(request), *world}
+
+# Keeps what a task returned, and goes on with its parent once both have ended.
+ended! : (World(d), Nat, Bool, Wrapped) => World(d) where Driver(d)
+ended!(world, id, stops, result) -> world.parents.get(id) is (
+  Error(_) then {result: Ok(One(result)), *world}
+  Ok(parent) then world.pairs.get(parent) is (
+    Error(_) then exit!(249)
+    Ok({one, two, results, next: after}) then (
+      results = results.insert(id, result)
+      next = {
+        parents: world.parents.remove(id),
+        told: world.told.remove(id),
+        *world,
+      }
+      (results.get(one), results.get(two)) is (
+        (Ok(first), Ok(second)) then (
+          is_second_first = results.keys().first() == Ok(two)
+          left = {pairs: next.pairs.remove(parent), *next}
+          after is (
+            GoOn(rest) then
+              step!(left, parent, resume_task!(rest, (first, second, is_second_first)))
+            Finish then {result: Ok(Two(first, second, is_second_first)), *left}
+          )
+        )
+        _ then (
+          kept = {pairs: next.pairs.insert(parent, {one, two, results, next: after}), *next}
+          if stops then stopped!(kept, if id == one then two else one) else kept
+        )
+      )
+    )
+  )
+)
+
+# Tells a task to stop, and those it runs. Its current wait fails now and later ones do too.
+stopped! : (World(d), Nat) => World(d) where Driver(d)
+stopped!(world, id) -> (
+  next = {told: world.told.insert(id), *world}
+  next.pairs.get(id) is (
+    Ok({one, two, results, *}) then (
+      after = if results.contains(one) then next else stopped!(next, one)
+      if results.contains(two) then after else stopped!(after, two)
+    )
+    Error(_) then {
+      driver: next.driver.cancel!(|(at, _)| at == id, |(at, _)| at == id),
+      *next,
+    }
+  )
+)

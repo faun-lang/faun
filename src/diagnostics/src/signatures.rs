@@ -114,8 +114,8 @@ pub fn uninhabited_type(name: &str) -> Message {
         .help("add a constructor without recursive fields, such as `Empty`")
 }
 
-/// `where Waits` or `where Consumes(T)` on a function with a body.
+/// `where Waits`, `where Consumes(T)` or `where Blocks` on a function with a body.
 pub fn mark_on_definition() -> Message {
-    Message::new("only a target's routine can say `Waits` or `Consumes`")
+    Message::new("only a target's routine can say `Waits`, `Consumes` or `Blocks`")
         .help("the compiler finds out what a function with a body does from the routines it calls")
 }

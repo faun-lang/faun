@@ -72,6 +72,16 @@ pub enum ArithmeticOperator {
 }
 
 impl Program {
+    /// Each function with a body that the target says something of, by name.
+    pub(crate) fn marked(&self) -> HashMap<Symbol, h::Marks> {
+        let bodies = self.functions.iter();
+        let bodies = bodies.filter(|each| matches!(each.definition, Definition::Body(_)));
+        bodies
+            .map(|each| (each.name, each.marks()))
+            .filter(|(_, marks)| *marks != h::Marks::default())
+            .collect()
+    }
+
     pub(crate) fn extend(&mut self, next: Self) {
         self.functions.extend(next.functions);
         self.data.extend(next.data);
@@ -109,6 +119,7 @@ pub struct WrittenSignature {
     /// Where each parameter's type is written. Empty if an alias stands for the
     /// whole function type.
     pub parameters: Vec<Span>,
+    pub marks: h::Marks,
 }
 
 impl WrittenSignature {
@@ -119,11 +130,21 @@ impl WrittenSignature {
         Some(Self {
             span: signature.span,
             parameters: parameters.clone(),
+            marks: signature.marks,
         })
     }
 }
 
 impl Function {
+    /// What a target says of the function after its type.
+    pub(crate) fn marks(&self) -> h::Marks {
+        match (&self.definition, &self.signature) {
+            (Definition::External(routine), _) => routine.marks,
+            (Definition::Body(_), Some(signature)) => signature.marks,
+            (Definition::Body(_), None) => h::Marks::default(),
+        }
+    }
+
     pub(crate) fn clauses(&self) -> &[Clause] {
         match &self.definition {
             Definition::Body(clauses) => clauses,

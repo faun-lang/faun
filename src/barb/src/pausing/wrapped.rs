@@ -47,7 +47,9 @@ fn unwrapping(program: &mut Program, unwrap: FnId, wrapped: TypeId, wanted: Ctor
     let ctors: Vec<_> = constructors(program, wrapped).collect();
     let mut arms = Vec::new();
     for ctor in ctors {
-        let result = if ctor == wanted {
+        // A task that never returns has nothing to unwrap.
+        let has_value = !super::has_no_values(program, program.fields(ctor)[0]);
+        let result = if ctor == wanted && has_value {
             Expr::Atom(Atom::at(1))
         } else {
             Expr::Call(unwrap, stored(program, &[Atom::at(0)]))

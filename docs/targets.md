@@ -116,6 +116,8 @@ The compiler gets the calling convention of a routine from its signature:
 - `where Waits` says that it waits for the resource it is passed. The checker
   rejects [tasks](tasks.md) that run at once and call the same one with one
   resource.
+- `where Blocks` says that it may stop the whole thread. The compiler warns about a
+  task that calls it.
 - The compiler can't check a signature against the target's code, so compare
   the two when you change either.
 

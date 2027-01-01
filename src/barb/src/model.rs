@@ -302,6 +302,9 @@ pub struct Function {
     pub(super) parameters: Range,
     pub result: TypeId,
     pub definition: Definition,
+    /// The constructor of a task's step that a call of it is in a task. What its body says
+    /// is for calls outside every task.
+    pub(super) request: Option<Symbol>,
     /// Whether the standard package or the target's defines it.
     pub(super) in_library: bool,
     pub variant: Option<std::rc::Rc<Variant>>,
@@ -337,7 +340,7 @@ impl Function {
     #[must_use]
     pub const fn provider(&self) -> Option<Symbol> {
         match self.definition {
-            Definition::External { symbol } => Some(symbol),
+            Definition::External { symbol, .. } => Some(symbol),
             Definition::Body(_) => None,
         }
     }

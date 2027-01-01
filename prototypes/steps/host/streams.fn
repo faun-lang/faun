@@ -1,0 +1,65 @@
+# Files and connections on the loopback address, over the requests of `system`.
+
+import system {Handle.*, Raw.*, Fault.*, outcome, socket!, option!, open!}
+
+export {Stream.*, Listener, connect!, listen!, open_file!}
+
+Stream : [Stream(Handle)].(
+  # Waits for bytes and returns up to so many. The end is `[]`.
+  read! : (Stream, Nat) => Result(List(U8), Fault)
+  read!(Stream(handle), count) -> handle.read!(count)
+
+  write! : (Stream, List(U8)) => Result({}, Fault)
+  write!(Stream(handle), bytes) -> write_all!(handle, bytes)
+
+  close! : Stream => Result({}, Fault)
+  close!(Stream(handle)) -> handle.close!().map(|_| {})
+)
+
+Listener : [Listener(Handle)].(
+  accept! : Listener => Result(Stream, Fault)
+  accept!(Listener(handle)) -> Ok(Stream(Handle(U32.wrap(handle.accept!()?))))
+
+  close! : Listener => Result({}, Fault)
+  close!(Listener(handle)) -> handle.close!().map(|_| {})
+)
+
+write_all! : (Handle, List(U8)) => Result({}, Fault)
+write_all!(_, []) -> Ok({})
+write_all!(handle, bytes) -> (
+  size = handle.write!(bytes)?
+  write_all!(handle, bytes.drop(size))
+)
+
+listen! : U16 => Result(Listener, Fault)
+listen!(port) -> (
+  # `SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC`
+  number = outcome(socket!(2, 526337, 0))?
+  raw = Raw(U32.wrap(number))
+  option!(raw, 1, 2, [1, 0, 0, 0])
+  _ = outcome(raw.bind!(loopback(port)))?
+  _ = outcome(raw.listen!(128))?
+  Ok(Listener(Handle(U32.wrap(number))))
+)
+
+# Blocks, which on this address takes no time.
+connect! : U16 => Result(Stream, Fault)
+connect!(port) -> (
+  number = outcome(socket!(2, 524289, 0))?
+  _ = outcome(Raw(U32.wrap(number)).connect!(loopback(port)))?
+  Ok(Stream(Handle(U32.wrap(number))))
+)
+
+# Opens a file to read, beneath where the program runs.
+open_file! : Str => Result(Stream, Fault)
+open_file!(name) -> (
+  number = outcome(open!(name.to_utf8().append(0), 524288, 0))?
+  Ok(Stream(Handle(U32.wrap(number))))
+)
+
+# The address 127.0.0.1 as Linux lays it out.
+loopback : U16 -> List(U8)
+loopback(port) -> (
+  (high, low) = port.to_be_bytes()
+  [2, 0, high, low, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+)

@@ -36,6 +36,7 @@ fn externals(
     let marked = program.functions.iter().find(|function| {
         let signature = function.signature.as_ref();
         !function.clauses.is_empty()
+            && !target.contains(&function.module)
             && signature.is_some_and(|signature| signature.marks != h::Marks::default())
     });
     if let Some(function) = marked {

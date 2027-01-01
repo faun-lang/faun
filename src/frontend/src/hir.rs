@@ -96,13 +96,24 @@ pub struct SignatureDecl {
     pub marks: Marks,
 }
 
-/// What a target says of a routine after `where`, which the checker reads.
+/// What a target says of a routine after `where`, which the checks and the task pass read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marks {
     /// `Consumes(T)`: a bit for each parameter of the type `T`.
     pub consumes: u32,
+    pub waits: Waits,
+    /// `Blocks`: it may stop the whole thread for long.
+    pub blocks: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Waits {
+    #[default]
+    No,
     /// `Waits`: it waits for the resource that is its first argument.
-    pub waits: bool,
+    Yes,
+    /// `Waits(Read)`: in a task, a call of it is also the request `Read`, by its spelling.
+    As(Symbol),
 }
 
 /// A routine of the target, by the name that the target knows it by.

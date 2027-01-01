@@ -78,7 +78,7 @@ typed             = type [ constraints ] [ methods ] ;
 methods           = "." "(" { line } ")" ;
 
 (* Constraints are joined by `&`, which no type contains. After a target's routine
-   they are marks: `where Consumes(Handle)`, `where Waits`. *)
+   they are marks: `where Consumes(Handle)`, `where Waits(Read)`, `where Blocks`. *)
 constraints       = "where" constraint { "&" constraint } ;
 constraint        = TYPE [ CALL_PAREN types ")" ]
                   | member-constraint ;

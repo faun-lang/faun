@@ -637,6 +637,7 @@ impl Program {
             parameters,
             result,
             definition: super::Definition::External { symbol: name },
+            request: None,
             in_library: false,
             float: None,
             truncation: None,
@@ -693,10 +694,17 @@ impl Program {
     pub fn set_external_symbol(&mut self, id: FnId, name: &str) {
         self.redefined();
         let name = self.symbol(name);
-        let super::Definition::External { symbol, .. } = &mut self.functions[id].definition else {
+        let super::Definition::External { symbol } = &mut self.functions[id].definition else {
             panic!("only an external declaration can name a provider");
         };
         *symbol = name;
+    }
+
+    /// Notes the request that a call of the routine is in a task.
+    pub fn set_request(&mut self, id: FnId, name: &str) {
+        self.redefined();
+        let name = self.symbol(name);
+        self.functions[id].request = Some(name);
     }
 
     /// Note that the standard package or the target's defines a function.

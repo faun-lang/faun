@@ -1,0 +1,16 @@
+# The program to look at with `emit`: what does the compiler make of `greeted!`?
+import faun.host {Stream, Fault}
+
+main!(host) -> (
+  host.open_file!("greeting.txt") is Ok(file) else return host.exit!(1)
+  host.println!("${greeted!(file)}")
+  _ = file.close!()
+  host.exit!(0)
+)
+
+# A length, and then that many bytes.
+greeted! : Stream => Result(List(U8), Fault)
+greeted!(file) -> file.read!(1)? is (
+  [size] then file.read!(size.to_nat())
+  _ then Ok([])
+)

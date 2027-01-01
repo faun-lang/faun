@@ -6,7 +6,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::sites::{At, Site, Sites};
-use super::{Routines, constructors, has_no_values, only, stored};
+use super::{Lent, Routines, constructors, has_no_values, only, stored};
 use crate::constructor;
 use crate::walk;
 use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
@@ -29,8 +29,10 @@ struct States<'a> {
     sites: Sites,
     after: HashMap<usize, After>,
     copies: HashMap<FnId, FnId>,
-    /// What stands where a task never comes.
-    never: FnId,
+    /// The type that a target declares for what follows an answer, by its class.
+    rests: HashMap<usize, TypeId>,
+    /// What stands where a task never comes, if a pause has a value for no task.
+    never: Option<FnId>,
 }
 
 /// The value given to what follows it, in the function that gives it.
@@ -55,16 +57,22 @@ impl Source {
 
 /// Writes the types and the copies, and what starts and resumes a task.
 pub(super) fn write(program: &mut Program, routines: &Routines, sites: Sites) {
-    let answer = program.function(routines.pause).result;
+    let answer = routines.pause.map(|pause| program.function(pause).result);
+    let rests = routines.requests.iter().map(|(id, request)| {
+        let class = sites.classes.of(id.index());
+        (class, Routines::rest_of(program, request))
+    });
+    let rests = rests.collect();
     let functions = sites.functions.clone();
     let mut states = States {
         routines,
         sites,
         after: HashMap::default(),
         copies: HashMap::default(),
-        never: declare_never(program, answer, routines.step),
+        rests,
+        never: answer.map(|answer| declare_never(program, answer, routines.step)),
     };
-    states.declare_types(program, answer);
+    states.declare_types(program);
     states.define_types(program);
     for &id in &functions {
         states.declare_copy(program, id);
@@ -75,11 +83,15 @@ pub(super) fn write(program: &mut Program, routines: &Routines, sites: Sites) {
     for after in states.after.values() {
         states.define_give(program, after);
     }
-    // Resuming a task gives it the answer.
-    let args = stored(program, &[Atom::at(0), Atom::at(1)]);
-    let give = states.next(routines.pause.index()).give;
-    let body = only(program, Expr::Call(give, args));
-    program.replace_body(routines.resume, body);
+    // Resuming a task gives it the answer. One that nothing asks for never comes.
+    for &resume in &routines.resumes {
+        let rest = program.params(resume)[0];
+        let give = states.after.values().find(|after| after.id == rest);
+        let give = give.map_or(resume, |after| after.give);
+        let args = stored(program, &[Atom::at(0), Atom::at(1)]);
+        let body = only(program, Expr::Call(give, args));
+        program.replace_body(resume, body);
+    }
 }
 
 impl States<'_> {
@@ -97,8 +109,10 @@ impl States<'_> {
 
     /// One type for what follows an answer, which is a task, one for each function's result
     /// and one for each bound value.
-    fn declare_types(&mut self, program: &mut Program, answer: TypeId) {
-        self.declare_type(program, self.routines.pause.index(), answer);
+    fn declare_types(&mut self, program: &mut Program) {
+        for (id, _) in &self.routines.requests {
+            self.declare_type(program, id.index(), program.function(*id).result);
+        }
         for id in self.sites.functions.clone() {
             self.declare_type(program, id.index(), program.function(id).result);
         }
@@ -115,10 +129,9 @@ impl States<'_> {
             return;
         }
         let name = format!("After{class}({})", program.name(program.type_(value).name));
-        let id = if class == self.sites.classes.of(self.routines.pause.index()) {
-            self.routines.task
-        } else {
-            program.declare_type(&name)
+        let id = match self.rests.get(&class) {
+            Some(&rest) => rest,
+            None => program.declare_type(&name),
         };
         let give = program.declare(&format!("give {name}"), &[id, value], self.routines.step);
         let after = After {
@@ -158,7 +171,7 @@ impl States<'_> {
                 .map(|(name, fields)| constructor(name.as_str(), fields.as_slice()))
                 .collect();
             let id = after.id;
-            if id == self.routines.task {
+            if self.rests.contains_key(&class) {
                 program.redefine_type(id, &declared);
             } else {
                 program.define_type(id, &declared);
@@ -340,7 +353,10 @@ impl States<'_> {
                     let ctor = arm.ctor;
                     arm.body = if on == given() && source.absent == Some(ctor) {
                         let answer = stored(program, &[on]);
-                        only(program, Expr::Call(self.never, answer))
+                        only(
+                            program,
+                            Expr::Call(self.never.expect("a value for no task"), answer),
+                        )
                     } else {
                         self.arm(program, source, *arm, locals.to_vec(), level, next)
                     };
@@ -376,9 +392,21 @@ impl States<'_> {
         scope: &mut Scope,
         next: Atom,
     ) -> Atom {
-        if callee == self.routines.pause {
-            let paused = stored(program, &[args[0], next]);
-            return scope.push(program, Expr::Con(self.routines.paused, paused));
+        if let Some(request) = self.routines.request(callee) {
+            let fields = request.fields.iter().zip(args);
+            let mut paused: Vec<Atom> = fields
+                .map(|(lent, arg)| match *lent {
+                    Lent::Whole => arg,
+                    Lent::Field(ctor) => {
+                        let field = Atom::at(scope.level());
+                        let body = only(program, Expr::Atom(field));
+                        scope.match_(program, arg, &[Arm { ctor, body }])
+                    }
+                })
+                .collect();
+            paused.push(next);
+            let paused = stored(program, &paused);
+            return scope.push(program, Expr::Con(request.ctor, paused));
         }
         args.push(if never_returns(program, callee) {
             let end = self.next(callee.index()).end;

@@ -10,8 +10,9 @@ use crate::diagnostic::{Diagnostic, Location, PassError};
 use crate::hir as h;
 use crate::host::HostIds;
 use crate::warnings::Warnings;
-use crate::{ModuleId, Source, SourceId, Sources, Symbols};
+use crate::{ModuleId, Source, SourceId, Sources, Symbol, Symbols};
 use faun_diagnostics::PassErrors;
+use rustc_hash::FxHashMap as HashMap;
 
 #[derive(Clone, Debug)]
 pub struct Context {
@@ -32,6 +33,8 @@ pub struct Context {
     /// Errors for lines whose value nothing reads. They are reported once the
     /// types are right.
     pub(crate) discarded: Vec<PassError>,
+    /// See [`crate::typed::Program::marked`].
+    pub(crate) marked: HashMap<Symbol, h::Marks>,
 }
 
 impl Context {

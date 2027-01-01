@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 use super::{Facts, Found, Place, place};
 use crate::diagnostic::PassError;
 use crate::first_order::{self as d, ExprKind};
-use crate::hir::LocalId;
+use crate::hir::{LocalId, Waits};
 use crate::specialize::{Pattern, Type, TypeKind};
 use crate::{ModuleId, Symbol};
 use faun_diagnostics::resources::{Resource, ResourceError};
@@ -276,21 +276,37 @@ impl Facts<'_> {
         summaries
     }
 
-    /// The type of a paused task, which is what `resume_task!` takes.
-    fn paused_task(&self) -> Option<Type> {
+    /// The name of the type of a paused task, which is what `resume_task!` takes. It has a
+    /// parameter, the type of the answer that the task waits for.
+    fn paused_task(&self) -> Option<Symbol> {
         self.program.functions.iter().find_map(|function| {
             let provider = function.definition.provider()?;
-            (self.symbols.text(provider) == "resume_task!")
-                .then(|| function.key.signature.parameters[0])
+            if self.symbols.text(provider) != "resume_task!" {
+                return None;
+            }
+            match function.key.signature.parameters[0].kind() {
+                TypeKind::Named(name, _) => Some(*name),
+                _ => None,
+            }
         })
     }
 
-    fn role(&self, function: &d::Function, task: Type) -> Role {
-        if let Some(provider) = function.definition.provider() {
-            return if function.definition.marks().waits {
-                Role::Waits(provider)
-            } else {
-                Role::Ends
+    fn role(&self, function: &d::Function, task: Symbol) -> Role {
+        let marked = self.marked.get(&function.key.name);
+        let name = marked.map(|_| function.key.name);
+        if let Some(provider) = name.or_else(|| function.definition.provider()) {
+            let marks = marked
+                .copied()
+                .unwrap_or_else(|| function.definition.marks());
+            let has_resource = || {
+                let mut parameters = function.key.signature.parameters.iter();
+                parameters.any(|ty| self.carries(*ty))
+            };
+            return match marks.waits {
+                Waits::No => Role::Ends,
+                // Any number of tasks may wait for a time, or print.
+                Waits::As(_) if !has_resource() => Role::Ends,
+                Waits::Yes | Waits::As(_) => Role::Waits(provider),
             };
         }
         let signature = &function.key.signature;
@@ -300,7 +316,12 @@ impl Facts<'_> {
             .parameters
             .iter()
             .chain([&signature.result])
-            .any(|ty| self.contains(*ty, |each| each == task))
+            .any(|ty| {
+                self.contains(
+                    *ty,
+                    |each| matches!(each.kind(), TypeKind::Named(name, _) if *name == task),
+                )
+            })
         {
             Role::Holds
         } else {

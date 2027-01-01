@@ -18,6 +18,10 @@ pub enum Warning {
         value: String,
         around: Around,
     },
+    /// A task calls what leads to a routine of the target that stops the whole thread.
+    BlocksInTask {
+        routine: String,
+    },
     /// A line is `x = x`.
     SelfBinding {
         name: String,
@@ -175,6 +179,10 @@ impl From<Warning> for Message {
     #[expect(clippy::too_many_lines, reason = "one arm for each warning")]
     fn from(warning: Warning) -> Self {
         match warning {
+            Warning::BlocksInTask { routine } => {
+                Self::new("this call may stop every task on the thread")
+                    .note(format!("it leads to the system's `{routine}`, which blocks"))
+            }
             Warning::IgnoredResult { value, around } => {
                 let warning = Self::new("this `Result` is ignored");
                 let value = shortened(&value);
