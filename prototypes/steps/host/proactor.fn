@@ -8,7 +8,7 @@
 # would sleep until an interrupt. Each has the same three methods.
 
 import system {
-  Raw.*, Fault.*, outcome, poller!, watch!, events!, clock!, exit!
+  Raw.*, Fault.*, outcome, sleep!, poller!, watch!, events!, clock!, exit!
 }
 
 export {Request.*, Answer.*, Proactor}
@@ -45,29 +45,27 @@ put(sockets, number, socket)
   if number < sockets.size() then sockets.set(number, socket)
   else put(sockets.append(unused), number, socket)
 
+# It is opened once something waits for a socket, so that tasks that never do have none.
+Queue : [Unopened, Opened(Raw)]
+
 Proactor(r, n) : {
-  queue: U32,
+  queue: Queue,
   # By the numbers of the sockets, since the system gives the lowest that is free.
   sockets: List(Socket(r, n)),
   timers: SortedMap(U64, List(n)),
   done: List(Answer(r, n)),
 }.(
-  open! : {} => Proactor(r, n)
-  open!(_) -> outcome(poller!(524288)) is (
-    Ok(queue) then Proactor({
-      queue: U32.wrap(queue),
-      sockets: [],
-      timers: SortedMap.empty,
-      done: [],
-    })
-    Error(_) then exit!(250)
-  )
+  empty : Proactor(r, n)
+  empty = Proactor({queue: Unopened, sockets: [], timers: SortedMap.empty, done: []})
 
   # Closes the queue. Nothing may be asked for any more.
   close! : Proactor(r, n) => {}
-  close!(proactor) -> (
-    _ = Raw(proactor.queue).close!()
-    {}
+  close!(proactor) -> proactor.queue is (
+    Opened(raw) then (
+      raw.close!()
+      {}
+    )
+    Unopened then {}
   )
 
   now! : Proactor(r, n) => U64
@@ -174,13 +172,25 @@ try!(proactor, number, request) -> attempt!(request) is (
 # from now on, both ways (`EPOLLET`).
 parked! : (Proactor(r, n), U32, Socket(r, n), Request(r, n)) => Proactor(r, n)
 parked!(proactor, number, socket, request) -> (
+  raw = opened!(proactor.queue)
   if !socket.is_watched then (
     (a, b, c, d) = number.to_le_bytes()
-    watch!(Raw(proactor.queue), 1, number.to_nat(), [5, 32, 0, 128, a, b, c, d, 0, 0, 0, 0])
+    watch!(raw, 1, number.to_nat(), [5, 32, 0, 128, a, b, c, d, 0, 0, 0, 0])
     {}
   ) else {}
   socket = {is_watched: True, parked: socket.parked.append(request), *socket}
-  Proactor({sockets: put(proactor.sockets, number.to_nat(), socket), *proactor})
+  Proactor({
+    queue: Opened(raw),
+    sockets: put(proactor.sockets, number.to_nat(), socket),
+    *proactor,
+  })
+)
+
+opened! : Queue => Raw
+opened!(Opened(raw)) -> raw
+opened!(Unopened) -> outcome(poller!(524288)) is (
+  Ok(number) then Raw(U32.wrap(number))
+  Error(_) then exit!(250)
 )
 
 Attempt(r, n) : [
@@ -220,9 +230,15 @@ attempt!(other) -> Later(other)
 
 # Waits for changes, for some nanoseconds at most, and tries what waited for them.
 ready! : (Proactor(r, n), Nat) => Proactor(r, n)
-ready!(proactor, limit) -> (
-  (events, _) = events!(Raw(proactor.queue), limit, 768)
-  retry!(proactor, events)
+ready!(proactor, limit) -> proactor.queue is (
+  Opened(raw) then (
+    (events, _) = events!(raw, limit, 768)
+    retry!(proactor, events)
+  )
+  Unopened then (
+    sleep!(1, clock!(1) + U64.wrap(limit))
+    proactor
+  )
 )
 
 # An event has four bytes for its kind and eight for the number of the socket.

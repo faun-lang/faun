@@ -26,7 +26,7 @@ both!(one!, two!) -> (
 # starts one, which ends with them.
 run_both! : (Step, Step) => (Wrapped, Wrapped, Bool) where Waits(Both)
 run_both!(one, two) ->
-  turns!(paired!(new(Proactor.open!({})), 0, one, two, Finish)) is (
+  turns!(paired!(new(Proactor.empty), 0, one, two, Finish)) is (
     Two(first, second, is_second_first) then (first, second, is_second_first)
     One(_) then exit!(249)
   )

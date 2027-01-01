@@ -2,7 +2,7 @@
 import faun.host {Host, Proactor, Request.*, Answer.*}
 
 main!(host) -> (
-  proactor = Proactor.open!({})
+  proactor = Proactor.empty
   now = proactor.now!()
   proactor = proactor.submit!(Until(now + U64.wrap(20000000), "later"))
   proactor = proactor.submit!(Until(now + U64.wrap(10000000), "sooner"))

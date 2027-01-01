@@ -53,7 +53,7 @@ The functions as written are kept beside the split ones, for calls outside a loo
 
 ```ruby ignore
 run_both! : (Step, Step) => (Wrapped, Wrapped, Bool) where Waits(Both)
-run_both!(one, two) -> turns!(paired!(new(Proactor.open!({})), 0, one, two, Finish)) is …
+run_both!(one, two) -> turns!(paired!(new(Proactor.empty), 0, one, two, Finish)) is …
 ```
 
 So a program that never calls it has no loop and no split functions in it.
@@ -75,7 +75,7 @@ The existing hosts use `Consumes` and `Waits` in place of the names `close!`, `r
 
 ## Open
 
-- Each `both!` outside a loop opens an `epoll` and closes it again.
+- Each `both!` outside a loop that waits for a socket opens an `epoll` and closes it again.
 - A driver can drop the rest of a task, or resume it twice. `Consumes(Rest(answer))` on
   `resume_task!` should rule that out, but the checker then rejects this loop, which keeps
   tasks in maps and lists.
