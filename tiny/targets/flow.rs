@@ -281,9 +281,9 @@ impl Code {
         let needs = self.needs[exit];
         let read = |to: Loc| to.register().is_none_or(|r| needs >> r & 1 != 0);
         let arrivals = &self.arrivals[self.loops.last()?.arrivals..];
-        let mut moves = (arrivals.iter().zip(values))
+        let mut copies = (arrivals.iter().zip(values))
             .filter(|&(&to, v)| to != Loc::None && read(to) && self.homes.loc(v) != to);
-        let (moved, None) = (moves.next(), moves.next()) else {
+        let (moved, None) = (copies.next(), copies.next()) else {
             return None;
         };
         self.homes.live = needs;
