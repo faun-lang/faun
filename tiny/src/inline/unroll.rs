@@ -106,32 +106,7 @@ impl Body<'_> {
         {
             return None;
         }
-        // Blocks before the last can choose between the next index and the count.
-        let advances = |v: Val| {
-            matches!(self.defined(last + 1, v), Some(Inst::Binary(Bin::Add, a, one))
-                if a == index && matches!(self.defined(last + 1, one), Some(Inst::Num(1))))
-        };
-        let mut stops = vec![];
-        if !advances(*self.args(next).first()?) {
-            let params = || tail.params().zip(header.params());
-            if !tail.params().eq(self.args(next).iter().copied())
-                || params().any(|(a, b)| self.repr[a.index()] != self.repr[b.index()])
-            {
-                return None;
-            }
-            for (j, block) in self.blocks[..last].iter().enumerate().skip(i) {
-                if let End::Jump(to, args) = block.end
-                    && to.index() == last
-                {
-                    let to = self.args(args)[0];
-                    if matches!(self.defined(last, to), Some(Inst::Num(n)) if n == count) {
-                        stops.push(j);
-                    } else if !advances(to) {
-                        return None;
-                    }
-                }
-            }
-        }
+        let stops = self.stops(i..last, (index, count), next)?;
         Some(Counted {
             index,
             count: usize::try_from(count).ok()?,
@@ -140,6 +115,45 @@ impl Body<'_> {
             item: self.item(i, index),
             stops,
         })
+    }
+
+    /// The blocks of a loop's body that stop it early. They jump to the last one,
+    /// which either advances the index or takes it from every block before it.
+    fn stops(
+        self,
+        body: std::ops::Range<usize>,
+        (index, count): (Val, i64),
+        next: Args,
+    ) -> Option<Vec<usize>> {
+        let last = body.end;
+        let advances = |v: Val| {
+            matches!(self.defined(last + 1, v), Some(Inst::Binary(Bin::Add, a, one))
+                if a == index && matches!(self.defined(last + 1, one), Some(Inst::Num(1))))
+        };
+        let mut stops = vec![];
+        if advances(*self.args(next).first()?) {
+            return Some(stops);
+        }
+        let (header, tail) = (&self.blocks[body.start - 1], &self.blocks[last]);
+        let mut params = tail.params().zip(header.params());
+        if !tail.params().eq(self.args(next).iter().copied())
+            || params.any(|(a, b)| self.repr[a.index()] != self.repr[b.index()])
+        {
+            return None;
+        }
+        for j in body {
+            if let End::Jump(to, args) = self.blocks[j].end
+                && to.index() == last
+            {
+                let to = self.args(args)[0];
+                if matches!(self.defined(last, to), Some(Inst::Num(n)) if n == count) {
+                    stops.push(j);
+                } else if !advances(to) {
+                    return None;
+                }
+            }
+        }
+        Some(stops)
     }
 
     /// Whether these blocks only jump to later ones, up to the next.
@@ -269,42 +283,15 @@ impl Writer {
                 self.names[item.index()] = items[step];
             }
             self.unrolling = true;
-            self.append_step(
-                f,
-                i..last + 1,
-                items.len().min(1),
-                calls,
-                (&stops, &mut stopped),
-            );
+            let skip = items.len().min(1);
+            self.append_step(f, i..last + 1, skip, calls, (&stops, &mut stopped));
             self.unrolling = false;
-            let end = self.names.len();
-            for x in f.args(next) {
-                self.names.push(self.names[x.index()]);
-            }
-            self.names.copy_within(end.., first);
-            self.names.truncate(end);
-            self.convert(first, &f.repr[first..], next.len());
+            self.carry(f, next, first);
         }
         if !stopped.is_empty() {
-            // Every stop and the last step meet in one block. The index is the
-            // count there.
-            let names = first + 1..first + next.len();
-            let args = self
-                .ssa
-                .arguments(self.names[names.clone()].iter().copied());
-            let exit = BlockId::new(self.ssa.blocks.len());
-            self.end(End::Jump(exit, args), true);
-            let new = self.start(f.repr[names.clone()].iter().copied());
-            for (k, i) in names.enumerate() {
-                self.names[i] = new + k;
-            }
-            for block in stopped {
-                let end = &mut self.ssa.blocks[block].end;
-                if let End::Jump(_, args) = *end {
-                    let args = args.range();
-                    *end = End::Jump(exit, Args::new(args.start + 1..args.end));
-                }
-            }
+            let end = first + next.len();
+            self.meet(first + 1..end, &f.repr[first + 1..end], &stopped);
+            // The loop is over, so the index is the count.
             self.names[first] = self.push(Inst::Num(limit), f.repr[first]);
         }
         self.end(End::Jump(BlockId::new(last + 1), Args::default()), true);
@@ -312,6 +299,37 @@ impl Writer {
         let start = self.starts[i];
         self.starts.resize(last + 1, start);
         Some(last)
+    }
+
+    /// Name the parameters of a loop, from `first`, after what a step passes on.
+    fn carry(&mut self, f: Body<'_>, next: Args, first: usize) {
+        let end = self.names.len();
+        for x in f.args(next) {
+            self.names.push(self.names[x.index()]);
+        }
+        self.names.copy_within(end.., first);
+        self.names.truncate(end);
+        self.convert(first, &f.repr[first..], next.len());
+    }
+
+    /// Start a block for what follows a loop. Its parameters are the values that the
+    /// last step leaves in `names`, or that the blocks in `stopped` pass after an index.
+    fn meet(&mut self, names: std::ops::Range<usize>, to: &[Repr], stopped: &[usize]) {
+        let args = self.names[names.clone()].iter().copied();
+        let args = self.ssa.arguments(args);
+        let exit = BlockId::new(self.ssa.blocks.len());
+        self.end(End::Jump(exit, args), true);
+        let first = self.start(to.iter().copied());
+        for (k, i) in names.enumerate() {
+            self.names[i] = first + k;
+        }
+        for &block in stopped {
+            let end = &mut self.ssa.blocks[block].end;
+            if let End::Jump(_, args) = *end {
+                let args = args.range();
+                *end = End::Jump(exit, Args::new(args.start + 1..args.end));
+            }
+        }
     }
 
     /// Append the body of a loop to the current block, without its first `skip`
