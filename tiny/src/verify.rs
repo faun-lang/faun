@@ -2220,16 +2220,26 @@ main!(h) -> (
 
 #[test]
 fn an_argument_is_a_size_if_the_program_first_makes_a_list_from_it() {
-    for (code, size) in [
-        ("xs = List.range(n)", true),
-        ("xs = List.repeat(7, n)", true),
-        ("xs = List.range(n * n).map(|i| i + n)", true),
-        ("xs = List.range(3 * n + 1)", true),
-        ("xs = made(n)", true),
-        ("xs = List.range(n / 2)", false),
-        ("xs = List.range(n * host.args!().size())", false),
-        ("host.println!(\"${n}\")\n  xs = List.range(n)", false),
-        ("xs = if n > 9 then [n] else List.range(n)", false),
+    for (code, reads) in [
+        ("xs = List.range(n)", Host::ArgSize),
+        ("xs = List.repeat(7, n)", Host::ArgSize),
+        ("xs = List.range(n * n).map(|i| i + n)", Host::ArgSide),
+        ("xs = List.range(3 * n + 1)", Host::ArgSize),
+        ("xs = made(n)", Host::ArgSize),
+        ("xs = made(n * n)", Host::ArgSide),
+        ("xs = made(n * n * 3)", Host::ArgSide),
+        ("side = n + 1\n  xs = made(side * side)", Host::ArgSide),
+        (
+            "ys = made(n + 1)\n  xs = made(n * n).concat(ys)",
+            Host::ArgSize,
+        ),
+        ("xs = List.range(n / 2)", Host::ArgNat),
+        ("xs = List.range(n * host.args!().size())", Host::ArgNat),
+        (
+            "host.println!(\"${n}\")\n  xs = List.range(n)",
+            Host::ArgNat,
+        ),
+        ("xs = if n > 9 then [n] else List.range(n)", Host::ArgNat),
     ] {
         let text = format!(
             "made : Nat -> List(Nat)
@@ -2244,15 +2254,8 @@ main!(host) -> (
 )"
         );
         let program = build("main.fn", &text).unwrap();
-        let reads = |op| {
-            let is = move |c: &&(Val, Inst)| matches!(c.1, Inst::Host(x, _) if x == op);
-            program.functions[&0].code.iter().any(|c| is(&c))
-        };
-        assert_eq!(
-            [reads(Host::ArgSize), reads(Host::ArgNat)],
-            [size, !size],
-            "{code}"
-        );
+        let is = |c: &(Val, Inst)| matches!(c.1, Inst::Host(x, _) if x == reads);
+        assert!(program.functions[&0].code.iter().any(is), "{code}");
     }
 }
 
@@ -2720,6 +2723,37 @@ main!(host) -> host.exit!(U8.wrap(last(host.args!().map(.size()))))"
         };
         let found: Vec<_> = program.functions.values().filter_map(header).collect();
         assert_eq!(found, [small], "{step}");
+    }
+}
+
+#[test]
+fn bound_positions_in_an_image() {
+    for (at, small) in [
+        ("(i / n + 4) / 8 * (n / 8 + 2) * 17 + i % n", true),
+        ("i / n * n + i % n", true),
+        ("(i + 1) / 2 * (n + 1) * 17", false),
+        ("i * n * n", false),
+    ] {
+        let text = format!(
+            "image : Nat -> List(Nat)
+image(n) -> List.range(n * n).map(|i| i % 7)
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  pixels = image(n)
+  total = List.range(pixels.size()).fold(0, |sum, i| sum ^ ({at}))
+  host.println!(\"${{total}}\")
+  host.exit!(0)
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let large = program.functions.values().any(|f| {
+            f.code.iter().any(|&(v, inst)| {
+                matches!(inst, Inst::Binary(Bin::Mul, ..))
+                    && f.repr[v.index()] == Repr::NAT
+                    && !f.ranges[v.index()].small()
+            })
+        });
+        assert_eq!(!large, small, "{at}");
     }
 }
 

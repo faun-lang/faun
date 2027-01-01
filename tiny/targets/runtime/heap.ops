@@ -193,6 +193,8 @@ fn extend(value, need) {
     if !MREMAP { return 0; }
     size = load(value - 16);
     if slt(size, SKEW) { return 0; }
+    # The new space has room for less than four times the items.
+    if load(value) >> 39 { exit 1; }
     bits = log(need - 1) + 1;
     if bits <= KEEP_LOG && load(heap + LARGE + bits * 8) { return 0; }
     slot = value - 16;

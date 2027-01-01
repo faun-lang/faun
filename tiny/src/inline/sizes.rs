@@ -25,8 +25,9 @@ use Size::{AtMost, Header, Known, Most, Open, Record, Unknown};
 /// less than 2^8. It would take 2^49 steps to get further.
 const COUNT: u64 = (1 << 58) - 1;
 
-/// The most that an index can be.
+/// The most that an index and a length can be.
 const INDEX: Size = Most(Range::INDEX.max.cast_unsigned());
+const LENGTH: Size = Most(Range::LENGTH.max.cast_unsigned());
 
 impl Size {
     /// A number up to `n`. Only a `COUNT` has exactly that bound.
@@ -153,7 +154,7 @@ impl Source {
         match *self {
             Self::Value(x) => get(x),
             Self::Length(x) => match get(x) {
-                Unknown | Header => INDEX,
+                Unknown | Header => LENGTH,
                 n => n,
             },
             Self::Limit(x) => match get(x) {
@@ -399,7 +400,8 @@ impl Lengths {
             Inst::Num(n @ ..0) if ty == Repr::INT || ty == Repr::NUMERAL => {
                 Size::of(n.unsigned_abs())
             }
-            Inst::Host(Host::ArgSize, _) => INDEX,
+            Inst::Host(Host::ArgSize, _) => LENGTH,
+            Inst::Host(Host::ArgSide, _) => Most(Range::SIDE.max.cast_unsigned()),
             Inst::Binary(Bin::Shr, _, b) if ty == Repr::WORD => {
                 match self.sizes[base + b.index()] {
                     Known(n @ 3..64) => Most(u64::MAX >> n),
@@ -662,46 +664,54 @@ impl Functions {
         let code = self.all.start(body)[2];
         for i in 0..self.all.get(body).code.len() {
             if let (v, Inst::Host(Host::ArgNat, args)) = self.all.all.code[code + i]
-                && self.is_size(self.all.get(body), i + 1, v, 3)
+                && let Some(square) = self.is_size(self.all.get(body), i + 1, v, 4)
             {
-                self.all.all.code[code + i].1 = Inst::Host(Host::ArgSize, args);
+                let size = if square { Host::ArgSide } else { Host::ArgSize };
+                self.all.all.code[code + i].1 = Inst::Host(size, args);
             }
         }
     }
 
     /// Whether the code from `at` on makes a list of at least `v` items before it
     /// does anything that others can see. A function can do so for its caller.
-    fn is_size(&self, f: Body<'_>, at: usize, v: Val, depth: u32) -> bool {
-        let Some(block) = f.blocks.iter().find(|b| b.range().end > at) else {
-            return false;
-        };
-        // No less than `v`.
-        let mut more = v;
+    /// Return whether the list even has `v * v` items.
+    fn is_size(&self, f: Body<'_>, at: usize, v: Val, depth: u32) -> Option<bool> {
+        let depth = depth.checked_sub(1)?;
+        let block = f.blocks.iter().find(|b| b.range().end > at)?;
+        // No less than `v`, or than its square.
+        let (mut more, mut square) = (v, false);
         for &(x, inst) in &f.code[at..block.range().end] {
-            let is = |y: Val| y == v || y == more;
+            let from = |y: Val| (y == v || y == more).then_some(square && y == more);
             match inst {
                 Inst::Binary(op, a, b) => {
-                    if (is(a) || is(b)) && f.grows(x, op, a, b) {
-                        more = x;
+                    if let Some(known) = from(a).or_else(|| from(b))
+                        && f.grows(x, op, a, b)
+                    {
+                        (more, square) = (x, known || op == Bin::Mul && a == b);
                     }
                 }
-                Inst::Host(Host::Array, args) if is(f.args(args)[0]) => return true,
-                Inst::Host(Host::RepeatWord, args) if is(f.args(args)[1]) => return true,
+                Inst::Host(Host::Array | Host::RepeatWord, args)
+                    if let Some(square) = f.args(args).last().and_then(|&n| from(n)) =>
+                {
+                    return Some(square);
+                }
                 Inst::Call(to, args) => {
                     let to = self.all.get(wide(self.table[to.index()].body));
-                    let passes = |(i, &x)| is(x) && self.is_size(to, 0, Val::new(i), depth - 1);
-                    if depth != 0 && f.args(args).iter().enumerate().any(passes) {
-                        return true;
-                    }
-                    if to.blocks.len() != 1 || !to.code.iter().all(|c| quiet(c.1)) {
-                        return false;
+                    let size = |(i, &x)| {
+                        let square = from(x)?;
+                        Some(self.is_size(to, 0, Val::new(i), depth)? || square)
+                    };
+                    let found = f.args(args).iter().enumerate().find_map(size);
+                    let quiet = to.blocks.len() == 1 && to.code.iter().all(|c| quiet(c.1));
+                    if found.is_some() || !quiet {
+                        return found;
                     }
                 }
                 _ if quiet(inst) => {}
-                _ => return false,
+                _ => return None,
             }
         }
-        false
+        None
     }
 
     pub(super) fn sizes(&mut self, types: &crate::check::Types) {

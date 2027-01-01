@@ -1,0 +1,42 @@
+# run: 0, 1, 2, 9
+
+# A position computed from the row, which counts up to the height.
+positions : (List(Nat), Nat) -> List(Nat)
+positions(pixels, n) -> (
+  width = n / 2 + 3
+  List.range(pixels.size()).map(|i| (i / n * width + i % n) * 17)
+)
+
+# Counters that go up more than once in a pass, or down, or start above 0.
+counts : List(Nat) -> (Nat, Nat, Nat)
+counts(pixels) -> List.range(pixels.size()).fold(
+  (0, 9, 18446744073709551615),
+  |(twice, down, up), i| (
+    if i % 3 == 1 then twice + 2 if i % 5 == 0 then twice + 1 else twice,
+    if down == 0 then 9 else down - 1,
+    if i % 2 == 0 then up + 1 else up,
+  ),
+)
+
+# Words that wrap around, next to a counter.
+words : List(Nat) -> (U64, U64)
+words(pixels) -> List.range(pixels.size()).fold((0, 0), |(down, up), i| (
+  if i % 4 == 0 then down - 1 else down,
+  if i % 7 == 6 then 0 else up + 1,
+))
+
+# The size is a square, but the other list isn't.
+beside : Nat -> Nat
+beside(n) -> List.range(n * n).size() + List.range(n + 1).size()
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(3)
+  pixels = List.range(n * n).map(|i| i % 7)
+  host.println!("${positions(pixels, n)}")
+  (twice, down, up) = counts(pixels)
+  host.println!("${twice} ${down} ${up} ${up * up}")
+  (below, above) = words(pixels)
+  host.println!("${below} ${above} ${below.to_nat() * 3} ${above.to_nat() * n}")
+  host.println!("${beside(n)}")
+  host.exit!(0)
+)
