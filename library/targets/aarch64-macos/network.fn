@@ -75,6 +75,7 @@ import calls {
   open_watcher!,
   register!,
   watch_stops!,
+  poller_of,
   wait_for_stop_alone!,
   changes!,
 }
@@ -855,5 +856,6 @@ StopRequests : [StopRequests].(
   # such as `TcpListener.accept!`, does not, so watch its sockets too. `Watcher`
   # has an example.
   watch_with! : (StopRequests, Watcher, U64) => Result(WatchedStopRequests, WatchError)
-  watch_with!(_, Watcher(queue), key) -> watch_stops!(queue, key).map_error(Other)
+  watch_with!(_, Watcher(queue), key) -> watch_stops!(poller_of(queue), key)
+    .map_error(Other)
 )

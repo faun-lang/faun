@@ -20,14 +20,12 @@ export {
   accept_from!,
   control!,
   poller!,
-  watch!,
-  events!,
+  Poller.*,
   signal_mask!,
   signal_fd!,
   has_environment_entry!,
   environment_byte!,
   memory_file!,
-  events_by_milliseconds!,
   open_pipe!,
   open_null!,
   probe!,
@@ -182,11 +180,17 @@ option! : (Handle, Nat, Nat, List(U8)) => Nat
 accept_from! : (Handle, Nat, Nat, Nat) => Nat
 control! : (Handle, Nat, Nat) => Nat
 poller! : Nat => Nat
-watch! : (Handle, Nat, Nat, List(U8)) => Nat
-# Wait for events, up to a number of nanoseconds or of milliseconds. Kernels
-# before 5.11 can only count milliseconds.
-events! : (Handle, Nat, Nat) => (List(U8), Nat)
-events_by_milliseconds! : (Handle, Nat, Nat) => (List(U8), Nat)
+
+# An `epoll` by its number, for a loop that keeps the number and closes it, and for
+# what has the handle of one.
+Poller : [Poller(U32)].(
+  watch! : (Poller, Nat, Nat, List(U8)) => Nat
+  # Wait for events, up to a number of nanoseconds or of milliseconds. Kernels
+  # before 5.11 can only count milliseconds.
+  events! : (Poller, Nat, Nat) => (List(U8), Nat)
+  events_by_milliseconds! : (Poller, Nat, Nat) => (List(U8), Nat)
+)
+
 signal_mask! : (Nat, List(U8)) => Nat
 signal_fd! : (Nat, List(U8), Nat) => Nat
 # Creates a file in memory. Its name ends with a zero byte.

@@ -4,7 +4,7 @@
 
 import system {start_task!, key_of}
 import calls {
-  Queue, set_tried!, would_wait, still_connecting, was_refused, was_reset
+  set_tried!, would_wait, still_connecting, was_refused, was_reset
 }
 import tasks {
   Wait.*,
@@ -13,7 +13,6 @@ import tasks {
   Rest.*,
   World: Tasks,
   Awaited,
-  watcher!,
   packed!,
   unwrapped,
   new_world,
@@ -88,60 +87,57 @@ Tally = {known: Set(Key), states: Nat, ends: Nat}
 try_every_order! : (World, {} => r, r -> Bool) => Tried
 try_every_order!(world, program!, is_right) -> (
   set_tried!(True)
-  # What waits in a test is never watched.
-  queue = watcher!({})
   seen = {sockets: [], typed: Untyped, was_stopped: False, so_far: []}
   step = start_task!({}, |_| packed!({}, program!, |_| False))
-  (rest, tasks) = running!(queue, new_world(True), root, step)
+  (rest, tasks) = running!(new_world(True), root, step)
   tally = {known: Set.empty, states: 0, ends: 0}
-  tried = going!(queue, world, program!, is_right, rest, {tasks, seen}, [], tally)
-  queue.close!()
+  tried = going!(world, program!, is_right, rest, {tasks, seen}, [], tally)
   set_tried!(False)
   tried
 )
 
 # Goes on with one program until it waits, and then with the last of the others.
 going! :
-  (Queue, World, {} => r, r -> Bool, Rest, Moment, List(Moment), Tally) => Tried
-going!(queue, world, program!, is_right, Finished(result), moment, others, tally) -> (
+  (World, {} => r, r -> Bool, Rest, Moment, List(Moment), Tally) => Tried
+going!(world, program!, is_right, Finished(result), moment, others, tally) -> (
   tried = ended(is_right(unwrapped(result, program!)), moment.seen, tally)
   if tried.outcome.is_error() return tried
-  others_going!(queue, world, program!, is_right, others, {ends: tried.ends, *tally})
+  others_going!(world, program!, is_right, others, {ends: tried.ends, *tally})
 )
-going!(queue, world, program!, is_right, Waiting, moment, others, tally) -> (
+going!(world, program!, is_right, Waiting, moment, others, tally) -> (
   known = key(moment, True)
   if tally.known.contains(known) return
-    others_going!(queue, world, program!, is_right, others, tally)
+    others_going!(world, program!, is_right, others, tally)
   next = futures(world, moment)
   tally = {known: .insert(known), states: .add(1), *tally}
   if next.is_empty() return
     {states: tally.states, ends: tally.ends, outcome: Error(Stuck(moment.seen.so_far))}
-  others_going!(queue, world, program!, is_right, others.concat(next), tally)
+  others_going!(world, program!, is_right, others.concat(next), tally)
 )
 # It may go on before the others or have them go on first.
 going!(
-  queue, world, program!, is_right, Calling(task, TurnCall), moment, others, tally
+  world, program!, is_right, Calling(task, TurnCall), moment, others, tally
 ) -> (
   known = key(moment, False)
   if tally.known.contains(known) return
-    others_going!(queue, world, program!, is_right, others, tally)
+    others_going!(world, program!, is_right, others, tally)
   first = {tasks: came(moment.tasks, {task, depth: 0, wait: Turn}), *moment}
   tally = {known: .insert(known), *tally}
-  others_going!(queue, world, program!, is_right, [*others, moment, first], tally)
+  others_going!(world, program!, is_right, [*others, moment, first], tally)
 )
-going!(queue, world, program!, is_right, Calling(task, call), moment, others, tally) -> (
+going!(world, program!, is_right, Calling(task, call), moment, others, tally) -> (
   (answer, seen) = did(call, moment.seen)
   tasks = going_soon(moment.tasks, task, answer)
-  others_going!(queue, world, program!, is_right, others.append({tasks, seen}), tally)
+  others_going!(world, program!, is_right, others.append({tasks, seen}), tally)
 )
 
 # Goes on with the last of the others.
-others_going! : (Queue, World, {} => r, r -> Bool, List(Moment), Tally) => Tried
-others_going!(_, _, _, _, [], tally) ->
+others_going! : (World, {} => r, r -> Bool, List(Moment), Tally) => Tried
+others_going!(_, _, _, [], tally) ->
   {states: tally.states, ends: tally.ends, outcome: Ok({})}
-others_going!(queue, world, program!, is_right, [*others, moment], tally) -> (
-  (rest, tasks) = resumed!(queue, moment.tasks)
-  going!(queue, world, program!, is_right, rest, {tasks, *moment}, others, tally)
+others_going!(world, program!, is_right, [*others, moment], tally) -> (
+  (rest, tasks) = resumed!(moment.tasks)
+  going!(world, program!, is_right, rest, {tasks, *moment}, others, tally)
 )
 
 ended : (Bool, Seen, Tally) -> Tried

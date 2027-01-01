@@ -30,9 +30,7 @@ import system {
   accept_from!,
   control!,
   poller!,
-  watch!,
-  events!,
-  events_by_milliseconds!,
+  Poller.*,
   signal_mask!,
   signal_fd!,
   sleep!,
@@ -86,6 +84,11 @@ export {
   accept_blocking!,
   accept_nonblocking!,
   open_watcher!,
+  Poller,
+  poller_of,
+  open_poller!,
+  close_poller!,
+  polled!,
   register!,
   register_input!,
   register_event!,
@@ -418,6 +421,25 @@ Queue = Handle
 open_watcher! : {} => Result(Queue, Nat)
 open_watcher!(_) -> opened!(poller!(524288))
 
+# The same, by its number, for a loop that keeps it beside its data. Close it with
+# `close_poller!`.
+open_poller! : {} => Result(Poller, Nat)
+open_poller!(_) -> outcome(poller!(524288)) is (
+  Ok(number) if number > 2 then Ok(Poller(U32.wrap(number)))
+  Ok(number) then released!(handle_of(number)).map(|moved| Poller(U32.wrap(moved)))
+  Error(code) then Error(code)
+)
+
+close_poller! : Poller => {}
+close_poller!(Poller(number)) -> (
+  queue = Handle(number)
+  queue.close!()
+  {}
+)
+
+poller_of : Queue -> Poller
+poller_of(Handle(number)) -> Poller(number)
+
 # `EPOLLIN | EPOLLPRI | EPOLLOUT | EPOLLRDHUP | EPOLLET`.
 either_way : Nat
 either_way = 2147491847
@@ -429,40 +451,44 @@ to_read = 2147483649
 # Makes `watcher` report each change to a descriptor under `key`.
 register! : (Queue, Handle, U64) => Result({}, Nat)
 register!(watcher, handle, key) ->
-  registered!(watcher, number(handle), epoll_event(either_way, key))
+  registered!(poller_of(watcher), number(handle), epoll_event(either_way, key))
 
 # Registers standard input. `epoll` rejects a regular file with `EPERM`, which
 # counts as success here, because such a file is always ready and has no changes
 # to report.
 register_input! : (Queue, U64) => Result({}, Nat)
-register_input!(watcher, key) -> registered!(watcher, 0, epoll_event(to_read, key)) is (
-  Error(1) then Ok({})
-  result then result
-)
+register_input!(watcher, key) ->
+  registered!(poller_of(watcher), 0, epoll_event(to_read, key)) is (
+    Error(1) then Ok({})
+    result then result
+  )
 
 # Registers an `eventfd`, by its number, for each time it is written to.
 register_event! : (Queue, Nat, U64) => Result({}, Nat)
 register_event!(watcher, number, key) ->
-  registered!(watcher, number, epoll_event(to_read, key))
+  registered!(poller_of(watcher), number, epoll_event(to_read, key))
 
 # If a descriptor is closed while a duplicate is still open, `epoll` keeps its
 # registration. The next descriptor with the same number replaces it.
-registered! : (Queue, Nat, List(U8)) => Result({}, Nat)
-registered!(watcher, number, event) -> outcome(watch!(watcher, 1, number, event)) is (
-  Error(17) then outcome(watch!(watcher, 3, number, event)).map(|_| {})
+registered! : (Poller, Nat, List(U8)) => Result({}, Nat)
+registered!(poller, number, event) -> outcome(poller.watch!(1, number, event)) is (
+  Error(17) then outcome(poller.watch!(3, number, event)).map(|_| {})
   answer then answer.map(|_| {})
 )
 
 # Waits for changes, up to a number of nanoseconds, and returns them. The target
 # requires room for 64 events of twelve bytes each.
 changes! : (Queue, Nat) => List(Change)
-changes!(watcher, nanoseconds) -> (
-  (events, answer) = events!(watcher, nanoseconds, 768)
+changes!(watcher, nanoseconds) -> polled!(poller_of(watcher), nanoseconds)
+
+polled! : (Poller, Nat) => List(Change)
+polled!(poller, nanoseconds) -> (
+  (events, answer) = poller.events!(nanoseconds, 768)
   outcome(answer) is (
     Ok(_) | Error(4) then changes_from(events, 0, [])
     Error(_) then (
-      (later, _) = events_by_milliseconds!(
-        watcher, (nanoseconds + 999999) / 1000000, 768
+      (later, _) = poller.events_by_milliseconds!(
+        (nanoseconds + 999999) / 1000000, 768
       )
       changes_from(later, 0, [])
     )
@@ -524,13 +550,13 @@ epoll_event(events, key) -> [0, 8, 16, 24]
 
 # Makes `watcher` report `SIGINT` and `SIGTERM` through a descriptor. The
 # signals then no longer stop the program.
-watch_stops! : (Queue, U64) => Result(WatchedStopRequests, Nat)
+watch_stops! : (Poller, U64) => Result(WatchedStopRequests, Nat)
 watch_stops!(watcher, key) -> (
   signal_mask!(0, stop_signals)
   caught!(watcher, key, opened!(signal_fd!(18446744073709551615, stop_signals, 526336)))
 )
 
-caught! : (Queue, U64, Result(Handle, Nat)) => Result(WatchedStopRequests, Nat)
+caught! : (Poller, U64, Result(Handle, Nat)) => Result(WatchedStopRequests, Nat)
 caught!(_, _, Error(code)) -> (
   signal_mask!(1, stop_signals)
   Error(code)
@@ -618,11 +644,11 @@ both!(Error(code), Ok(only)) -> (
 )
 
 # Has `watcher` report each change to the descriptor of a number under the number.
-watch_number! : (Queue, Nat) => Result({}, Nat)
+watch_number! : (Poller, Nat) => Result({}, Nat)
 watch_number!(watcher, number) ->
   registered!(watcher, number, epoll_event(either_way, U64.wrap(number)))
 
-watch_stop_number! : (Queue, U64) => Result(Nat, Nat)
+watch_stop_number! : (Poller, U64) => Result(Nat, Nat)
 watch_stop_number!(watcher, key) -> (
   WatchedStopRequests(signals) = watch_stops!(watcher, key)?
   released!(signals)
