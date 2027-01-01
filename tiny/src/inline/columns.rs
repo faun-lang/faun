@@ -1,7 +1,6 @@
 //! A list can pass through records and calls. Give every item of the
 //! same width a slot for each field any of those functions reads.
 use super::{Body, Inst, Repr, Ssa};
-use crate::check::PACKED;
 
 #[derive(Default)]
 pub(super) struct Columns {
@@ -81,12 +80,7 @@ impl Columns {
         if changed {
             for repr in &mut ssa.repr {
                 if repr.packed() && repr.pointers() == 0 {
-                    let to = Repr::of(PACKED + size(repr.stride() / 8));
-                    *repr = if repr.is_borrowed() {
-                        to.borrowed()
-                    } else {
-                        to
-                    };
+                    repr.keep_fields(size(repr.stride() / 8));
                 }
             }
         }
