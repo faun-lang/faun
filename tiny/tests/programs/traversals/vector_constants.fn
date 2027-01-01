@@ -1,0 +1,33 @@
+# run: 0, 1, 5, 23
+
+# More constants than there are registers.
+many : List(F64) -> List(F64)
+many(xs) -> xs.map(|x|
+  ((((((((x * 0.5 + 1.25) * 0.25 - 2.5) * 0.75 + 3.5) * 0.125 - 4.25) * 1.5 + 5.75)
+    * 0.375 - 6.5) * 0.625 + 7.25) * 0.875 - 8.75) * 1.125 + x
+)
+
+# A number from outside, and one that the outer loop changes.
+scaled : (List(F64), Nat) -> List(F64)
+scaled(xs, n) -> List.range(4).fold(xs, |ys, k| (
+  by = F64.round_of_nat(k + n) / 8.0
+  ys.with_index().map(|(i, y)| y * by - xs.get(i).ok_or(0.0) * 0.5)
+))
+
+# A sum after the vectors, with the same number as its first item.
+total : (List(F64), F64) -> F64
+total(xs, by) -> xs.fold(by, |sum, x| sum + (x + by) * by) * by
+
+# Bytes with a byte from outside.
+shifted : (List(U8), U8) -> List(U8)
+shifted(bytes, by) -> bytes.map(|b| U8.wrap((b.to_nat() * 3 + by.to_nat() + 2) / 4) ^ by)
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(9)
+  xs = List.range(n).map(|i| F64.round_of_nat(i * i) / 4.0)
+  host.println!("${many(xs)}")
+  host.println!("${scaled(xs, n)}")
+  host.println!("${total(xs, 0.5)} ${total(many(xs), F64.round_of_nat(n))}")
+  host.println!("${shifted(List.range(3 * n).map(|i| U8.wrap(i * 7)), U8.wrap(n * 11))}")
+  host.exit!(0)
+)
