@@ -1138,7 +1138,7 @@ before it holds a count and a kind. The kind distinguishes flat storage,
 lists of pointers, lists with large numbers and records. The word before that gives the
 allocation size of a list. A record doesn't need it, because its kind also says
 how many words it has and which of them to count, so a node of a linked list takes
-three words. A record with more than 24 fields has the bitmap after its fields.
+four words with its constructor index. A record with more than 24 fields has the bitmap after its fields.
 Literals have an all-ones count word and never change. When a constant
 is ready, `pin` gives it and everything in it the same count word. Code that
 uses a constant or a literal then does no counting.
