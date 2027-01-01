@@ -18,6 +18,17 @@ impl Code {
         self.encode(0x40, 0xf7, 0, Rm::Mem(base, KIND));
     }
 
+    /// Jump away unless these bits of a kind have this value.
+    pub(super) fn unless_kind(&mut self, base: u8, bits: i32, value: i32) -> usize {
+        let test = self.back(Some(EQUAL ^ 1));
+        for (operation, n) in [(7, value), (4, bits)] {
+            self.put(n.to_le_bytes());
+            self.encode(0x40, 0x81, operation, Rm::Reg(R14));
+        }
+        self.encode(0x40, LOAD, R14, Rm::Mem(base, KIND));
+        test
+    }
+
     /// Exclude a moved field from the record's next release.
     pub(super) fn clear_field(&mut self, base: u8, field: u8) {
         self.put([field]);

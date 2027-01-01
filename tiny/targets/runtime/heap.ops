@@ -205,6 +205,41 @@ fn release_rest(value, taken) {
     return release(value);
 }
 
+# The same, then return a private record with `shape >> 16` words, which has the
+# fields with a bit in the rest of `shape`. It can be `value` itself.
+fn renew(value, taken, shape) {
+    words = shape >> 16;
+    kind = load32(value - 4);
+    if load32(value - 8) == 1 {
+        if (kind >> 24) == (RECORD >> 24 | words) {
+            if !STRESS {
+                left = kind & FIELDS & ~taken;
+                while left {
+                    drop_child(load(value + ctz(left) * 8));
+                    left = left & (left - 1);
+                }
+                return value;
+            }
+        }
+    }
+    new = load(heap + RECORDS + words * 8);
+    if new { store(heap + RECORDS + words * 8, load(new - 8)); }
+    else { new = fresh(words); }
+    store32(new - 8, 1);
+    kept = shape & 0xffff;
+    while kept {
+        at = ctz(kept) * 8;
+        store(new + at, load(value + at));
+        kept = kept & (kept - 1);
+    }
+    release_rest(value, taken);
+    return new;
+}
+
+fn drop_child(child) {
+    if child >> 60 { drop_number(child); } else { drop(child); }
+}
+
 # Which fields of a record to count.
 fn children(value) {
     kind = load32(value - 4);

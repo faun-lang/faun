@@ -740,6 +740,15 @@ it clears the slot. If the record has other owners, the read takes another
 reference instead. When the program reads the last fields it needs,
 `ReleaseRest` takes them all and releases the record. This is how `Node(a, n, b)` in a `match`
 gives its children away.
+
+Often the function then makes another record of the same type, as in
+`Node(insert(a, n), m, b)`. [renew.rs](src/renew.rs) looks for one on every path
+from the release. `Renew` takes the place of the release. It checks that nothing
+else refers to the old record, that the size is right and that no other fields
+need a release. The new record then gets the same memory, and fields such as `m`
+and `b` stay where they are. If the old record is shared, the program lowers its
+count and copies those fields to new memory. `Refill` writes the other fields.
+
 `TakeItem` does the same for a list read when the next use replaces
 that slot. Both moves end borrows. A borrowed parent can have a count of one even when its
 owner still needs every child.
