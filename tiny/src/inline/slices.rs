@@ -506,11 +506,6 @@ impl Source<'_> {
 }
 
 impl Body<'_> {
-    /// The instructions of its blocks. Other code can be left from an earlier version.
-    fn run(&self) -> impl Iterator<Item = &(Val, Inst)> {
-        self.blocks.iter().flat_map(|b| &self.code[b.range()])
-    }
-
     /// Whether it reads items of `list` at places that it computes, and never cuts it.
     fn scans(self, list: Val) -> bool {
         let number = |v: Val| self.run().any(|c| c.0 == v && matches!(c.1, Inst::Num(_)));

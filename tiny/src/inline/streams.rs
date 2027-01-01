@@ -4,6 +4,9 @@ use super::{Args, Bin, BlockId, Body, End, Functions, Host, Inst, LARGE, Repr, V
 use crate::check::{FLAGS, INTS, MOST_WORDS};
 use crate::ssa::{FunId, REGISTER_RESULTS, narrow};
 
+mod readers;
+use readers::Reader;
+
 impl Repr {
     pub(super) fn streamable(self) -> bool {
         self.kind().is_some() || matches!(self.ty(), INTS..=FLAGS)
@@ -58,7 +61,12 @@ impl Functions {
             if cost > LARGE || list != read.repr[0].owned() {
                 return None;
             }
-            readers.push(read.reader()?);
+            let reader = self.reader(read)?;
+            cost += reader.f.code.len().saturating_sub(read.code.len());
+            if cost > LARGE {
+                return None;
+            }
+            readers.push(reader);
         }
         Some(readers)
     }
@@ -115,33 +123,6 @@ struct Skip<'a> {
     tail: Tail<'a>,
 }
 
-struct Reader<'a> {
-    f: Body<'a>,
-    seed: Body<'a>,
-    initial: &'a [Val],
-    state: Val,
-    next: &'a [Val],
-    result: Val,
-    index: Val,
-}
-
-impl Reader<'_> {
-    /// Bind this reader's state to its part of the loop parameters.
-    fn bind(&self, first: &mut Val, index: Option<Val>) -> Vec<Val> {
-        let mut names = vec![Val::NONE; self.f.repr.len()];
-        for name in &mut names[self.state.index()..][..self.next.len()] {
-            *name = *first;
-            *first = *first + 1;
-        }
-        if let Some(i) = index
-            && self.index != Val::NONE
-        {
-            names[self.index.index()] = i;
-        }
-        names
-    }
-}
-
 impl<'a> Body<'a> {
     /// All folds run in order in one block. Their calls become the results,
     /// so each reader keeps its old value number. Only lengths can read the list elsewhere.
@@ -169,12 +150,16 @@ impl<'a> Body<'a> {
     }
 
     fn op(self, v: Val) -> Option<Inst> {
-        self.code.iter().find(|c| c.0 == v).map(|c| c.1)
+        self.run().find(|c| c.0 == v).map(|c| c.1)
     }
 
     fn offset(self, at: Val, index: Val, list: Val) -> bool {
         let repr = self.repr[list.index()];
         let width = repr.stride() / repr.unit();
+        let at = match self.op(at) {
+            Some(Inst::Binary(Bin::Add, x, z)) if matches!(self.op(z), Some(Inst::Num(0))) => x,
+            _ => at,
+        };
         if width == 1 {
             return at == index;
         }
@@ -305,58 +290,6 @@ impl<'a> Body<'a> {
         }
         Some(fields)
     }
-
-    fn reader(self) -> Option<Reader<'a>> {
-        let [pre, head, step, _] = self.blocks else {
-            return None;
-        };
-        let (Bin::Lt, index, len, a, b) = head.test(self.code)? else {
-            return None;
-        };
-        let (End::Jump(to, start), End::Jump(back, next)) = (pre.end, step.end) else {
-            return None;
-        };
-        let ([zero, initial @ ..], [advance, value @ ..]) =
-            (&self.operands[start.range()], &self.operands[next.range()])
-        else {
-            return None;
-        };
-        let state = index + 1;
-        let list = Val::new(0);
-        if self.arity() != 1
-            || (to.index(), back.index(), a.index(), b.index()) != (1, 1, 2, 3)
-            || initial.len() != 1
-            || value.len() != 1
-            || head.params().ne([index, state])
-            || !self.reads_item(list, index)
-            || self.final_value()? != state
-            || !matches!(self.op(*zero), Some(Inst::Num(0)))
-            || !matches!(self.op(len),Some(Inst::Length(v)) if v==list)
-            || !matches!(self.op(*advance),Some(Inst::Binary(Bin::Add,x,y)) if x==index && matches!(self.op(y),Some(Inst::Num(1))))
-        {
-            return None;
-        }
-        Some(Reader {
-            f: self,
-            seed: self,
-            initial,
-            state,
-            next: value,
-            result: state,
-            index,
-        })
-    }
-
-    fn reads_item(self, list: Val, index: Val) -> bool {
-        self.code.iter().all(|&(v, op)| {
-            v != Val::NONE
-                && match op {
-                    Inst::Num(_) | Inst::Binary(..) | Inst::Length(_) | Inst::Words(..) => true,
-                    Inst::Read(x, i, _) => x == list && self.offset(i, index, list),
-                    _ => false,
-                }
-        })
-    }
 }
 
 impl Writer {
@@ -394,9 +327,7 @@ impl Writer {
             .arguments((0..arity).map(Val::new).chain(initial).chain(size));
         let header = BlockId::new(1);
         self.end(End::Jump(header, params), true);
-        let states = readers
-            .iter()
-            .flat_map(|r| r.f.repr[r.state.index()..][..r.next.len()].iter().copied());
+        let states = readers.iter().flat_map(Reader::states);
         let types = inputs.chain(states).chain(size.map(|_| Repr::WORD));
         let first = self.start(types.clone());
         for (i, x) in make[..arity].iter_mut().enumerate() {
@@ -520,7 +451,7 @@ impl Writer {
         for &v in r.next {
             live[v.index()] = true;
         }
-        for &(v, inst) in r.f.code.iter().rev() {
+        for &(v, inst) in r.f.run().rev() {
             if live[v.index()] {
                 if let Inst::Read(_, _, n) = inst {
                     let x = *p.fields.get(usize::from(n))?;

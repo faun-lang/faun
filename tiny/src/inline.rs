@@ -185,6 +185,11 @@ impl<'a> Body<'a> {
         &self.operands[args.range()]
     }
 
+    /// The instructions of its blocks. Other code can be left from an earlier version.
+    fn run(&self) -> impl DoubleEndedIterator<Item = &(Val, Inst)> {
+        self.blocks.iter().flat_map(|b| &self.code[b.range()])
+    }
+
     /// Visit each value that the function reads.
     fn each_read(self, mut read: impl FnMut(Val)) {
         for &(_, inst) in self.code {

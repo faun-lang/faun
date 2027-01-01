@@ -2920,6 +2920,19 @@ fn keep_only_the_columns_read_across_calls() {
 }
 
 #[test]
+fn fold_into_the_fields_of_a_recursive_reader() {
+    let text = include_str!("../tests/programs/fusion/recursive_state.fn");
+    let program = build("main.fn", text).unwrap();
+    for f in program.functions.values() {
+        program.function(f).unwrap();
+        assert!(!code(f).iter().any(|op| matches!(
+            op,
+            Inst::Store(..) | Inst::Record(_) | Inst::Host(Host::Append, _)
+        )));
+    }
+}
+
+#[test]
 fn size_fields_for_every_write_before_inlining() {
     let pixels = include_str!("../tests/programs/records/compact_fields.fn");
     for (width, stride) in [("U8", 3), ("U16", 6), ("U32", 12), ("U64", 24)] {
