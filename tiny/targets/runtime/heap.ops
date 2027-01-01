@@ -162,6 +162,18 @@ fn array_over(count, old, stride) {
     return array(count, stride);
 }
 
+# The same with room for another item at both ends, so that `cons` can move the header.
+fn roomy_array(count, stride) {
+    if count >> 40 { exit 1; }
+    room = stride + 15 & -8;
+    base = array((count + 1) * stride + room, 1);
+    value = base + room;
+    store(value - 16, -base);
+    store(value - 8, 1);
+    store(value, count);
+    return value;
+}
+
 cold fn fresh_array(count, size) {
     value = fresh_small(size);
     store(value - 8, 1);

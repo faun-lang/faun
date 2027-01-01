@@ -1439,6 +1439,12 @@ of room, the runtime copies the items to the middle of a larger buffer.
 That leaves room at both ends, so even alternating between adding items
 at the start and at the end builds a private list in linear time.
 
+A program that fills a table often makes each row like that, as in `[0, *row.map(f)]`.
+Copying the row would take as long as filling it. So if [share.rs](src/share.rs) sees that
+a new list gets an item in front, it makes the list with room for one. It also does this
+in a function if a caller puts an item in front of the result. A list of bytes gets no
+room, because moving a short one takes only a few steps.
+
 ### Numbers and reference counts
 
 Small allocations share a [word arena](targets/runtime/heap.ops). When it fills, the allocator maps at least
