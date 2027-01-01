@@ -502,10 +502,6 @@ impl Program {
                 };
                 fits && is(at, INDEX)
             }
-            Inst::Item(x, at) => {
-                let tagged = f.repr[x.index()].tags() == self.tagged.has(f.repr[v.index()]);
-                packed(f.ty(x)) && tagged && is(at, INDEX) && record(f.ty(v))
-            }
             Inst::Field(x, 0) if self.tagged.has(f.repr[x.index()]) => f.ty(v) == U32,
             Inst::Field(x, _) | Inst::ReleaseRest(x, ..) | Inst::Renew(x, ..) => record(f.ty(x)),
             Inst::Refill(args, _) => {
@@ -630,17 +626,18 @@ flag(i) -> i == 0"#,
 fn share_a_word_computed_by_two_inlined_calls() {
     let text = "mix : (U64, U64) -> U64
 mix(x, y) -> x ^ y
+loop : (Nat, U64) -> U64
+loop(n, x) -> if n == 0 then x else loop(n - 1, mix(x, 255) * mix(x, 255))
 main!(h) -> (
-  x = U64.wrap(h.args!().size())
-  y = 255
-  h.exit!(U8.wrap(mix(x, y) * mix(x, y)))
+  n = h.args!().size()
+  h.exit!(U8.wrap(loop(n, U64.wrap(n))))
 )";
     let program = build("main.fn", text).unwrap();
-    let ops = code(&program.functions[&0]);
-    assert!(
-        ops.iter()
+    assert!(program.functions.values().any(|f| {
+        code(f)
+            .iter()
             .any(|op| matches!(op, Inst::Binary(Bin::Mul, x, y) if x == y))
-    );
+    }));
 }
 
 #[test]

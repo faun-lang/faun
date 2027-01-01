@@ -5,7 +5,7 @@
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
     BOOL, BYTES, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NOTHING, NUM, PACKED,
-    PACKED_TAGS, RECORD, RESULT, SHORTS, TEXT, TEXTS, Ty, U8, U16, U32, U64, payload,
+    RECORD, RESULT, SHORTS, TEXT, TEXTS, Ty, U8, U16, U32, U64, payload,
 };
 use std::ops::{Add, Range};
 
@@ -238,13 +238,6 @@ impl Repr {
         } else {
             0
         }
-    }
-
-    /// Whether an item starts with its tag in a word of its own. A target keeps it
-    /// where the header of a record has it, so that the rest looks like one.
-    #[must_use]
-    pub fn tags(self) -> bool {
-        (PACKED_TAGS..=END_PACKED).contains(&self.ty())
     }
 
     /// The same value if it can also be 0, in a word that only other constructors use.
@@ -696,9 +689,6 @@ pub enum Inst {
     TakeField(Val, u8),
     /// The last number is that of the field, as in `Read`.
     TakeItem(Val, Val, u8),
-    /// Read an item as a record, given the index of its first word. The list keeps
-    /// it: an item of several words looks like a record there.
-    Item(Val, Val),
     /// Transfer a private list to an update.
     Move(Val),
     /// Move an item out of a private list before filling the same slot.
@@ -719,7 +709,6 @@ impl Inst {
             Self::Read(a, b, _)
             | Self::TakeItem(a, b, _)
             | Self::MoveItem(a, b)
-            | Self::Item(a, b)
             | Self::Binary(_, a, b) => {
                 mark(a);
                 mark(b);
@@ -767,7 +756,6 @@ impl Inst {
             Self::Read(a, b, _)
             | Self::TakeItem(a, b, _)
             | Self::MoveItem(a, b)
-            | Self::Item(a, b)
             | Self::Binary(_, a, b) => {
                 *a = to(*a);
                 *b = to(*b);

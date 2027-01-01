@@ -743,7 +743,7 @@ impl<'a> Front<'a, '_> {
                 }
                 // A result in a list has a record that says so.
                 if !matches!(c.ty, TUPLES..=PAIR if c.fields.len() < 2) {
-                    let tag = (c.slot(0) != 0).then(|| (c.index < 256).then_some(Word::Tag));
+                    let tag = (c.slot(0) != 0).then_some(Some(Word::Small));
                     let mut flat = *self.types.entry(c.ty);
                     let fields = c.fields.iter().map(|&t| {
                         let word = file.word(t, c.ty)?;

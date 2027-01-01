@@ -1047,25 +1047,6 @@ The read must stay inside the outer loop, where the grid has a row.
 The pass keeps the instructions of a function in order otherwise, and numbers
 the values again. A function without a loop is left alone.
 
-### Checking an interval once
-
-A recursive function that advances from `i` to `end` may read or update
-both `xs[i]` and `xs[i + gap]`. When `i < end` and `end + gap <= xs.size()`,
-[one loop](src/inline/windows.rs) can take the successful arm of every
-lookup. The end, the gap and the bound must stay fixed. Calls that fail
-the test run the original function, including its out-of-bounds cases.
-
-With one outside call in a loop and a result that travels in one piece,
-the caller can [run the counted loop itself](tests/programs/records/fold_windows.fn).
-It checks the order of the indices first, then the upper bound. Either
-test can send it to the original function. Both paths take the same
-arguments, including the fields of any record already split for the call.
-
-The first update can take a private copy before entering the loop.
-The reference counter still checks whether the next iteration needs
-another copy. For example, a function may keep the previous list to
-read alongside the updated one.
-
 ### Counting the rows and columns of a grid
 
 `List.range(n * n).map(|i| at(i % n, i / n))` divides its counter in every step.
@@ -1301,11 +1282,9 @@ A record, a tuple or a value of a tagged union takes a word per field in a list,
 by side, if a tag and the fields need up to seven words. Fields can be strings and other lists. In
 `[Ping(1), Say(2, "hi")]`, each item takes three words: the tag, the number that
 both have, and the string of a `Say`, which a `Ping` leaves zero. Word `i` of an
-item is field `i` of the same value on the heap. The tag is in the byte of its word
-where the header of a record has it, so the words after it look like a boxed value.
-A type with more than 256 constructors takes a pointer per item.
-So does a type with two or more pointers that are over half of its words, because copying
-such an item costs more counts than sharing its box.
+item is field `i` of the same value on the heap. A
+type with two or more pointers that are over half of its words takes a pointer per
+item, because copying such an item costs more counts than sharing its box.
 Two constructors can share a word only if both have a number there, both have a
 string or list, or both have a record of the same type. So
 `[Text(Str), Size(F64)]` takes a pointer per item, and so does a type
@@ -1318,10 +1297,8 @@ hold pointers once the arguments of the type are known.
 `Read` and `Store` access one word, so reading an item doesn't allocate, and `update`
 writes only the words that change. An arm of a match reads the fields that it
 uses. A record needs an allocation only where something asks for its
-address, such as a call that can't take its fields. If the call only reads the record
-and the list keeps the item, `Item` passes a pointer to it inside the
-list. The kind of a list says how many words an item has, which are pointers
-and which have held a large number.
+address, such as a call that can't take its fields. The kind of a list says how many
+words an item has, which are pointers and which have held a large number.
 
 In
 
