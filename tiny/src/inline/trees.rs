@@ -258,7 +258,7 @@ impl Writer {
     /// Share equal subtrees within a block. All the operations here are pure.
     fn pure(&mut self, inst: Inst, ty: Repr) -> Val {
         let inst = self.evaluate(inst, ty);
-        self.previous(inst, ty, usize::MAX)
+        self.previous(inst, ty)
             .unwrap_or_else(|| self.push(inst, ty))
     }
 }

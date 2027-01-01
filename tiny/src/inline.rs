@@ -17,7 +17,6 @@ mod slices;
 mod trees;
 mod unpack;
 mod unroll;
-mod windows;
 use unpack::{Shapes, Source};
 
 /// The most work to copy to any number of callers.
@@ -424,33 +423,18 @@ impl Functions {
             self.all.get(wide(f.body)).append_to(&mut out.ssa);
             out.prune();
         }
-        self.emit(id, f.body, f.state != State::Fixed, emitter);
+        self.emit(id, f.body, emitter);
     }
 
     /// Form counted loops and drop the fallback arms of redundant checks.
-    fn emit(&mut self, id: usize, body: u32, open: bool, emitter: &mut dyn Emitter) {
+    fn emit(&mut self, id: usize, body: u32, emitter: &mut dyn Emitter) {
         self.out.whole_results(&mut self.spare);
         flat::flatten(&mut self.out.ssa);
-        let f = self.table[id];
-        let mut windows = false;
-        if f.recursive && !f.framed {
-            // Keep the original as the fallback. Only the guard and counted
-            // loop go into the caller, with the same unpacked arguments.
-            let inline = open && f.sites == [0, 1] && self.shapes.whole_result(f.signature);
-            windows = self.out.windows(id, &mut self.spare, inline);
-            if windows && inline {
-                self.table[id].state = State::Inline(None);
-                self.table[id].body = narrow(self.all.push(&self.out.ssa));
-                std::mem::swap(&mut self.out.ssa, &mut self.spare);
-            }
-        }
-        self.loops.often = f.often();
+        self.loops.often = self.table[id].often();
         if self.loops.run(&mut self.out.ssa, emitter.vectors()) {
             self.out.prune();
         }
-        if !windows {
-            self.fill_holes(id, body, emitter);
-        }
+        self.fill_holes(id, body, emitter);
         self.pass_on(id, body, emitter);
     }
 
@@ -1342,10 +1326,7 @@ impl Writer {
         {
             return Some(self.ssa.args(args)[1]);
         }
-        if repr != Repr::WORD || !matches!(inst, Inst::Num(_) | Inst::Binary(..)) {
-            return None;
-        }
-        self.previous(inst, repr, SMALL)
+        None
     }
 
     /// The field of a known record.
@@ -1376,9 +1357,9 @@ impl Writer {
     }
 
     /// A pure expression already evaluated in the current block.
-    fn previous(&self, inst: Inst, ty: Repr, limit: usize) -> Option<Val> {
+    fn previous(&self, inst: Inst, ty: Repr) -> Option<Val> {
         let first = self.ssa.blocks.last().unwrap().range().start;
-        for &(v, other) in self.ssa.code[first..].iter().rev().take(limit) {
+        for &(v, other) in self.ssa.code[first..].iter().rev() {
             let same = match (inst, other) {
                 (Inst::Num(a), Inst::Num(b)) => a == b,
                 (Inst::Binary(op, a, b), Inst::Binary(other, x, y)) => (op, a, b) == (other, x, y),

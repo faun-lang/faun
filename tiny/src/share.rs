@@ -928,7 +928,7 @@ impl Program {
             }
             Inst::Host(op, args) => self.call(ssa, j, j + 1, args, takes(op)),
             Inst::Length(x) => self.pass(ssa, x, j),
-            Inst::MoveItem(x, _) | Inst::Item(x, _) => {
+            Inst::MoveItem(x, _) => {
                 self.use_value(ssa, x, j, false);
             }
             Inst::Binary(Bin::To, a, _) if same_number(ssa, v, a) => {

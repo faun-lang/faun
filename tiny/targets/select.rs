@@ -113,7 +113,6 @@ impl Code {
             }
             Inst::Read(list, at, i) => self.read((list, at, i), value),
             Inst::MoveItem(list, at) => self.read((list, at, 0), value),
-            Inst::Item(list, at) => self.point(list, at, value),
         }
     }
 
@@ -342,12 +341,8 @@ impl Code {
         self.homes.ty(list).stride().min(8)
     }
 
-    /// The offset of a word of the first item from the list, and its size. A tag is at
-    /// the end of its word, where a record after it would have it.
+    /// The offset of a word of the first item from the list, and its size.
     pub(super) fn part(&self, list: Val, i: u8) -> (i32, u8) {
-        if i == 0 && self.homes.ty(list).tags() {
-            return (8 + 8 + TAG, 1);
-        }
         if i > 0 && self.stride(list) == 1 {
             return (8, i); // A wider number.
         }

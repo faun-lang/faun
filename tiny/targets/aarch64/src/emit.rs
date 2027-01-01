@@ -8,7 +8,7 @@ use crate::System;
 use crate::encode::{
     ADD, EQUAL, FLOOR, FRAME, HEAP, LESS, LINK, LOAD, LOAD_BYTE, LOAD_DOUBLE, LOAD_HALF,
     LOAD_SHORT, NO_BORROW, OR, POP_PAIR, PUSH_PAIR, ROTATE, SP, STORE, STORE_BYTE, STORE_DOUBLE,
-    STORE_HALF, STORE_SHORT, WIDE, X0, X16, X17, ZERO, shifted_left,
+    STORE_HALF, STORE_SHORT, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
 use crate::runtime::{Callee, Helper, Own as Exact};
@@ -220,20 +220,6 @@ impl Code {
     }
 
     /// The address of an item, whose words are like the fields of a record.
-    pub(super) fn point(&mut self, list: Val, index: Val, result: Val) {
-        self.homes.read(list, 0);
-        self.homes.read(index, 0);
-        let r = self.output(result);
-        self.give(result, r);
-        let tags = self.homes.ty(list).tags();
-        let ((from, at), _) = self.item(list, index, tags.into());
-        if !self.apply_constant(ADD, r, from, at) {
-            self.op(ADD, r, from, X16);
-            self.number(X16, at.into());
-        }
-        self.locate(list, index);
-    }
-
     pub(super) fn locate(&mut self, list: Val, index: Val) {
         if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
             let (base, index_register) = (self.input(list, X0), self.input(index, X17));

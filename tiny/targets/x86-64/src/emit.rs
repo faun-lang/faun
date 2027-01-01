@@ -204,17 +204,6 @@ impl Code {
     }
 
     /// The address of an item, whose words are like the fields of a record.
-    fn point(&mut self, list: Val, index: Val, result: Val) {
-        self.homes.read(list, 0);
-        self.homes.read(index, 0);
-        let r = self.output(result);
-        self.give(result, r);
-        let tags = self.homes.ty(list).tags();
-        let (from, _) = self.item(list, index, tags.into());
-        self.op(LEA, r, from);
-        self.locate(list, index);
-    }
-
     fn locate(&mut self, list: Val, index: Val) {
         if !matches!(self.homes.loc(index), Loc::Num(-1..1024)) {
             self.fetch(index, R14);

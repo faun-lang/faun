@@ -51,11 +51,9 @@ pub(super) const UNDECLARED: usize = 38;
 pub(super) const RESULT: Ty = END_RECORD;
 pub(super) const LAST: Ty = TRY + END_LIST;
 /// In a finished function, a list with the words of its items side by side. The low
-/// bits have the number of words. The next ones say which words are pointers. In the
-/// last half, the first word is a tag.
+/// bits have the number of words. The next ones say which words are pointers.
 pub(super) const PACKED: Ty = 0x7800;
-pub(super) const PACKED_TAGS: Ty = PACKED + 0x400;
-pub(super) const END_PACKED: Ty = PACKED_TAGS + 0x3f7;
+pub(super) const END_PACKED: Ty = PACKED + 0x3ff;
 /// The most words that an item of such a list can have.
 pub(super) const MOST_WORDS: usize = 7;
 const _: () = assert!(LAST < PACKED);
@@ -196,9 +194,7 @@ struct Open {
 pub(super) enum Word {
     #[default]
     Unused,
-    /// The index of a constructor.
-    Tag,
-    /// A number or a constructor that is never a pointer.
+    /// A number or the index of a constructor.
     Small,
     /// A number that can be a pointer to its digits.
     Number,
@@ -447,12 +443,7 @@ impl Types {
         for (i, &word) in flat.words[..flat.width.into()].iter().enumerate() {
             pointers |= Ty::from(self.points(word, item, last)?) << i;
         }
-        let start = if flat.words[0] == Word::Tag {
-            PACKED_TAGS
-        } else {
-            PACKED
-        };
-        Some(start + Ty::from(flat.width) + (pointers << 3))
+        Some(PACKED + Ty::from(flat.width) + (pointers << 3))
     }
     /// Whether a word of an item has pointers.
     fn points(&mut self, word: Word, item: Ty, last: bool) -> Option<bool> {
