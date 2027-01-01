@@ -39,6 +39,11 @@ impl Functions {
         let readers = self.stream_readers(make, &f.code[at..results.end])?;
         let mut worker = Writer::default();
         worker.stream(&producer, &readers, count)?;
+        // Charge the loop we keep. Walkers can still contain their old bodies,
+        // and several readers can share the same calculation.
+        if worker.ssa.code.len() > LARGE {
+            return None;
+        }
         let id = FunId::new(self.table.len());
         self.add(id.index(), &worker.ssa);
         let args = Args::new(args.range().start..args.range().end - 1);
@@ -48,7 +53,6 @@ impl Functions {
 
     fn stream_readers(&self, make: Body<'_>, calls: &[(Val, Inst)]) -> Option<Vec<Reader<'_>>> {
         let mut readers = Vec::with_capacity(calls.len());
-        let mut cost = make.code.len();
         let list = make.result()?;
         for &(_, inst) in calls {
             let Inst::Call(fold, _) = inst else {
@@ -59,15 +63,10 @@ impl Functions {
                 return None;
             }
             let read = self.all.get(wide(read.body));
-            cost += read.code.len();
-            if cost > LARGE || list != read.repr[0].owned() {
+            if read.code.len() > LARGE || list != read.repr[0].owned() {
                 return None;
             }
             let reader = self.reader(read)?;
-            cost += reader.f.code.len().saturating_sub(read.code.len());
-            if cost > LARGE {
-                return None;
-            }
             readers.push(reader);
         }
         Some(readers)
