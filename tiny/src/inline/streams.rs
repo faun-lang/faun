@@ -159,13 +159,9 @@ struct Skip<'a> {
 }
 
 impl<'a> Body<'a> {
-    /// Keep each fold's value number as a result. A length between folds
-    /// takes a result too. A length read later can reuse the list's number.
-    fn fold_calls(self, at: usize, list: Val) -> Option<(Range<usize>, Option<usize>)> {
-        let previous = self.code[at - 1].0;
-        if previous == Val::NONE {
-            return None;
-        }
+    /// Count calls and reserve one result for all the length reads.
+    /// Also check whether a call can take the slot of its last argument.
+    fn fold_uses(self, list: Val, previous: Val) -> Option<(usize, bool, bool)> {
         let (mut uses, mut previous_uses) = (0, 0);
         self.each_read(|x| {
             uses += usize::from(x == list);
@@ -176,10 +172,21 @@ impl<'a> Body<'a> {
             .iter()
             .filter(|c| matches!(c.1, Inst::Length(x) if x == list))
             .count();
-        let mut left = uses.checked_sub(lengths)?;
+        let left = uses.checked_sub(lengths)?;
         if left == 0 || left + usize::from(lengths != 0) > REGISTER_RESULTS {
             return None;
         }
+        Some((left, lengths != 0, previous_uses == 1))
+    }
+
+    /// Keep each fold's value number as a result. A length between folds
+    /// takes a result too. A length read later can reuse the list's number.
+    fn fold_calls(self, at: usize, list: Val) -> Option<(Range<usize>, Option<usize>)> {
+        let previous = self.code[at - 1].0;
+        if previous == Val::NONE {
+            return None;
+        }
+        let (mut left, length, single) = self.fold_uses(list, previous)?;
         let block = self.blocks.partition_point(|b| b.range().end <= at);
         let mut count = None;
         for (i, &(v, inst)) in self.code[at..self.blocks[block].range().end]
@@ -200,10 +207,10 @@ impl<'a> Body<'a> {
             }
             if left == 0 {
                 let end = at + i + 1;
-                return Some(if lengths != 0 && count.is_none() {
+                return Some(if length && count.is_none() {
                     // A later length needs one more result. The slot before
                     // the first call must hold the list or a private argument.
-                    let private = previous_uses == 1
+                    let private = single
                         && matches!(self.code[at].1, Inst::Call(_, a) if self.args(a).contains(&previous));
                     if previous != list && !private {
                         return None;
