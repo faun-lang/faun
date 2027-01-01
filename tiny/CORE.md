@@ -1534,6 +1534,13 @@ patching.
 A branch whose condition is `a | b` takes the answer from either side. When nothing
 else reads the answer, each side jumps to the right arm itself.
 
+An `if` that only [chooses](targets/choose.rs) between two values, such as
+`if a == b then n else n + 1`, uses a conditional move. Each arm can have one cheap
+instruction. On random data a branch here is often guessed wrong, which costs more
+than computing both values. The branch stays if the value is the index of the
+next item in a loop or part of the address of a later read. After a branch the
+processor can guess and start the read early, but a conditional move makes it wait.
+
 Both targets share the [block walk](targets/flow.rs),
 [instruction selector](targets/select.rs) and
 [register allocator](targets/homes.rs). The first use it meets is the last to run, so it takes a free register there and

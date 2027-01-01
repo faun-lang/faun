@@ -1,0 +1,87 @@
+# Each `if` here only chooses between two values, which needs no branch.
+
+## The result depends on a comparison that is hard to predict.
+lengths : (List(U64), List(U64)) -> List(Nat)
+lengths(xs, ys) -> xs.fold(List.repeat(0, ys.size()), |row, x| along(0, 0, row, x, ys))
+
+along : (Nat, Nat, List(Nat), U64, List(U64)) -> List(Nat)
+along(corner, left, [up, *above], x, [y, *ys]) -> (
+  here = if x == y then corner + 1 else left.max(up)
+  [here, *along(up, here, above, x, ys)]
+)
+along(_, _, _, _, _) -> []
+
+## A constant on either side, and zero on both sides.
+constants : U64 -> (U64, U64, U64, U64)
+constants(n) -> (
+  a = if n > 3 then 0 else n
+  b = if n > 3 then n else 0
+  c = if n % 2 == 0 then 7 else 0
+  d = if n % 2 == 0 then 0 else 5000000000
+  (a, b, c, d)
+)
+
+## The function returns the chosen value.
+pick : (Int, Int) -> Int
+pick(a, b) -> if a < b - 2 then a - 1 else b
+
+## Large numbers need their own steps, so this has to branch.
+grow : Nat -> Nat
+grow(n) -> if n % 3 == 1 then n + 1 else n
+
+## The chosen value says where to read next.
+child : (List(Nat), Nat) -> Nat
+child(xs, i) -> (
+  left = xs.get(i).ok_or(0)
+  right = xs.get(i + 1).ok_or(0)
+  best = if left < right then i + 1 else i
+  xs.get(best).ok_or(99) * 10 + best
+)
+
+## More values than registers.
+crowd : (Nat, List(Nat)) -> Nat
+crowd(n, xs) -> (
+  xs is [a, b, c, d, e, f, g, h, i, j, k, l, m, o] else return 0
+  p = if n > a then b else c
+  q = if n > d then e else f
+  r = if n > g then h else i
+  s = if n > j then k else l
+  p + 2 * q + 3 * r + 4 * s + a + b + c + d + e + f + g + h + i + j + k + l + m + o
+)
+
+## Sorting by a turn and a flag compares the turns with two calls. The choice then
+## returns its value where those calls leave theirs.
+Turn : [Never, After(Nat), Last(Nat, Nat), Soon, Later(Nat), Now, Once(Nat, Nat), Twice(Nat), Rarely].(
+  compare : (Turn, Turn) -> Order
+  compare(a, b) -> b.rank().compare(a.rank())
+
+  rank : Turn -> Nat
+  rank(Never) -> 0
+  rank(After(n)) -> 7 + n
+  rank(Last(a, b)) -> 42 + a + b
+  rank(Soon) -> 1
+  rank(Later(n)) -> 3 + n
+  rank(Now) -> 2
+  rank(Once(a, b)) -> a * b
+  rank(Twice(n)) -> n * 2
+  rank(Rarely) -> 50
+)
+
+turn : Nat -> Turn
+turn(n) -> (
+  turns = [Never, After(n), Last(n, 3), Soon, Later(n * 2), Now, Once(n, n), Twice(n), Rarely]
+  turns.get(n % 9).ok_or(Never)
+)
+
+main!(host) -> (
+  host.println!("${lengths([1, 2, 3, 2, 4, 1, 2], [2, 4, 3, 1, 2, 1])}")
+  [0, 3, 4, 7].each!(|n| host.println!("${constants(n)}"))
+  [(-5, -2), (-5, -3), (2, 9), (9, 2)].each!(|(a, b)| host.println!("${pick(a, b)}"))
+  [1, 2, 9223372036854775807, 18446744073709551616].each!(|n| host.println!("${grow(n)}"))
+  [0, 1, 2, 3, 4].each!(|i| host.println!("${child([4, 8, 3, 9], i)}"))
+  row = [3, 1, 2, 8, 4, 5, 12, 6, 7, 15, 9, 10, 11, 13]
+  [0, 5, 10, 20].each!(|n| host.println!("${crowd(n, row)}"))
+  xs = List.range(31).map(|i| (turn(i / 2), i % 2 == 0, i))
+  host.println!("${xs.sort_on(|(a, x, _)| (a, x)).map(|(_, _, i)| i)}")
+  host.exit!(0)
+)

@@ -48,6 +48,8 @@ const RESULTS: [Loc; 4] = [
 
 pub(super) const PRIMITIVE: u64 = 0x13e; // x1 through x5 and the syscall number x8
 const RETURN_ADDRESS: Mask = 1 << LINK;
+#[path = "../../choose.rs"]
+mod choose;
 #[path = "../../flow.rs"]
 mod flow;
 #[path = "instructions.rs"]
@@ -62,6 +64,7 @@ mod primitives;
 mod select;
 #[path = "../../update.rs"]
 mod update;
+use choose::Choice;
 use flow::{Loop, Miss};
 use link::Start;
 use memory::Dead;
@@ -97,6 +100,8 @@ pub(super) struct Code {
     slow: Vec<Slow>,
     misses: Vec<Miss>,
     dead: Vec<Dead>,
+    /// What the block above the arms left out last chooses between.
+    choice: Option<Choice>,
     /// The operands that the next instruction to write has to give back.
     pub(crate) takes: u8,
     /// Whether the current block has vectors.
@@ -259,6 +264,13 @@ impl Code {
         let at = self.back_zero(self.input(test, X0), true);
         self.patch(at, target);
         self.fetch(test, X0);
+    }
+
+    /// `r = a` if the condition holds and `b` otherwise. Keeps the flags.
+    fn pick(&mut self, cc: u8, r: u8, a: Loc, b: Loc) {
+        self.select(cc, r, Self::source(a, X0), Self::source(b, X17));
+        self.bring(b, X17);
+        self.bring(a, X0);
     }
 
     fn item_address(&mut self, list: u8, index: Loc, size: i32, to: u8) {

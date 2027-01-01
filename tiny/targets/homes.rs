@@ -51,6 +51,8 @@ struct Home {
     ty: Repr,
     /// Whether something after the place that the walk has reached reads it.
     read: bool,
+    /// Whether code after it reads memory at an address that depends on it.
+    locates: bool,
     /// How often innermost loops read it.
     inner: u8,
     /// The end of the first of those loops.
@@ -450,6 +452,17 @@ impl Homes {
                 loc
             }
         }
+    }
+
+    /// Values that give the address of memory that is read here.
+    pub(super) fn locate(&mut self, values: impl IntoIterator<Item = Val>) {
+        for v in values {
+            self.values[v.index()].locates = true;
+        }
+    }
+
+    pub(super) fn locates(&self, v: Val) -> bool {
+        self.values[v.index()].locates
     }
 
     /// An unchanged argument of a tail call to this function can stay

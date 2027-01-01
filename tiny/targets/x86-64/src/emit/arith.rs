@@ -98,6 +98,7 @@ impl Code {
         };
         let number = self.compares_with(loaded, size, a, b)?;
         self.homes.read(base, 0);
+        self.homes.locate(index.into_iter().chain([base]));
         if let Some(index) = index {
             self.homes.read(index, 0);
         }

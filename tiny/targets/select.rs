@@ -170,6 +170,9 @@ impl Code {
 
     /// Find homes for the operands of arithmetic. `plain` arithmetic can't fail.
     fn operands(&mut self, op: Bin, [a, b]: [Val; 2], result: Val, plain: bool, before: Insts<'_>) {
+        if self.homes.locates(result) {
+            self.homes.locate([a, b]);
+        }
         self.homes.after = self.homes.live;
         let frame = self.homes.frame;
         let home = self.homes.loc(result);
@@ -354,6 +357,7 @@ impl Code {
     fn read(&mut self, (list, index, i): (Val, Val, u8), result: Val) {
         self.homes.read(list, 0);
         self.homes.read(index, 0);
+        self.homes.locate([list, index]);
         let (from, size) = self.item(list, index, i);
         if self.homes.vector(result) {
             self.load_vector(result, from);
@@ -410,6 +414,7 @@ impl Code {
 
     fn load_field(&mut self, value: Val, base: Val, (offset, size): (i32, u8)) {
         self.homes.read(base, 0);
+        self.homes.locate([base]);
         let from = Self::memory_at(self.input(base, RESULT), offset);
         self.load(self.homes.loc(value), from, size);
         self.fetch(base, RESULT);

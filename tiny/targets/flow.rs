@@ -25,8 +25,8 @@ pub(super) struct Miss {
     pub(super) from: Loc,
 }
 
-/// The label of a block that is a `Miss`.
-const AWAY: usize = usize::MAX;
+/// The label of a block that is a `Miss` or an arm of a `Choice`.
+pub(super) const AWAY: usize = usize::MAX;
 
 impl Code {
     /// An unfinished function can change any register.
@@ -78,6 +78,9 @@ impl Code {
         self.labels.resize(f.blocks.len(), 0);
         self.needs.resize(f.blocks.len(), 0);
         for (index, block) in f.blocks.iter().enumerate().rev() {
+            if self.chooses(f, index) {
+                continue;
+            }
             // Even an empty loop entrance needs the jump back to it patched.
             if index > 0
                 && self.loops.last().is_none_or(|l| l.body != index)
@@ -163,6 +166,7 @@ impl Code {
         self.arrivals.clear();
         self.takes = 0;
         self.paired = false;
+        self.choice = None;
     }
 
     /// Whether jumps skip a block, because it only forwards its values.
@@ -262,6 +266,9 @@ impl Code {
         self.homes.bound(narrow(index));
         let code = match block.end {
             End::Return(args) => self.leave(f, block.range().start, code, f.args(args)),
+            End::Branch(test, ..) if let Some(choice) = self.choice.take() => {
+                self.choose(f, code, test, choice)
+            }
             End::Branch(test, yes, no) => self.branch(code, test, yes, destination(f, no)),
             End::Jump(to, args) => self.leap(f, index, code, destination(f, to), f.args(args)),
         };
@@ -293,6 +300,7 @@ impl Code {
             && let Some((test, yes, no)) = question(f, to.index())
             && self.homes.loc(test) == Loc::None
             && !matches!(self.homes.loc(values[0]), Loc::Num(_))
+            && self.labels[yes.index()] != AWAY
         {
             return self.branch(code, values[0], yes, no);
         }
@@ -313,38 +321,56 @@ impl Code {
         } else if !self.falls_through(yes) {
             self.jump(None, self.labels[yes.index()]);
         }
-        // Use the flags directly when nothing else needs the result.
-        if let Some((&(v, Inst::Binary(op, a, b)), before)) = code.split_last()
-            && v == test
-            && self.homes.loc(v) == Loc::None
-            && let Some((cc, a, b)) = self.condition(op, a, b)
-        {
+        if let Some((cc, [a, b], before)) = self.fused(code, test) {
             if away {
                 let test = self.back(Some(cc));
                 self.misses.last_mut().unwrap().test = test;
             } else {
                 self.jump(Some(cc ^ 1), self.labels[no.index()]);
             }
-            if let Some(before) = self.compare_in_place(before, a, b) {
-                return before;
-            }
-            self.homes.read(a, 0);
-            self.homes.read(b, 0);
-            self.compare(a, b);
-            return before;
+            return self.set_flags(before, a, b);
         }
         self.jump_if_zero(test, self.labels[no.index()]);
         code
     }
 
+    /// The condition that a branch can take from the flags of the comparison before it,
+    /// if nothing else needs the result, with its operands and the code above.
+    pub(super) fn fused<'a>(
+        &self,
+        code: Insts<'a>,
+        test: Val,
+    ) -> Option<(u8, [Val; 2], Insts<'a>)> {
+        let (&(v, inst), before) = code.split_last()?;
+        let Inst::Binary(op, a, b) = inst else {
+            return None;
+        };
+        if v != test || self.homes.loc(v) != Loc::None {
+            return None;
+        }
+        let (cc, a, b) = self.condition(op, a, b)?;
+        Some((cc, [a, b], before))
+    }
+
+    /// Compare for `fused`. Give back the code that comes before.
+    pub(super) fn set_flags<'a>(&mut self, before: Insts<'a>, a: Val, b: Val) -> Insts<'a> {
+        if let Some(before) = self.compare_in_place(before, a, b) {
+            return before;
+        }
+        self.homes.read(a, 0);
+        self.homes.read(b, 0);
+        self.compare(a, b);
+        before
+    }
+
     /// Whether the code written last, which runs next, belongs to a block.
-    fn falls_through(&self, to: BlockId) -> bool {
+    pub(super) fn falls_through(&self, to: BlockId) -> bool {
         self.labels[to.index()] == self.position()
     }
 
     /// A jump can supply the answer to the next test. Go straight to
     /// that arm, still moving the other parameters to their places.
-    fn arm(&self, f: &Ssa, to: BlockId, values: &[Val]) -> Option<BlockId> {
+    pub(super) fn arm(&self, f: &Ssa, to: BlockId, values: &[Val]) -> Option<BlockId> {
         let block = &f.blocks[to.index()];
         let End::Branch(test, yes, no) = block.end else {
             return None;
@@ -566,6 +592,11 @@ fn question(f: &Ssa, index: usize) -> Option<(Val, BlockId, BlockId)> {
         }
         _ => None,
     }
+}
+
+/// Whether a block only branches on its parameter.
+pub(super) fn asks(f: &Ssa, block: BlockId) -> bool {
+    question(f, block.index()).is_some()
 }
 
 // Follow joins that only forward their values.
