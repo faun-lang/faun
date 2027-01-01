@@ -469,17 +469,18 @@ impl<'a> Front<'a, '_> {
     /// The value or the error in half of a result.
     pub(super) fn held(&mut self, (v, t): Value) -> Option<Value> {
         let t = self.decide(t)?;
-        let Some(inner) = payload(self.types.layout(t)) else {
+        let (inner, known) = if let Some(inner) = payload(self.types.layout(t)) {
+            (inner, true)
+        } else {
             // Its use can still decide what it holds.
             let inner = self.payload(t)?;
             let root = self.types.root(inner);
-            let open = variable(root) || self.types.has_arguments(root);
-            return open.then_some((v, inner));
+            (inner, variable(root) || self.types.has_arguments(root))
         };
         if self.width(inner) == Some(1) {
             return self.members_of((v, inner))?.first().copied();
         }
-        Some((v, inner))
+        known.then_some((v, inner))
     }
 
     /// The halves of what the current function returns.
@@ -695,6 +696,7 @@ impl<'a> Front<'a, '_> {
         let t = self.types.fix(t)?;
         if Types::is_open(t) {
             // A later use can decide the arguments of the type.
+            let (v, t) = self.stored((v, t))?;
             return Some((v, self.types.apply(RESULT, vec![t])?));
         }
         let t = self.types.layout(t);

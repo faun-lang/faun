@@ -2,7 +2,7 @@
 //! the items of a constant list are then constants in the step and its callees.
 use super::{
     Args, Bin, Block, BlockId, Body, COPY_LIMIT, Calls, End, Host, Inst, LARGE, Repr, State, Val,
-    Writer, wide,
+    Writer, replaces, wide,
 };
 
 /// A loop that counts up from zero to a constant.
@@ -17,10 +17,15 @@ struct Counted {
     stops: Vec<usize>,
 }
 
-/// What each step starts by reading from a constant list.
+/// What each step starts by reading from a constant list, or from a new one that
+/// nothing else reads.
 #[derive(Clone, Copy)]
 struct Items {
-    list: Inst,
+    list: Val,
+    /// What makes the list.
+    from: Inst,
+    /// How many words an item has.
+    width: usize,
     /// How many instructions find the first word of an item, and then read words.
     first: usize,
     reads: usize,
@@ -120,7 +125,7 @@ impl Body<'_> {
             count: usize::try_from(count).ok()?,
             last,
             next,
-            items: self.items_read(i, index),
+            items: self.items_read(i, index, count),
             stops,
         })
     }
@@ -175,22 +180,96 @@ impl Body<'_> {
     }
 
     /// The items that block `i` starts by reading from a constant list.
-    fn items_read(self, i: usize, index: Val) -> Option<Items> {
+    fn items_read(self, i: usize, index: Val, count: i64) -> Option<Items> {
         let code = &self.code[self.blocks[i].range()];
-        let (first, at) = match *code {
-            [(n, Inst::Num(_)), (at, Inst::Binary(Bin::Mul, x, y)), ..] if (x, y) == (index, n) => {
-                (2, at)
-            }
-            _ => (0, index),
+        let (first, at, width) = match *code {
+            [
+                (n, Inst::Num(width)),
+                (at, Inst::Binary(Bin::Mul, x, y)),
+                ..,
+            ] if (x, y) == (index, n) => (2, at, width),
+            _ => (0, index, 1),
         };
+        let width = usize::try_from(width).ok()?;
+        let size = usize::try_from(count).ok()?.checked_mul(width)?;
         let Inst::Read(list, ..) = code.get(first)?.1 else {
             return None;
         };
         let read = |c: &&(Val, Inst)| matches!(c.1, Inst::Read(x, i, _) if (x, i) == (list, at));
         let reads = code[first..].iter().take_while(read).count();
-        self.defined(i - 1, list)
-            .filter(|list| reads > 0 && matches!(list, Inst::Global(_) | Inst::Literal(..)))
-            .map(|list| Items { list, first, reads })
+        let from = self.defined(i - 1, list).filter(|_| reads > 0)?;
+        let known = match from {
+            Inst::Global(_) | Inst::Literal(..) => true,
+            Inst::Host(Host::Array, _) => {
+                self.replaceable(list, &code[first..][..reads], width, size)
+            }
+            _ => false,
+        };
+        known.then_some(Items {
+            list,
+            from,
+            width,
+            first,
+            reads,
+        })
+    }
+
+    /// Whether the words of a new list can replace these reads in each copy of a loop.
+    /// Its `size` words are stored right after the allocation, and nothing else uses it.
+    fn replaceable(self, list: Val, reads: &[(Val, Inst)], width: usize, size: usize) -> bool {
+        // A record or a result of another type can have its fields elsewhere.
+        let fits =
+            |from: Repr, to: Repr| from == to || (to.exact() || to.wraps()) && replaces(from, to);
+        let reads_as = |(at, x): (usize, Val)| {
+            reads.iter().all(|&(v, inst)| {
+                !matches!(inst, Inst::Read(_, _, i) if usize::from(i) == at % width)
+                    || fits(self.repr[x.index()], self.repr[v.index()])
+            })
+        };
+        self.writes(list).map(|w| w.0).eq(0..size)
+            && self.writes(list).all(reads_as)
+            && self.uses(list) == size + reads.len()
+    }
+
+    /// The words stored right after the allocation of a list, and where they go.
+    fn writes(self, list: Val) -> impl Iterator<Item = (usize, Val)> {
+        let start = self.code.partition_point(|c| c.0 <= list);
+        let block = self.blocks.iter().map(Block::range);
+        let end = block.map(|b| b.end).find(|&end| end >= start);
+        let mut place = (list, 0);
+        self.code[start..end.unwrap_or(start)]
+            .iter()
+            .map_while(move |&(v, inst)| {
+                Some(match inst {
+                    Inst::Num(n) => {
+                        place = (v, usize::try_from(n).ok()?);
+                        None
+                    }
+                    Inst::Store(to, at, x, i) if (to, at) == (list, place.0) => {
+                        Some((place.1 + usize::from(i), x))
+                    }
+                    _ => return None,
+                })
+            })
+            .flatten()
+    }
+
+    /// How many times a function names a value.
+    fn uses(self, x: Val) -> usize {
+        let mut uses = 0;
+        let mut count = |v: Val| uses += usize::from(v == x);
+        for &(_, inst) in self.code {
+            inst.inputs(self.operands, &mut count);
+        }
+        for block in self.blocks {
+            match block.end {
+                End::Jump(_, args) | End::Return(args) => {
+                    self.args(args).iter().copied().for_each(&mut count);
+                }
+                End::Branch(v, ..) => count(v),
+            }
+        }
+        uses
     }
 }
 
@@ -234,6 +313,36 @@ impl Writer {
         }
         self.names.truncate(base);
         Some(items)
+    }
+
+    /// The words of every item, which are all that the list has.
+    fn words(
+        &mut self,
+        f: Body<'_>,
+        x: Items,
+        count: usize,
+        repr: Repr,
+        calls: &Calls<'_>,
+    ) -> Option<Vec<Val>> {
+        let words = match x.from {
+            Inst::Host(..) => self.forwarded(f, x.list),
+            _ => self.items(f, x.from, count, repr, calls)?,
+        };
+        (words.len() == count * x.width).then_some(words)
+    }
+
+    /// The words of a new list that only an unrolled loop reads. Leave out the list.
+    fn forwarded(&mut self, f: Body<'_>, list: Val) -> Vec<Val> {
+        let words = f.writes(list).map(|w| self.names[w.1.index()]).collect();
+        let list = self.names[list.index()];
+        let start = self.ssa.code.partition_point(|c| c.0 < list);
+        for (v, inst) in &mut self.ssa.code[start..] {
+            if *v == list || matches!(inst, Inst::Store(to, ..) if *to == list) {
+                *inst = Inst::Num(0);
+                self.ssa.repr[v.index()] = Repr::NUMERAL;
+            }
+        }
+        words
     }
 
     fn items(
@@ -291,7 +400,7 @@ impl Writer {
         let (start, reads, words) = match items {
             Some(x) => {
                 let (start, code) = f.code[f.blocks[i].range()].split_at(x.first);
-                let words = self.items(f, x.list, count, f.repr[code[0].0.index()], calls)?;
+                let words = self.words(f, x, count, f.repr[code[0].0.index()], calls)?;
                 (start, &code[..x.reads], words)
             }
             None => (&[][..], &[][..], vec![]),

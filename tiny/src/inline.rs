@@ -1088,7 +1088,13 @@ impl Writer {
             self.names[base + v.index()] = value;
             return;
         }
-        let inst = self.evaluate(inst, repr);
+        let inst = if let Inst::Binary(Bin::Or, a, b) = inst
+            && let Some(read) = self.joined(a, b, repr)
+        {
+            read
+        } else {
+            self.evaluate(inst, repr)
+        };
         // Keep newly known words for callers that read them out of a record.
         // An unrolled loop could give one instruction several different values.
         if let Inst::Num(n) = inst
@@ -1256,6 +1262,72 @@ impl Writer {
         let (x, constant) = self.parts(x, y)?;
         let combined = self.push(Inst::Num(Self::wrap(op, constant, outer)?), Repr::WORD);
         Some(Inst::Binary(op, x, combined))
+    }
+
+    /// One read for a number made of adjacent bytes of a list, lowest first. `b` has
+    /// the last of them.
+    #[cold]
+    fn joined(&self, mut a: Val, mut b: Val, ty: Repr) -> Option<Inst> {
+        let size: u8 = match ty {
+            Repr::WORD => 8,
+            Repr::HALF => 4,
+            _ => return None,
+        };
+        let (end, list, top) = self.shifted_byte(b, size - 1)?;
+        let (start, offset) = self.offset(top);
+        for i in (1..size - 1).rev() {
+            let Inst::Binary(Bin::Or, x, y) = self.ssa.earlier(a)? else {
+                return None;
+            };
+            (a, b) = (x, y);
+            let (_, from, at) = self.shifted_byte(b, i)?;
+            let place = (start, offset - i64::from(size - 1 - i));
+            ((from, self.offset(at)) == (list, place)).then_some(())?;
+        }
+        let (first, from, at) = self.shifted_byte(a, 0)?;
+        let place = (start, offset - i64::from(size - 1));
+        ((from, self.offset(at)) == (list, place)).then_some(())?;
+        // Nothing between the reads can write to the list.
+        let pure =
+            |c: &(Val, Inst)| matches!(c.1, Inst::Read(..) | Inst::Binary(..) | Inst::Num(_));
+        self.ssa.code[first.min(end)..]
+            .iter()
+            .all(pure)
+            .then_some(Inst::Read(list, at, size))
+    }
+
+    /// Where the current block reads a byte that becomes byte `i` of a number, and the
+    /// list and index that it comes from.
+    fn shifted_byte(&self, mut x: Val, i: u8) -> Option<(usize, Val, Val)> {
+        if i > 0 {
+            let Inst::Binary(Bin::Shl, byte, by) = self.ssa.earlier(x)? else {
+                return None;
+            };
+            (self.number(by)? == i64::from(i) * 8).then_some(())?;
+            x = byte;
+        }
+        if let Some(Inst::Binary(Bin::To, byte, _)) = self.ssa.earlier(x) {
+            x = byte;
+        }
+        let place = self.ssa.code.binary_search_by_key(&x, |c| c.0).ok()?;
+        let Inst::Read(list, at, 0) = self.ssa.code[place].1 else {
+            return None;
+        };
+        let ty = self.ssa.repr[list.index()].ty();
+        (place >= self.ssa.blocks.last()?.range().start
+            && matches!(payload(ty).unwrap_or(ty), BYTES | TEXT))
+        .then_some((place, list, at))
+    }
+
+    /// An index as a value and a number to add.
+    fn offset(&self, at: Val) -> (Option<Val>, i64) {
+        match self.ssa.earlier(at) {
+            Some(Inst::Num(n)) => (None, n),
+            Some(Inst::Binary(Bin::Add, x, n)) if let Some(Inst::Num(n)) = self.ssa.earlier(n) => {
+                (Some(x), n)
+            }
+            _ => (Some(at), 0),
+        }
     }
 
     /// Words wrap. For the other types fold only when signed and unsigned

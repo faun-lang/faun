@@ -564,7 +564,7 @@ fn share_a_position() {
         let program = crate::verify::build("main.fn", &text).unwrap();
         let own = |(id, f): (&usize, &Ssa)| {
             let calls = |c: &(Val, Inst)| matches!(c.1, Inst::Call(to, _) if to.index() == *id);
-            f.code.iter().any(calls).then_some(f.arity() - 3)
+            f.code.iter().any(calls).then(|| f.arity() - 3)
         };
         program.functions.iter().find_map(own).unwrap()
     };

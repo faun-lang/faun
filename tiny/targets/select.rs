@@ -345,6 +345,9 @@ impl Code {
         if i == 0 && self.homes.ty(list).tags() {
             return (8 + 8 + TAG, 1);
         }
+        if i > 0 && self.stride(list) == 1 {
+            return (8, i); // A wider number.
+        }
         (8 + 8 * i32::from(i), self.stride(list))
     }
 

@@ -640,7 +640,8 @@ pub enum Inst {
     /// The number of items in a list.
     Length(Val),
     /// The item of a list at an index, which is in range. In a list of records
-    /// the index counts words, and the last number is that of the field.
+    /// the index counts words, and the last number is that of the field. In a list of
+    /// bytes it can be the size of a wider number that starts at the index.
     Read(Val, Val, u8),
     /// Write to a list or a record in place, at an index and a field, a value.
     /// Index -1 is the length.
