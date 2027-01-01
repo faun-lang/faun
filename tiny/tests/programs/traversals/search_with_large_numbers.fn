@@ -1,0 +1,39 @@
+# Loops that keep a number of any size from one step to the next.
+
+# The last of `numbers` above `least`, or `start`.
+last_above : (List(Nat), Nat, Nat) -> Nat
+last_above(numbers, least, start) ->
+  numbers.fold(start, |found, n| if n > least then n else found)
+
+last_index : (List(Nat), Nat, Nat) -> Nat
+last_index(numbers, wanted, start) -> List.range(numbers.size()).fold(start, |found, i|
+  if numbers.get(i) == Ok(wanted) then (if i > 2 then i else 7) else found
+)
+
+# Replaces the total only at some indices, and otherwise adds to it in a loop.
+nested : (Nat, Nat) -> Nat
+nested(n, start) -> List.range(n).fold(start, |total, i|
+  if i % 3 == 2 then i else List.range(i).fold(total, |sum, j| sum * 4294967296 + j)
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() + 1
+  large = 36893488147419103232 * n
+  numbers = [5, large, 7, large + 1, 7, 9]
+  [
+    last_above(numbers, 6, large),
+    last_above(numbers, large, 0),
+    last_above(numbers, large + 1, large),
+    last_index(numbers, 7, 0),
+    last_index(numbers, 5, large),
+    last_index(numbers, 6, large),
+    nested(5, large),
+    nested(6, 1),
+    numbers.find_index(|x| x == large + 1).ok_or(large),
+    numbers.find_index(|x| x == 8).ok_or(large),
+    numbers.keep_while(|x| x != 7).size(),
+    if numbers.any(|x| x > large) then 1 else 0,
+    if numbers.all(|x| x < large + 2) then 1 else 0,
+    if numbers.all(|x| x < large) then 1 else 0,
+  ].inspect()
+))
