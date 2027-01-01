@@ -921,6 +921,13 @@ impl Code {
         for path in &slow {
             self.jump(None, wide(path.end));
             self.slow_call(path);
+            if path.callee == Host::CompareF64.into() {
+                // Usually both are the same number.
+                self.jump(Some(EQUAL), wide(path.end));
+                self.compare_words(Loc::Reg(RESULT), Loc::Reg(super::SCRATCH));
+                self.copy(Loc::Reg(super::SCRATCH), path.operands[1]);
+                self.copy(Loc::Reg(RESULT), path.operands[0]);
+            }
             let start = self.position();
             for test in path.tests {
                 if test != 0 {
