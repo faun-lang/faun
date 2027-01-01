@@ -622,18 +622,27 @@ impl<'a> Front<'a, '_> {
             return self.with_fields_kept(error, expected);
         }
         self.valued = true;
-        // The value succeeds in the error half. Its labels still say which
-        // failures a caller can match after joining two results.
         let labels = self.errors_of(error.0).filter(|_| self.is_union(union));
         let error = self.boxed(error)?;
         let error = if variable(self.types.root(error.1)) {
             // The caller decides the type, as in `f : Result(a, e) -> Result(b, e)`.
-            (error.0, self.types.apply(RESULT, vec![error.1])?)
+            let error = (error.0, self.types.apply(RESULT, vec![error.1])?);
+            self.set_errors(error.0, labels);
+            error
         } else {
-            self.succeed(error, wanted.map_or(FAILED, |w| w.1))?
+            self.failed(error, wanted.map_or(FAILED, |w| w.1))?
         };
-        self.set_errors(error.0, labels);
         self.half(error, false)
+    }
+
+    /// The error half of a result. The error succeeds there, but what is known about it
+    /// still says which failures a caller can match or show.
+    fn failed(&mut self, error: Value, expected: Ty) -> Option<Value> {
+        let union = self.types.root(error.1);
+        let labels = self.errors_of(error.0).filter(|_| self.is_union(union));
+        let error = self.succeed(error, expected)?;
+        self.set_errors(error.0, labels);
+        Some(error)
     }
 
     /// `Ok(value)`, whose type is `expected` if that is a result.
@@ -721,7 +730,7 @@ impl<'a> Front<'a, '_> {
             self.leave(error, attempts.exits.get_or_insert_default())?;
         } else if let Some(union) = self.left_union(expected, &attempts) {
             let error = self.widened(code, union)?;
-            let error = self.succeed(error, FAILED)?;
+            let error = self.failed(error, FAILED)?;
             self.leave(error, attempts.exits.get_or_insert_default())?;
         } else {
             let code = self.failure(code).0;
@@ -808,7 +817,7 @@ impl<'a> Front<'a, '_> {
             let code = self.ssa.meet(&left.codes, [FAILED]);
             self.set_errors(code, left.errors);
             let error = self.widened(code, union)?;
-            let error = self.succeed(error, FAILED)?;
+            let error = self.failed(error, FAILED)?;
             self.leave(error, left.exits.get_or_insert_default())?;
             left.codes.clear();
         }
@@ -1574,7 +1583,7 @@ impl Front<'_, '_> {
         }
         let fail = |f: &mut Self| {
             let error = f.widened(value.0, union)?;
-            let error = f.succeed(error, FAILED)?;
+            let error = f.failed(error, FAILED)?;
             f.half(error, false)
         };
         if value.1 == FAILED {
@@ -1667,7 +1676,7 @@ impl Front<'_, '_> {
         }
         self.valued = true;
         let error = self.boxed(error)?;
-        let error = self.succeed(error, FAILED)?;
+        let error = self.failed(error, FAILED)?;
         let error = self.half(error, false)?;
         self.join(test, (yes, passed), (no, error))
     }
