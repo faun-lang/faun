@@ -75,6 +75,7 @@ mod ranges;
 mod recognised;
 mod returned_lengths;
 mod reversed;
+mod rewritten;
 mod rotation;
 mod rules;
 mod scoped;

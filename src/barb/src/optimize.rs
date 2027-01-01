@@ -223,6 +223,7 @@ const LAST: &[Pass] = &[
     ("grouped", super::grouped::reduce),
     // Cleanup would move what this writes past the change it is for.
     ("vacate", super::vacate::vacate),
+    ("rewritten", super::rewritten::rewritten),
     ("after-cleanup", super::sweep::sweep),
 ];
 
