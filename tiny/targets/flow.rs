@@ -359,7 +359,9 @@ impl Code {
             End::Branch(test, ..) if let Some(choice) = self.choice.take() => {
                 self.choose(f, code, test, choice)
             }
-            End::Branch(test, yes, no) => self.branch(code, test, yes, destination(f, no)),
+            End::Branch(test, yes, no) => self
+                .compare_fields(f, code, test, yes, no)
+                .unwrap_or_else(|| self.branch(code, test, yes, destination(f, no))),
             End::Jump(to, args) => self.leap(f, index, code, destination(f, to), f.args(args)),
         };
         for i in (0..code.len()).rev() {
@@ -392,6 +394,111 @@ impl Code {
         }
         self.edge(f, index, to, values);
         code
+    }
+
+    /// A lexicographic comparison passes the first unequal order to a join.
+    /// If the join only tests it, go directly to the arm for Lt or Gt.
+    fn compare_fields<'a>(
+        &mut self,
+        f: &Ssa,
+        code: Insts<'a>,
+        test: Val,
+        yes: BlockId,
+        no: BlockId,
+    ) -> Option<Insts<'a>> {
+        let &[
+            ref before @ ..,
+            (order, Inst::Binary(Bin::Order, a, b)),
+            (one, Inst::Num(1)),
+            (equal, Inst::Binary(Bin::Eq, first, expected)),
+        ] = code
+        else {
+            return None;
+        };
+        if test != equal
+            || order != first
+            || one != expected
+            || !self.falls_through(yes)
+            || [a, b]
+                .iter()
+                .any(|&operand| self.homes.double(operand) || !self.homes.small(operand))
+            || self.homes.loc(equal) != Loc::None
+        {
+            return None;
+        }
+        let other = &f.blocks[no.index()];
+        let End::Jump(join, args) = other.end else {
+            return None;
+        };
+        if !other.code.is_empty() || f.args(args) != [order] || join <= no {
+            return None;
+        }
+        let param = f.blocks[join.index()].params().next()?;
+        let (less, greater) = self.order_arms(f, join, param)?;
+
+        if !Self::only_tests_order(f, order, param) {
+            return None;
+        }
+        let (lt, left, right) = self.condition(Bin::Lt, a, b)?;
+        let (gt, ..) = self.condition(Bin::Gt, a, b)?;
+        self.homes.release(self.homes.loc(order));
+        self.jump(Some(gt), greater);
+        self.jump(Some(lt), less);
+        Some(self.set_flags(before, left, right))
+    }
+
+    /// Only the equality test and the jump read the order. Only the two
+    /// tests at the join read its parameter. `inputs` omits a final jump.
+    fn only_tests_order(f: &Ssa, order: Val, param: Val) -> bool {
+        if matches!(f.blocks.last().unwrap().end, End::Jump(..)) {
+            return false;
+        }
+        let mut uses = 0;
+        f.inputs(0, f.blocks.len() - 1, |left| {
+            uses += usize::from(left == order || left == param);
+        });
+        uses == 4
+    }
+
+    /// Follow two tests of an order in any sequence.
+    fn order_arms(&self, f: &Ssa, join: BlockId, param: Val) -> Option<(usize, usize)> {
+        let arm = |id: BlockId| {
+            let block = &f.blocks[id.index()];
+            let End::Branch(condition, yes, no) = block.end else {
+                return None;
+            };
+            let &[
+                ref constants @ ..,
+                (test, Inst::Binary(Bin::Eq, value, number)),
+            ] = &f.code[block.range()]
+            else {
+                return None;
+            };
+            let Loc::Num(i) = self.homes.loc(number) else {
+                return None;
+            };
+            (value == param
+                && test == condition
+                && self.homes.loc(condition) == Loc::None
+                && constants.iter().all(|c| matches!(c.1, Inst::Num(_)))
+                && yes > id
+                && no > id)
+                .then_some((i, yes, no))
+        };
+        let (i, first, rest) = arm(join)?;
+        let (j, second, last) = arm(rest)?;
+        let target = |order| {
+            let to = if order == i {
+                first
+            } else if order == j {
+                second
+            } else {
+                last
+            };
+            let label = self.labels[to.index()];
+            (label != AWAY).then_some(label)
+        };
+        Some((target(0)?, target(2)?))
     }
 
     fn branch<'a>(&mut self, code: Insts<'a>, test: Val, yes: BlockId, no: BlockId) -> Insts<'a> {

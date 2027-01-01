@@ -1,0 +1,10 @@
+# count: 0, 1
+keys : Nat -> List(U64)
+keys(n) -> [U64.wrap(n), 0, 18446744073709551615, 128, 1]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  pairs = keys(n).flat_map(|x| [(x, n), (x, 1)])
+  index = pairs.fold(SortedMap.empty, |m, key| m.insert(key, {}))
+  "${index.keys()}"
+))

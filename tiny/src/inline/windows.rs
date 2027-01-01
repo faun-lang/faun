@@ -167,8 +167,8 @@ fn offset(f: &Ssa, x: Val, index: Val) -> Option<Val> {
     let Inst::Binary(Bin::Add, a, b) = definition(f, x)? else {
         return None;
     };
-    let (i, gap) = if b == index { (b, a) } else { (a, b) };
-    (i == index
+    let (base, gap) = if b == index { (b, a) } else { (a, b) };
+    (base == index
         && f.repr[gap.index()] == Repr::NAT
         && matches!(f.repr[x.index()], Repr::NAT | Repr::WORD))
     .then_some(gap)
@@ -324,8 +324,7 @@ impl Writer {
         );
         self.end(End::Jump(header, back), false);
         self.start(std::iter::empty());
-        let done = self.block();
-        self.ssa.blocks[header.index()].end = End::Branch(test, step, done);
+        self.ssa.blocks[header.index()].end = End::Branch(test, step, self.block());
         if let Some((from, cond, yes)) = miss {
             self.stop_early(from, cond, yes);
         }
