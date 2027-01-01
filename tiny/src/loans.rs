@@ -234,14 +234,22 @@ impl Loans {
         }
     }
 
-    /// Store the parts of a text with their list if the code only looks at some of
-    /// them. Copy the others.
+    /// Store the parts of a text with their list if the code may only look at some of
+    /// them. Copy the others. A loop over the list often keeps every part.
     fn keep_parts(&mut self, ssa: &mut Ssa) {
         for split in std::mem::take(&mut self.splits) {
             let list = ssa.code[split].0;
             let part = |c: &(Val, Inst)| matches!(c.1, Inst::Read(x, ..) if x == list);
             let taken = |c: &(Val, Inst)| self.uses[c.0.index()].taken != usize::MAX;
-            if ssa.code[split..].iter().filter(|c| part(c)).all(taken) {
+            let fixed = |c: &(Val, Inst)| {
+                let Inst::Read(_, at, _) = c.1 else {
+                    return false;
+                };
+                let at = ssa.code.binary_search_by_key(&at, |c| c.0);
+                at.is_ok_and(|at| matches!(ssa.code[at].1, Inst::Num(_)))
+            };
+            let mut parts = ssa.code[split..].iter().filter(|c| part(c));
+            if parts.all(|c| taken(c) && !fixed(c)) {
                 continue;
             }
             if let Inst::Host(op, _) = &mut ssa.code[split].1 {
