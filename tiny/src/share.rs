@@ -6,6 +6,7 @@ use crate::{
     check::item,
     check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, Ty, payload},
     loans::{Loans, Owner, takes},
+    overwrite::Overwrites,
     range::{Range, Results, bound},
     ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
@@ -259,6 +260,7 @@ pub(crate) struct Program {
     /// The same for all arms, for `Plan::sunk`.
     sunk: Vec<Inst>,
     renewal: crate::renew::Renewal,
+    overwrites: Overwrites,
 }
 
 impl Program {
@@ -269,7 +271,11 @@ impl Program {
         self.bound(id, ssa);
         let counted = ssa.repr.iter().copied().any(Repr::counted);
         if counted {
+            let overwrites = self.overwrites.find(ssa);
             self.borrow_parameters(id, ssa);
+            if overwrites {
+                Overwrites::check(ssa, &self.loans);
+            }
         }
         if counted && self.loans.given || ssa.repr.iter().copied().any(Repr::counted) {
             self.plan.clear();
@@ -385,6 +391,8 @@ impl Program {
                     self.updates.push(at);
                     self.take(narrow(at), ssa.args(args)[0]);
                 }
+                // Nothing uses the new list until the old one is gone.
+                Inst::Host(Host::ArrayOver, _) => self.origins[v.index()].fresh = true,
                 Inst::Record(args) | Inst::Call(_, args) | Inst::Host(_, args) => {
                     if inst.fresh_list() {
                         self.origins[v.index()].fresh = true;

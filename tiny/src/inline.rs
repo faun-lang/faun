@@ -1317,6 +1317,24 @@ impl Writer {
         }
     }
 
+    /// An inequality of bits is their xor. Negating an equality needs
+    /// just the opposite comparison.
+    fn inequality(&self, op: Bin, a: Val, b: Val) -> Option<Inst> {
+        if op == Bin::Ne
+            && self.ssa.repr[a.index()] == Repr::BOOL
+            && self.ssa.repr[b.index()] == Repr::BOOL
+        {
+            return Some(Inst::Binary(Bin::Xor, a, b));
+        }
+        if op == Bin::Eq
+            && self.number(b) == Some(0)
+            && let Some(Inst::Binary(Bin::Eq, left, right)) = self.ssa.definition(a)
+        {
+            return Some(Inst::Binary(Bin::Ne, left, right));
+        }
+        None
+    }
+
     /// Words wrap. For the other types fold only when signed and unsigned
     /// arithmetic agree and neither operand nor the result needs truncation.
     fn evaluate(&mut self, inst: Inst, ty: Repr) -> Inst {
@@ -1336,7 +1354,7 @@ impl Writer {
                 .map_or_else(|| self.combine(op, a, b).unwrap_or(inst), Inst::Num);
         }
         let Some((a, b)) = self.numbers(a, b) else {
-            return inst;
+            return self.inequality(op, a, b).unwrap_or(inst);
         };
         let exact = ty.exact() || ty == Repr::NUMERAL;
         let test = match op {

@@ -701,12 +701,7 @@ impl<'a> Front<'a, '_> {
                 let mask = self.ssa.int((1 << bits) - 1);
                 part = self.ssa.binary(Bin::And, part, mask, c.ty);
             }
-            let field = if t == BOOL {
-                let zero = self.ssa.int(0);
-                self.ssa.binary(Bin::Ne, part, zero, BOOL)
-            } else {
-                self.ssa.binary(Bin::To, part, part, t)
-            };
+            let field = self.ssa.binary(Bin::To, part, part, t);
             self.known.push((key, field));
         }
         Some(())

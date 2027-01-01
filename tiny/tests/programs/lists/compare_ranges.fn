@@ -1,0 +1,15 @@
+# count: 0, 1, 2, 5
+at : (List(U8), Nat) -> U8
+at(xs, i) -> xs.get(i).ok_or(0)
+
+common : (List(U8), Nat, Nat, Nat) -> Nat
+common(xs, a, b, i)
+  if i < 4 & at(xs, a + i) == at(xs, i + b) then common(xs, a, b, i + 1)
+common(_, _, _, i) -> i
+
+main!(host) -> host.run!(|{args}| (
+  xs = "abcabcd".to_utf8()
+  b = args.size()
+  far = b + 18446744073709551616
+  "${[common(xs, 0, b, 0), common(xs, b, 0, 0), common(xs, 1, b, 1), common(xs, b, b, 0), common(xs, far, far, 0), common(xs, 1, far, 0)]}"
+))

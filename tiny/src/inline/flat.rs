@@ -1,10 +1,10 @@
-//! Write the short rows of a `flat_map` straight into its result.
+//! Write short rows of a `flat_map` and counted appends straight into their result.
 //!
 //! `xs.flat_map(|x| if f(x) then [x, x] else [])` makes a list for every step, a list
 //! of those, and then copies them all. If each row is a new list of a known length,
 //! the loop counts the words so far instead, and a row's items go after them.
 use super::Body;
-use crate::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
+use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 
 /// The most items in a row. The result has room for that many per step.
 const ITEMS: i64 = 8;
@@ -30,16 +30,17 @@ struct Flat {
 
 pub(super) fn flatten(ssa: &mut Ssa) {
     let mut end = ssa.code.len();
-    let flat = |c: &(Val, Inst)| matches!(c.1, Inst::Host(Host::Flatten, _));
-    while let Some(at) = ssa.code[..end].iter().rposition(flat) {
-        end = at;
-        if let Some(flat) = Flat::find(ssa, at) {
+    let grows = |c: &(Val, Inst)| matches!(c.1, Inst::Host(Host::Flatten | Host::Append, _));
+    while let Some(at) = ssa.code[..end].iter().rposition(grows) {
+        let before = ssa.code.len();
+        if matches!(ssa.code[at].1, Inst::Host(Host::Append, _)) {
+            grow(ssa, at);
+        } else if let Some(flat) = Flat::find(ssa, at) {
             // The ranges are those of the last function.
             ssa.ranges.clear();
-            let before = ssa.code.len();
             flat.write(ssa, at);
-            end += ssa.code.len() - before;
         }
+        end = at + ssa.code.len() - before;
     }
 }
 
@@ -305,4 +306,135 @@ fn insert(ssa: &mut Ssa, at: usize, inst: Inst) -> Val {
     let v = ssa.make_room(i, at);
     ssa.code[at].1 = inst;
     v
+}
+
+/// A counted loop that appends one scalar per step can fill the new slots
+/// directly. Its counter becomes the length so far, including the seed.
+fn grow(f: &mut Ssa, at: usize) -> Option<()> {
+    let last = block(f, at)?;
+    let End::Jump(to, back) = f.blocks[last].end else {
+        return None;
+    };
+    let head = to.index();
+    let (offset, count, start) = counted(f, head, last)?;
+    let [
+        (new, Inst::Host(_, args)),
+        (_, Inst::Store(base, index, item, 0)),
+        (one, Inst::Num(1)),
+        (step, Inst::Binary(Bin::Add, current, unit)),
+    ] = f.code[at..f.blocks[last].range().end]
+    else {
+        return None;
+    };
+    let (&[next, out], &[state, end]) = (f.args(back), f.args(args)) else {
+        return None;
+    };
+    let repr = f.repr[new.index()];
+    if repr.stride() >= 8
+        || !f.blocks[head].params().eq([offset, state])
+        || (new, base, index, step, current, unit) != (out, new, end, next, offset, one)
+        || !matches!(f.code[defined(f, end)?].1, Inst::Length(x) if x == state)
+    {
+        return None;
+    }
+    let uses = Body::of(f).read_counts();
+    if uses[offset.index()] != 2 || uses[new.index()] != 2 || uses[next.index()] != 1 {
+        return None;
+    }
+    reaches_append(f, head, last, state)?;
+    let from = f.blocks[head].range().end;
+    let lengths = lengths(&f.code[from..at], state)?;
+    f.code[at].1 = Inst::Num(0);
+    f.repr[new.index()] = Repr::NUMERAL;
+    f.code[at + 1].1 = Inst::Store(state, offset, item, 0);
+    f.operands[back.range().start + 1] = state;
+    f.rename(|v| if lengths.contains(&v) { offset } else { v });
+    reserve(f, head, start, count, repr);
+    Some(())
+}
+
+/// The index and bound of a loop counting from zero, and its initial arguments.
+fn counted(f: &Ssa, head: usize, last: usize) -> Option<(Val, Val, Args)> {
+    let prior = head.checked_sub(1)?;
+    let header = &f.blocks[head];
+    let (Bin::Lt, offset, count, yes, no) = header.test(&f.code)? else {
+        return None;
+    };
+    let End::Jump(entry, start) = f.blocks[prior].end else {
+        return None;
+    };
+    let [zero, _] = *f.args(start) else {
+        return None;
+    };
+    if head >= last
+        || entry.index() != head
+        || yes.index() != head + 1
+        || no.index() != last + 1
+        || header.range().len() != 1
+        || count >= offset
+        || f.repr[offset.index()] != Repr::WORD
+        || !matches!(f.code[defined(f, zero)?].1, Inst::Num(0))
+    {
+        return None;
+    }
+    Some((offset, count, start))
+}
+
+/// Reads can only see the prefix already filled. Replace its length with the
+/// counter wherever the body uses it.
+fn lengths(body: &[(Val, Inst)], state: Val) -> Option<Vec<Val>> {
+    let mut lengths = Vec::new();
+    for &(v, inst) in body {
+        match inst {
+            Inst::Length(x) if x == state => lengths.push(v),
+            Inst::Length(_) | Inst::Read(..) | Inst::Num(_) => (),
+            Inst::Binary(_, a, b) if a != state && b != state => (),
+            _ => return None,
+        }
+    }
+    Some(lengths)
+}
+
+/// Grow the seed once and count from its old length to its new length.
+fn reserve(f: &mut Ssa, head: usize, start: Args, count: Val, repr: Repr) {
+    let prior = head - 1;
+    let seed = f.args(start)[1];
+    f.ranges.clear();
+    let args = f.arguments([seed, count]);
+    let mut before = |inst| {
+        let pos = f.blocks[prior].range().end;
+        let v = f.make_room(prior, pos);
+        f.code[pos].1 = inst;
+        v
+    };
+    let first = before(Inst::Length(seed));
+    let dst = before(Inst::Host(Host::Grow, args));
+    let limit = before(Inst::Length(dst));
+    f.repr[dst.index()] = repr;
+    f.operands[start.range()].copy_from_slice(&[first, dst]);
+    let test = f.blocks[head].range().start;
+    let counter = f.blocks[head].params().next().unwrap();
+    f.code[test].1 = Inst::Binary(Bin::Lt, counter, limit);
+}
+
+/// Each path reaches the append once, without passing the state on.
+fn reaches_append(f: &Ssa, head: usize, last: usize, state: Val) -> Option<()> {
+    for (b, block) in f.blocks.iter().enumerate() {
+        if head < b && b < last {
+            let valid = |x: BlockId| b < x.index() && x.index() <= last;
+            match block.end {
+                End::Jump(t, a) if valid(t) && !f.args(a).contains(&state) => (),
+                End::Branch(_, a, c) if valid(a) && valid(c) => (),
+                _ => return None,
+            }
+        } else if b + 1 < head || b > last {
+            let mut other = false;
+            let mut end = block.end;
+            end.each_target(|x| other |= (head..=last).contains(&x.index()));
+            if other {
+                return None;
+            }
+        }
+    }
+    Some(())
 }

@@ -7,7 +7,7 @@
 //! too. One test of the result then covers an addition and its operands.
 //! After a failed test, code outside the function calls a routine in big.ops
 //! with the original operands.
-use super::x86::{QUAD, R14, RAX, Rm};
+use super::x86::{LEA, QUAD, R14, RAX, Rm};
 use super::{
     BELOW, BELOW_EQUAL, BITS, Bin, Code, Exact, LESS, Val, homes::Loc, select::integer_routine,
 };
@@ -84,6 +84,12 @@ impl Code {
             return test;
         }
         self.op(0x39, R14, Rm::Mem(list, -16)); // cmp
+        if stride == 1
+            && let Loc::Reg(r) = count
+        {
+            self.op(LEA, R14, Rm::Mem(r, size));
+            return test;
+        }
         self.group(0, Rm::Reg(R14), size);
         self.immediate(stride);
         self.op(0x6b, R14, self.rm(count)); // imul

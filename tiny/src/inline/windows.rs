@@ -7,7 +7,7 @@ use crate::ssa::{Args, Bin, BlockId, End, FunId, Host, Inst, Repr, Ssa, Val};
 struct Window {
     index: Val,
     end: Val,
-    offset: Option<Val>,
+    offsets: Vec<Val>,
     limit: Inst,
     result: Val,
     next: Args,
@@ -19,35 +19,54 @@ fn definition(f: &Ssa, v: Val) -> Option<Inst> {
     Some(f.code[i].1)
 }
 
+/// Several exits can share the jump that passes a parameter to the return.
+fn exit(f: &Ssa, mut i: usize) -> Option<Val> {
+    loop {
+        let b = &f.blocks[i];
+        let End::Jump(to, args) = b.end else {
+            return None;
+        };
+        if to.index() <= i
+            || !f.code[b.range()]
+                .iter()
+                .all(|c| matches!(c.1, Inst::Num(_)))
+        {
+            return None;
+        }
+        if to.index() + 1 == f.blocks.len() && f.forwards(&f.blocks[to.index()]) {
+            let &[v] = f.args(args) else { return None };
+            return (v.index() < f.arity()).then_some(v);
+        }
+        if !args.is_empty() {
+            return None;
+        }
+        i = to.index();
+    }
+}
+
 /// The exit must return one parameter unchanged. Its test must be
 /// the only work before the first step.
 fn entry(f: &Ssa) -> Option<(Val, Val, usize, Val)> {
     let (op, index, end, yes, no) = f.blocks[0].test(&f.code)?;
-    let (exit, step) = match op {
+    let (done, step) = match op {
         Bin::Ge | Bin::Eq => (yes.index(), no.index()),
         Bin::Lt | Bin::Ne => (no.index(), yes.index()),
         _ => return None,
     };
     let param = |x: Val| x.index() < f.arity() && f.repr[x.index()] == Repr::NAT;
     let plain = |code: &[(Val, Inst)]| code.iter().all(|c| matches!(c.1, Inst::Num(_)));
-    let End::Jump(to, out) = f.blocks[exit].end else {
-        return None;
-    };
-    let &[result] = f.args(out) else { return None };
+    let result = exit(f, done)?;
     let (_, setup) = f.code[f.blocks[0].range()].split_last()?;
-    (param(index)
-        && param(end)
-        && plain(setup)
-        && plain(&f.code[f.blocks[exit].range()])
-        && result.index() < f.arity()
-        && to.index() + 1 == f.blocks.len()
-        && f.forwards(&f.blocks[to.index()]))
-    .then_some((index, end, step, result))
+    let constant = matches!(f.repr[end.index()], Repr::NAT | Repr::NUMERAL)
+        && matches!(definition(f, end), Some(Inst::Num(n)) if (0..1 << 48).contains(&n));
+    (param(index) && plain(setup) && (param(end) || constant)).then_some((index, end, step, result))
 }
 
 /// Follow the in-bounds arm of each check until the recursive call.
-fn trace(f: &Ssa, id: usize, mut i: usize) -> Option<(Vec<usize>, Args)> {
+fn trace(f: &Ssa, id: usize, mut i: usize, result: Val) -> Option<(Vec<usize>, Args)> {
     let mut path = vec![0];
+    // One equality can stop the walk early and return the same accumulator.
+    let mut tested = false;
     loop {
         path.push(i);
         let block = &f.blocks[i];
@@ -68,6 +87,10 @@ fn trace(f: &Ssa, id: usize, mut i: usize) -> Option<(Vec<usize>, Args)> {
                 to.index()
             }
             End::Branch(..) => match block.test(&f.code)? {
+                (Bin::Eq, _, _, yes, no) if !tested && exit(f, no.index()) == Some(result) => {
+                    tested = true;
+                    yes.index()
+                }
                 (Bin::Lt, _, _, yes, _) => yes.index(),
                 (Bin::Ge, _, _, _, no) => no.index(),
                 _ => return None,
@@ -87,24 +110,24 @@ impl Window {
             return None;
         }
         let (index, end, step, result) = entry(f)?;
-        let (path, next) = trace(f, id, step)?;
+        let (path, next) = trace(f, id, step, result)?;
         let fixed = |v: Val| v.index() < f.arity() && f.args(next)[v.index()] == v;
         let increment = f.args(next)[index.index()];
         let Inst::Binary(Bin::Add, a, b) = definition(f, increment)? else {
             return None;
         };
-        if !fixed(end)
+        if (end.index() < f.arity() && !fixed(end))
             || a != index
             || !matches!(definition(f, b), Some(Inst::Num(1)))
             || f.repr[increment.index()] != Repr::NAT
         {
             return None;
         }
-        let (limit, offset) = bounds(f, &path, index, fixed)?;
+        let (limit, offsets) = bounds(f, &path, index, fixed)?;
         Some(Self {
             index,
             end,
-            offset,
+            offsets,
             limit,
             result,
             next,
@@ -139,16 +162,28 @@ impl Window {
     }
 }
 
+/// The distance from the loop index to a checked position.
+fn offset(f: &Ssa, x: Val, index: Val) -> Option<Val> {
+    let Inst::Binary(Bin::Add, a, b) = definition(f, x)? else {
+        return None;
+    };
+    let (base, gap) = if b == index { (b, a) } else { (a, b) };
+    (base == index
+        && f.repr[gap.index()] == Repr::NAT
+        && matches!(f.repr[x.index()], Repr::NAT | Repr::WORD))
+    .then_some(gap)
+}
+
 fn bounds(
     f: &Ssa,
     path: &[usize],
     index: Val,
     fixed: impl Fn(Val) -> bool,
-) -> Option<(Inst, Option<Val>)> {
+) -> Option<(Inst, Vec<Val>)> {
     let mut limit = None;
-    let mut offset = None;
+    let mut offsets = Vec::new();
     for &i in &path[1..] {
-        let Some((_, x, size, ..)) = f.blocks[i].test(&f.code) else {
+        let Some((Bin::Lt | Bin::Ge, x, size, ..)) = f.blocks[i].test(&f.code) else {
             continue;
         };
         if f.repr[size.index()] != Repr::WORD {
@@ -162,16 +197,12 @@ fn bounds(
             _ => return None,
         });
         if x != index {
-            let Inst::Binary(Bin::Add, k, y) = definition(f, x)? else {
+            let y = offset(f, x, index)?;
+            if !fixed(y) {
                 return None;
-            };
-            if k != index
-                || !fixed(y)
-                || f.repr[y.index()] != Repr::NAT
-                || !matches!(f.repr[x.index()], Repr::NAT | Repr::WORD)
-                || offset.replace(y).is_some_and(|old| old != y)
-            {
-                return None;
+            }
+            if !offsets.contains(&y) {
+                offsets.push(y);
             }
         }
     }
@@ -183,12 +214,12 @@ fn bounds(
     {
         return None;
     }
-    Some((limit, offset))
+    Some((limit, offsets))
 }
 
 impl Writer {
     pub(super) fn windows(&mut self, id: usize, spare: &mut Ssa, inline: bool) -> bool {
-        let Some(run) = Window::find(&self.ssa, id) else {
+        let Some(mut run) = Window::find(&self.ssa, id) else {
             return false;
         };
         std::mem::swap(&mut self.ssa, spare);
@@ -197,14 +228,13 @@ impl Writer {
         self.names.clear();
         self.names.extend((0..f.repr.len()).map(Val::new));
         self.start(f.repr[..f.arity()].iter().copied());
+        if run.end.index() >= f.arity() {
+            run.end = self.push(definition(spare, run.end).unwrap(), f.repr[run.end.index()]);
+        }
         let order = self.push(Inst::Binary(Bin::Lt, run.index, run.end), Repr::BOOL);
         let order_block = self.block();
         self.start(std::iter::empty());
-        let high = run.offset.map_or(run.end, |v| {
-            self.push(Inst::Binary(Bin::Add, run.end, v), Repr::NAT)
-        });
-        let limit = self.push(run.limit, Repr::WORD);
-        let fits = self.push(Inst::Binary(Bin::Le, high, limit), Repr::BOOL);
+        let fits = self.fits_window(&run);
         let guard = self.block();
 
         let start = self.window(f, &run);
@@ -229,6 +259,20 @@ impl Writer {
         self.ssa.blocks[done.index()].end = End::Jump(self.block(), fast);
         self.finish(slow);
         true
+    }
+
+    /// The largest offset covers every read up to the end.
+    fn fits_window(&mut self, run: &Window) -> Val {
+        let offset = run
+            .offsets
+            .iter()
+            .copied()
+            .reduce(|a, b| self.push(Inst::Binary(Bin::Max, a, b), Repr::NAT));
+        let high = offset.map_or(run.end, |v| {
+            self.push(Inst::Binary(Bin::Add, run.end, v), Repr::NAT)
+        });
+        let limit = self.push(run.limit, Repr::WORD);
+        self.push(Inst::Binary(Bin::Le, high, limit), Repr::BOOL)
     }
 
     fn fallback(&mut self, f: Body<'_>, id: usize, ty: Repr) -> Args {
@@ -273,7 +317,7 @@ impl Writer {
 
         self.start(std::iter::empty());
         let step = self.block();
-        self.step(f, run);
+        let miss = self.step(f, run);
         let back = self.ssa.arguments(
             run.varying(f)
                 .map(|p| self.names[f.args(run.next)[p.index()].index()]),
@@ -281,10 +325,26 @@ impl Writer {
         self.end(End::Jump(header, back), false);
         self.start(std::iter::empty());
         self.ssa.blocks[header.index()].end = End::Branch(test, step, self.block());
+        if let Some((from, cond, yes)) = miss {
+            self.stop_early(from, cond, yes);
+        }
         start
     }
 
-    fn step(&mut self, f: Body<'_>, run: &Window) {
+    /// The unequal pair and the end of the interval return the same value.
+    fn stop_early(&mut self, from: BlockId, cond: Val, yes: BlockId) {
+        let done = self.block();
+        self.start(std::iter::empty());
+        let no = self.block();
+        self.ssa.blocks[from.index()].end = End::Branch(cond, yes, no);
+        self.start(std::iter::empty());
+        let join = End::Jump(self.block(), Args::default());
+        self.ssa.blocks[done.index()].end = join;
+        self.ssa.blocks[no.index()].end = join;
+    }
+
+    fn step(&mut self, f: Body<'_>, run: &Window) -> Option<(BlockId, Val, BlockId)> {
+        let mut miss = None;
         for (at, &i) in run.path.iter().enumerate() {
             let block = &f.blocks[i];
             let mut code = block.range();
@@ -293,10 +353,26 @@ impl Writer {
             }
             if let End::Branch(cond, yes, _) = block.end {
                 code.next_back();
+                if i != 0 && matches!(block.test(f.code), Some((Bin::Eq, ..))) {
+                    self.code(f, 0, 0, &f.code[block.range()], None);
+                    let from = self.block();
+                    self.start(std::iter::empty());
+                    miss = Some((from, self.names[cond.index()], self.block()));
+                    continue;
+                }
                 let taken = run.path[at + 1] == yes.index();
                 self.names[cond.index()] = self.push(Inst::Num(i64::from(taken)), Repr::BOOL);
             }
             self.code(f, 0, 0, &f.code[code], None);
+            // The guard proves the sum of the index and each offset fits.
+            if i != 0
+                && let Some((_, x, ..)) = block.test(f.code)
+                && x != run.index
+                && f.repr[x.index()] == Repr::NAT
+            {
+                self.ssa.repr[self.names[x.index()].index()] = Repr::NUMERAL;
+            }
+
             if let End::Jump(to, args) = block.end {
                 for (p, x) in f.blocks[to.index()].params().zip(f.args(args)) {
                     self.names[p.index()] = self.names[x.index()];
@@ -306,6 +382,7 @@ impl Writer {
         // The final increment gives end, which fits in a list index.
         let next = self.names[f.args(run.next)[run.index.index()].index()];
         self.ssa.repr[next.index()] = Repr::WORD;
+        miss
     }
 }
 

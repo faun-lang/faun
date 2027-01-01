@@ -40,8 +40,11 @@ impl Emitter for Code {
         // Assume that every value gets a register until one doesn't.
         self.frame = f.arity() > ARGS || f.framed || f.repr.len() > LARGE;
         let start = self.mark();
+        let incoming = self.functions[id].2;
         if !self.body(f) {
             self.rewind(start);
+            // A recursive call may have picked registers in the discarded body.
+            self.functions[id].2 = incoming;
             self.frame = true;
             self.body(f);
         }
@@ -568,7 +571,8 @@ impl Code {
         }
     }
 
-    fn parameter(&self, callee: Callee, i: usize, x: Val) -> Loc {
+    /// Zero stands for the usual register at that argument position.
+    pub(super) fn parameter(&self, callee: Callee, i: usize, x: Val) -> Loc {
         if let Some((_, _, Some(rs))) = self.functions.get(callee.0)
             && i < ARGS
             && rs[i] != 0
@@ -601,15 +605,27 @@ impl Code {
         for (i, n) in constants.into_iter().flatten().enumerate() {
             self.copy(argument(args.len() + i, false), Loc::Num(n.into()));
         }
-        if callee.routine().is_none() {
-            self.reserve_function(callee.0);
-            // Zero (the result register) stands for the usual argument register.
-            self.functions[callee.0].2.get_or_insert([0; ARGS]);
-        }
+        let first = callee.0 == self.caller && self.functions[self.caller].2.is_none();
+        let mut registers = [0; ARGS];
         for (i, &x) in args.iter().enumerate() {
             let to = self.parameter(callee, i, x);
             let from = self.homes.read(x, to.register().unwrap_or(0));
-            self.queue(to, from);
+            // An unchanged parameter of a recursive call can stay where it is
+            // if no other argument needs that register.
+            if first
+                && i < ARGS
+                && x.index() == i
+                && let Loc::Reg(r) = from
+                && !REGS[..args.len().min(ARGS)].contains(&r)
+            {
+                registers[i] = r;
+            } else {
+                self.queue(to, from);
+            }
+        }
+        if callee.routine().is_none() {
+            self.reserve_function(callee.0);
+            self.functions[callee.0].2.get_or_insert(registers);
         }
         self.shuffle();
     }
@@ -758,7 +774,15 @@ impl Code {
     pub(super) fn comparison(&mut self, op: Bin, a: Val, b: Val, v: Val) {
         let out = self.output(v);
         self.give(v, out);
-        if op == Bin::Order {
+        // A one-bit number already answers these comparisons, as in n % 2 == 1.
+        if matches!(
+            (op, self.homes.loc(b)),
+            (Bin::Eq, Loc::Num(1)) | (Bin::Ne, Loc::Num(0))
+        ) && !self.homes.double(a)
+            && self.homes.within(a, 1)
+        {
+            self.copy(Loc::Reg(out), self.homes.loc(a));
+        } else if op == Bin::Order {
             let code = |op| Self::word_condition(op, self.unsigned(a, b)).unwrap();
             self.order(code(Bin::Gt), code(Bin::Ge), out);
             self.compare(a, b);
