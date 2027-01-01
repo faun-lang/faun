@@ -349,12 +349,13 @@ impl Code {
             if moves && (pair || !quotient) {
                 self.copy(Loc::Reg(R14), Loc::Reg(RDX));
             }
-            self.divide_words(b, [zero, !quotient && !pair]);
+            let dividend = if word { a } else { Loc::Reg(RAX) };
+            self.divide_words(dividend, b, [zero, !quotient && !pair]);
             self.save(saved);
             if !word {
                 tests[0] = self.check_naturals(b);
+                self.copy(Loc::Reg(RAX), a);
             }
-            self.copy(Loc::Reg(RAX), a);
         }
         let to = if pair || quotient { RAX } else { remainder };
         self.leave_fast(routine, [a, b], Loc::Reg(to), end, tests);
@@ -370,10 +371,10 @@ impl Code {
         test
     }
 
-    /// Divide rax by `b`. Leave the quotient there and the remainder in rdx. A
+    /// Divide `a` by `b`. Leave the quotient in rax and the remainder in rdx. A
     /// dividend that wraps past `b` at most once needs no division, but
-    /// then `rax` doesn't get the quotient.
-    fn divide_words(&mut self, b: Loc, [zero, remainder]: [bool; 2]) {
+    /// then rax doesn't get the quotient.
+    fn divide_words(&mut self, a: Loc, b: Loc, [zero, remainder]: [bool; 2]) {
         let by = match b {
             Loc::Reg(r) if r != RDX => r,
             _ => R14,
@@ -386,11 +387,19 @@ impl Code {
             self.op(0x85, by, Rm::Reg(by));
         }
         self.put([0x31, 0xd2]); // xor edx,edx
+        // Load rax last, but before the subtraction changes `a`.
+        let changes = remainder && a == Loc::Reg(RDX);
+        if !changes {
+            self.copy(Loc::Reg(RAX), a);
+        }
         if remainder {
             self.below(by, end);
             self.op(0x2b, RDX, Rm::Reg(by));
+            if changes {
+                self.copy(Loc::Reg(RAX), a);
+            }
             self.below(by, end);
-            self.copy(Loc::Reg(RDX), Loc::Reg(RAX));
+            self.copy(Loc::Reg(RDX), a);
         }
         self.copy(Loc::Reg(by), b);
     }
