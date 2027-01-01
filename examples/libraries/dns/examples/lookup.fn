@@ -103,10 +103,5 @@ step!(host, poller, socket, Waiting(lookup), deadline) ->
 step!(host, poller, socket, Asked(lookup), _) -> ask!(host, poller, socket, lookup)
 step!(_, poller, _, Done(result), _) -> (
   _ = poller.close!()
-  result is (
-    Ok(records) then Ok(records)
-    Error(NoSuchName) then Error(NoSuchName)
-    Error(Truncated) then Error(Truncated)
-    Error(NoResponse) then Error(NoResponse)
-  )
+  result
 )

@@ -21,10 +21,10 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
-        0x18a8_dfd2_2438_baa2_4b03_1e73_f30d_55c3,
+        0x143e_64b3_0d32_7ce5_9365_ae5b_e1de_69d3,
         Known::Float(Float {
-            operation: Operation::Fma,
-            format: Format::Binary32,
+            operation: Operation::ProductError,
+            format: Format::Binary64,
         }),
     ),
     (
@@ -74,16 +74,16 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
-        0x577a_1622_fdda_3a74_af9a_f443_5e7a_a808,
-        Known::Float(Float {
-            operation: Operation::ProductError,
-            format: Format::Binary64,
-        }),
-    ),
-    (
         0x6447_2b3b_211d_6cc6_2c57_2b9f_1cad_db8d,
         Known::Float(Float {
             operation: Operation::Add,
+            format: Format::Binary32,
+        }),
+    ),
+    (
+        0x6925_860b_722a_77c2_deb3_4fcb_48d6_6a43,
+        Known::Float(Float {
+            operation: Operation::Fma,
             format: Format::Binary32,
         }),
     ),
@@ -116,7 +116,7 @@ pub(super) const KNOWN: &[(u128, Known)] = &[
         }),
     ),
     (
-        0xa43c_f0e5_1895_abe8_aabc_6d80_f6eb_4077,
+        0xb150_eff2_d14f_2b13_4183_201d_a284_f0b9,
         Known::Float(Float {
             operation: Operation::Fma,
             format: Format::Binary64,

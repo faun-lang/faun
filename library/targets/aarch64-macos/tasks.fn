@@ -740,7 +740,8 @@ with_limits(world, id, limits) -> (
 )
 
 with_kin : (World, Nat, Kin -> Kin) -> World
-with_kin(world, id, change) -> if id == 0 then world else (
+with_kin(world, 0, _) -> world
+with_kin(world, id, change) -> (
   family = world.family.opened()
   {family: FamilyCell({kin: .update(id, change), *family}), *world}
 )

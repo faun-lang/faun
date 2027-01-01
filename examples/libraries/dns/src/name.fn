@@ -131,5 +131,5 @@ expect [100, 2000].map(|count| name_at(chain(count), count * 2 - 1).is_ok())
 
 chain : Nat -> List(U8)
 chain(count) -> List.range(count).fold([0], |message, at|
-  message.concat([U8.wrap(192 + (at * 2 - 1) / 256), U8.wrap(at * 2 - 1)])
+  [*message, U8.wrap(192 + (at * 2 - 1) / 256), U8.wrap(at * 2 - 1)]
 )

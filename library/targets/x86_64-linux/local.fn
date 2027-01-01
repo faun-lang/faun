@@ -30,8 +30,7 @@ LocalError = [Missing, Malformed, Denied, Refused, NoSpace, Other(Nat)]
 # Connects to the server at a path.
 connected! : List(U8) => Result(LocalSocket, LocalError)
 connected!(path) if path.size() > 107 then Error(Malformed)
-connected!(path) ->
-  attached!(opened!(socket!(1, 524289, 0)), [1, 0].concat(path).append(0))
+connected!(path) -> attached!(opened!(socket!(1, 524289, 0)), [1, 0, *path, 0])
 
 # Creates a zero-filled block of the given size in bytes.
 shared! : Nat => Result(SharedMemory, LocalError)

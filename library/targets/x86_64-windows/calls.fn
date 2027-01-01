@@ -252,5 +252,5 @@ units_from!(copy, at, before, units) -> (
   unit = copy.environment_unit!(at)
   if unit == 0 & before == 0 return units
   (high, low) = unit.to_be_bytes()
-  units_from!(copy, at + 1, unit, units.append(low).append(high))
+  units_from!(copy, at + 1, unit, [*units, low, high])
 )

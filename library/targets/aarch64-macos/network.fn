@@ -752,7 +752,7 @@ datagram_in_turn!(socket, longest) -> datagram!(socket, longest) is (
     may_go_on!({})?
     datagram_in_turn!(socket, longest)
   )
-  received then Ok(received?)
+  received then received
 )
 
 send_datagram! : (Handle, List(U8), List(U8)) => Result({}, SendDatagramError)

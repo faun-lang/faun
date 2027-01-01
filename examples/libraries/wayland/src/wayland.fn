@@ -579,7 +579,7 @@ fitted(state) ->
 room : (List(Buffer), Nat) -> Nat
 room(buffers, size) -> (
   ends = buffers.map(end)
-  [0].concat(ends).keep_if(|at| is_free(buffers, at, size)).min().ok_or(0)
+  [0, *ends].keep_if(|at| is_free(buffers, at, size)).min().ok_or(0)
 )
 
 is_free : (List(Buffer), Nat, Nat) -> Bool

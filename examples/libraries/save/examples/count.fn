@@ -30,7 +30,7 @@ last_count! : Files => Result(Nat, _)
 last_count!(files) -> files.open!("count.txt") is (
   Ok(file) then (
     text = close_after!(file, .read_text!())?
-    Ok(Nat.from_str(text.trim())?)
+    Nat.from_str(text.trim())
   )
   Error(Missing) then Ok(0)
   Error(error) then Error(error)?

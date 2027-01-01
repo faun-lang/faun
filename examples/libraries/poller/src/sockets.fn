@@ -68,10 +68,7 @@ Socket : [
   finish_writing!(_) -> {}
 
   peer_address! : Socket => Result(Address, [Closed, Other(Nat)])
-  peer_address!(Stream(stream)) -> stream.peer_address!() is (
-    Ok(address) then Ok(address)
-    Error(Other(code)) then Error(Other(code))
-  )
+  peer_address!(Stream(stream)) -> stream.peer_address!()
   peer_address!(_) -> Error(Other(9))
 
   receive! : (Socket, Nat) => Result(Datagram, [WouldWait, TooLong, Other(Nat)])

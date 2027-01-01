@@ -127,9 +127,7 @@ going!(
     others_going!(queue, world, program!, is_right, others, tally)
   first = {tasks: came(moment.tasks, {task, depth: 0, wait: Turn}), *moment}
   tally = {known: .insert(known), *tally}
-  others_going!(
-    queue, world, program!, is_right, others.append(moment).append(first), tally
-  )
+  others_going!(queue, world, program!, is_right, [*others, moment, first], tally)
 )
 going!(queue, world, program!, is_right, Calling(task, call), moment, others, tally) -> (
   (answer, seen) = did(call, moment.seen)

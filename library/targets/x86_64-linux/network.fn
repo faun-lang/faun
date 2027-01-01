@@ -704,7 +704,7 @@ UdpSocket : [UdpSocket(Handle)].(
   # is lost, as `Error(TooLong)`. None is longer than 65,527.
   receive! : (UdpSocket, Nat) => Result(Datagram, ReceiveDatagramError)
   receive!(UdpSocket(socket), longest) -> take_turn!({}) is (
-    Error(Alone) then Ok(datagram!(socket, longest, waiting)?)
+    Error(Alone) then datagram!(socket, longest, waiting)
     Error(Stopped) then Error(Stopped)
     Ok(_) then datagram_in_turn!(socket, longest)
   )
@@ -772,7 +772,7 @@ datagram_in_turn!(socket, longest) -> datagram!(socket, longest, never_waiting) 
     may_go_on!({})?
     datagram_in_turn!(socket, longest)
   )
-  received then Ok(received?)
+  received then received
 )
 
 # How to receive: as the socket does, or without waiting (`MSG_DONTWAIT`).

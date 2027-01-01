@@ -108,6 +108,5 @@ expect entries_in([]) == []
 
 split : (List(U8), List(U8), List(List(U8))) -> List(List(U8))
 split([0, 0, *rest], entry, found) -> split(rest, [], found.append(utf8_lossy(entry)))
-split([low, high, *rest], entry, found) ->
-  split(rest, entry.append(low).append(high), found)
+split([low, high, *rest], entry, found) -> split(rest, [*entry, low, high], found)
 split(_, _, found) -> found

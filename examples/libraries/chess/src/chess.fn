@@ -88,7 +88,7 @@ after_uci : (Str, Str) -> Result(Str, _)
 after_uci(fen, uci) -> (
   position = Position.from_fen(fen)?
   move = Move.from_uci(uci)?
-  Ok(position.play(move)?.to_fen())
+  position.play(move).map(.to_fen())
 )
 
 # Returns whether the position that `fen` describes rejects a move in UCI as
