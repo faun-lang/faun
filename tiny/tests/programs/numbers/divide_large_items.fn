@@ -1,0 +1,19 @@
+# Counting a reference to a large item leaves alone the register that the
+# loop's variable shares with the sum that replaces it.
+
+count : (Nat, Nat) -> Nat
+count(0, x) -> x
+count(n, x) -> count(n - 1, x + 1)
+
+show : Nat -> Str
+show(n) -> "${n}"
+
+main!(host) -> (
+  n = host.args!().size() + 2
+  p = n + 9223372036854775810
+  items = List.range(n).map(|i| (p - i).min(p * n))
+  host.println!(show(count(n, 255)))
+  host.println!(show(items.fold(1, |last, x| last % (x.min(1048576) + 1))))
+  host.println!(show(items.fold(1, |last, x| (x / (last + 1) + 279) % 144115188075855872)))
+  host.exit!(0)
+)
