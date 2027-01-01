@@ -92,11 +92,6 @@ fn pin(ssa: &mut Ssa) {
     block.code.end = narrow(ssa.code.len());
 }
 
-fn definition(ssa: &Ssa, v: Val) -> Option<Inst> {
-    let at = ssa.code.binary_search_by_key(&v, |c| c.0).ok()?;
-    Some(ssa.code[at].1)
-}
-
 /// How many words an item of a list has.
 fn words(ssa: &Ssa, list: Val) -> i64 {
     let repr = ssa.repr[list.index()];
@@ -111,10 +106,10 @@ fn words(ssa: &Ssa, list: Val) -> i64 {
 /// starts at its own index times their number, which each block can compute anew.
 fn index(ssa: &Ssa, list: Val, at: Val) -> (Val, i64) {
     let words = words(ssa, list);
-    match definition(ssa, at) {
+    match ssa.earlier(at) {
         Some(Inst::Num(n)) => (Val::NONE, n),
         Some(Inst::Binary(Bin::Mul, x, n))
-            if words != 1 && matches!(definition(ssa, n), Some(Inst::Num(n)) if n == words) =>
+            if words != 1 && matches!(ssa.earlier(n), Some(Inst::Num(n)) if n == words) =>
         {
             (x, 0)
         }
@@ -125,16 +120,6 @@ fn index(ssa: &Ssa, list: Val, at: Val) -> (Val, i64) {
 /// Whether an instruction counts a number that can't be large in this block.
 fn idle(ssa: &Ssa, block: usize, inst: Inst) -> bool {
     matches!(inst, Inst::Effect(Host::Hold | Host::Drop, v) if ssa.small_in(block, v))
-}
-
-/// Whether a block ends with a test that is true if the index of a slot is in range.
-fn in_range(ssa: &Ssa, block: usize, slot: Slot) -> bool {
-    let Some((Bin::Lt, at, length, ..)) = ssa.blocks[block].test(&ssa.code) else {
-        return false;
-    };
-    let (at, first) = index(ssa, length, at);
-    (at, first * words(ssa, slot.list)) == slot.index
-        && matches!(definition(ssa, length), Some(Inst::Length(x)) if x == slot.list)
 }
 
 /// An item that a list update will replace, and the words of it that nothing
@@ -677,8 +662,7 @@ impl Program {
                 words: a.words & b.words,
                 ..a
             }),
-            // Whatever reads the item before this test has an index in range.
-            _ => in_range(ssa, i, a).then_some(a),
+            _ => None,
         });
     }
 

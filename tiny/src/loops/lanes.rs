@@ -802,16 +802,8 @@ fn again(f: &mut Ssa, block: &Block, header: usize, last: usize) -> Block {
 /// Make room for this many blocks before a loop's first step and for one after its
 /// last block, which that then jumps to.
 fn renumber(f: &mut Ssa, first: usize, last: usize, count: usize) {
-    for b in &mut f.blocks {
-        b.end.each_target(|to| {
-            let by = match to.index() {
-                n if n > last => count + 1,
-                n if n > first => count,
-                _ => 0,
-            };
-            *to = BlockId::new(to.index() + by);
-        });
-    }
+    f.move_targets(last, 1);
+    f.move_targets(first, count);
     if let End::Jump(to, _) = &mut f.blocks[last].end {
         *to = BlockId::new(last + 1 + count);
     }

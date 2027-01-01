@@ -3,6 +3,7 @@
 //! `xs.flat_map(|x| if f(x) then [x, x] else [])` makes a list for every step, a list
 //! of those, and then copies them all. If each row is a new list of a known length,
 //! the loop counts the words so far instead, and a row's items go after them.
+use super::Body;
 use crate::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 
 /// The most items in a row. The result has room for that many per step.
@@ -42,23 +43,6 @@ pub(super) fn flatten(ssa: &mut Ssa) {
     }
 }
 
-/// How often the function reads each value.
-fn uses(ssa: &Ssa) -> Vec<u32> {
-    let mut uses = vec![0; ssa.repr.len()];
-    for block in &ssa.blocks {
-        for (_, inst) in &ssa.code[block.range()] {
-            inst.inputs(&ssa.operands, |x| uses[x.index()] += 1);
-        }
-        match block.end {
-            End::Jump(_, args) | End::Return(args) => {
-                ssa.args(args).iter().for_each(|x| uses[x.index()] += 1);
-            }
-            End::Branch(x, ..) => uses[x.index()] += 1,
-        }
-    }
-    uses
-}
-
 /// The block with this place in its code.
 fn block(ssa: &Ssa, at: usize) -> Option<usize> {
     ssa.blocks.iter().position(|b| b.range().contains(&at))
@@ -70,7 +54,7 @@ fn defined(ssa: &Ssa, v: Val) -> Option<usize> {
 
 impl Flat {
     fn find(ssa: &Ssa, at: usize) -> Option<Self> {
-        let uses = uses(ssa);
+        let uses = Body::of(ssa).read_counts();
         let (mut flat, last, header) = Self::of_loop(ssa, &uses, at)?;
         let known = flat.source(ssa, &uses, flat.row, (last, None), header);
         (known && flat.most > 0).then_some(flat)

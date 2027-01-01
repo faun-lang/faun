@@ -177,6 +177,28 @@ impl<'a> Body<'a> {
     fn args(&self, args: Args) -> &[Val] {
         &self.operands[args.range()]
     }
+
+    /// Visit each value that the function reads.
+    fn each_read(self, mut read: impl FnMut(Val)) {
+        for &(_, inst) in self.code {
+            inst.inputs(self.operands, &mut read);
+        }
+        for block in self.blocks {
+            match block.end {
+                End::Jump(_, args) | End::Return(args) => {
+                    self.args(args).iter().copied().for_each(&mut read);
+                }
+                End::Branch(v, ..) => read(v),
+            }
+        }
+    }
+
+    /// How often the function reads each value.
+    fn read_counts(self) -> Vec<u32> {
+        let mut counts = vec![0; self.repr.len()];
+        self.each_read(|x| counts[x.index()] += 1);
+        counts
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -574,9 +596,7 @@ impl Function {
             self.state = State::Inline(Some((index, ty)));
             return false;
         }
-        if size <= if called { SMALL } else { self.most(f, calls) }
-            || self.recursive && !fixed && single && f.code.len() <= SMALL
-        {
+        if size <= if called { SMALL } else { self.most(f, calls) } {
             self.state = State::Inline(None);
             return called;
         }
@@ -1127,18 +1147,6 @@ impl Writer {
         }
         if op == Bin::To {
             return self.number(a);
-        }
-        // A bounded offset may leave all high bits of a base unchanged.
-        if op == Bin::Shr
-            && let Some(shift @ 1..64) = self.number(b)
-            && self.ssa.repr[a.index()] == Repr::WORD
-            && let Some(Inst::Binary(Bin::Add, x, y)) = self.ssa.definition(a)
-            && let Some((offset, base)) = self.parts(x, y)
-            && let bits @ 0..64 = self.bits(offset)
-            && let Some(max) = base.cast_unsigned().checked_add((1_u64 << bits) - 1)
-            && base.cast_unsigned() >> shift == max >> shift
-        {
-            return Some((max >> shift).cast_signed());
         }
         let x = self.word(a)?;
         if op == Bin::Mul && x == 0 {

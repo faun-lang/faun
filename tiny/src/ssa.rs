@@ -325,28 +325,48 @@ impl Ssa {
             .unwrap_or_else(|| Val::new(self.repr.len()))
     }
 
+    /// Read other values instead. Each keeps its definition.
+    pub(crate) fn rename(&mut self, to: impl Fn(Val) -> Val) {
+        for (_, inst) in &mut self.code {
+            inst.rename(&to);
+        }
+        for v in &mut self.operands {
+            *v = to(*v);
+        }
+        for (status, field) in &mut self.absent {
+            (*status, *field) = (to(*status), to(*field));
+        }
+        for block in &mut self.blocks {
+            if let End::Branch(v, ..) = &mut block.end {
+                *v = to(*v);
+            }
+        }
+    }
+
+    /// Point jumps past the block `last` as many blocks further.
+    pub(crate) fn move_targets(&mut self, last: usize, count: usize) {
+        for block in &mut self.blocks {
+            block.end.each_target(|to| {
+                if to.index() > last {
+                    *to = BlockId::new(to.index() + count);
+                }
+            });
+        }
+    }
+
     /// Make room for an instruction at `at` in block `i`. Return the value it defines.
     /// Later values are numbered after it.
     pub(crate) fn make_room(&mut self, i: usize, at: usize) -> Val {
         let x = self.next_value(i, at);
         let moved = |v: Val| if v != Val::NONE && v >= x { v + 1 } else { v };
-        for v in &mut self.operands {
-            *v = moved(*v);
-        }
-        for (status, field) in &mut self.absent {
-            (*status, *field) = (moved(*status), moved(*field));
-        }
+        self.rename(moved);
         for t in &mut self.tested {
             t.v = moved(t.v);
         }
-        for (v, inst) in &mut self.code {
+        for (v, _) in &mut self.code {
             *v = moved(*v);
-            inst.rename(moved);
         }
         for (b, block) in self.blocks.iter_mut().enumerate() {
-            if let End::Branch(v, ..) = &mut block.end {
-                *v = moved(*v);
-            }
             if block.params.start >= narrow(x.index()) {
                 block.params.start += 1;
                 block.params.end += 1;
@@ -382,8 +402,7 @@ impl Ssa {
     }
 
     fn producer(&self, v: Val) -> Option<(Host, &[Val])> {
-        let at = self.code.binary_search_by_key(&v, |c| c.0).ok()?;
-        let Inst::Host(op, args) = self.code[at].1 else {
+        let Inst::Host(op, args) = self.earlier(v)? else {
             return None;
         };
         Some((op, self.args(args)))

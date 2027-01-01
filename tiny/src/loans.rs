@@ -305,8 +305,7 @@ impl Loans {
                 let Inst::Read(_, at, _) = c.1 else {
                     return false;
                 };
-                let at = ssa.code.binary_search_by_key(&at, |c| c.0);
-                at.is_ok_and(|at| matches!(ssa.code[at].1, Inst::Num(_)))
+                matches!(ssa.earlier(at), Some(Inst::Num(_)))
             };
             let mut parts = ssa.code[split..].iter().filter(|c| part(c));
             if parts.all(|c| taken(c) && !fixed(c)) {
@@ -722,8 +721,6 @@ fn descends(ssa: &Ssa, id: usize) -> u64 {
 /// Whether `x` comes out of a list or record, or from before its block.
 fn reads(ssa: &Ssa, x: Val) -> bool {
     use Inst::{Field, Literal, Num, Read};
-    let Ok(at) = ssa.code.binary_search_by_key(&x, |c| c.0) else {
-        return true;
-    };
-    matches!(ssa.code[at].1, Field(..) | Read(..) | Literal(..) | Num(_))
+    ssa.earlier(x)
+        .is_none_or(|inst| matches!(inst, Field(..) | Read(..) | Literal(..) | Num(_)))
 }

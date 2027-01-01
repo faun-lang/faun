@@ -335,18 +335,10 @@ impl Builder {
         let ssa = &mut self.ssa;
         let to = |v: Val| to.get(v.index()).copied().unwrap_or(v);
         ssa.repr = order.iter().map(|&old| ssa.repr[old]).collect();
-        for (v, inst) in &mut ssa.code {
-            *v = to(*v);
-            inst.rename(to);
-        }
-        for v in &mut ssa.operands {
+        for (v, _) in &mut ssa.code {
             *v = to(*v);
         }
-        for block in &mut ssa.blocks {
-            if let End::Branch(test, ..) = &mut block.end {
-                *test = to(*test);
-            }
-        }
+        ssa.rename(to);
         for (v, _) in &mut self.open {
             *v = to(*v);
         }
