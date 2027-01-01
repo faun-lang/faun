@@ -277,12 +277,17 @@ fn hex_text(bytes) {
 fn split_text(text, separator) {
     from = text + 8;
     end = from + load(text);
-    parts = array(load(text) + 1, 8);
+    parts = array(5, 8);
     count = 0;
     while 1 {
         at = find(from, end, separator);
+        part = copy_range(from, at - from, 1);
+        if count * 8 + 32 > load(parts - 16) {
+            store(parts, count);
+            parts = move_items(parts, 1, 8);
+        }
         count = count + 1;
-        store(parts + 8 * count, copy_range(from, at - from, 1));
+        store(parts + 8 * count, part);
         if at == end { break; }
         from = at + load(separator);
     }
@@ -293,10 +298,12 @@ fn split_text(text, separator) {
 # The place of the text, or the end if it isn't there or is empty.
 fn find(at, end, text) {
     n = load(text);
+    first = load8(text + 8);
+    if n == 1 { return find_byte(at, end, first); }
     if !n | (n > end - at) { return end; }
     last = end - n + 1;
     while 1 {
-        at = find_byte(at, last, load8(text + 8));
+        at = find_byte(at, last, first);
         if at == last { return end; }
         i = 1;
         while i < n {
@@ -308,44 +315,34 @@ fn find(at, end, text) {
     }
 }
 
-# Look at eight bytes at a time, at the end with some of those before. Subtracting
-# one borrows from the high bit of the first byte that is zero.
+# These two look at eight bytes at a time, and can read up to seven after the
+# end. Subtracting one borrows from the high bit of the first byte that is zero.
 fn find_byte(at, end, byte) {
-    if end - at < 8 {
-        while at < end {
-            if load8(at) == byte { break; }
-            at = at + 1;
-        }
-        return at;
-    }
-    last = end - 8;
     bytes = byte * 0x0101010101010101;
-    while 1 {
+    while at < end {
         word = load(at) ^ bytes;
         found = (word - 0x0101010101010101) & ~word & 0x8080808080808080;
-        if found { return at + (ctz(found) >> 3); }
-        if at == last { return end; }
+        if found {
+            at = at + (ctz(found) >> 3);
+            break;
+        }
         at = at + 8;
-        if at > last { at = last; }
     }
+    if at > end { return end; }
+    return at;
 }
 
 fn skip_ascii(at, end) {
-    if end - at < 8 {
-        while at < end {
-            if load8(at) >= 128 { break; }
-            at = at + 1;
-        }
-        return at;
-    }
-    last = end - 8;
-    while 1 {
+    while at < end {
         found = load(at) & 0x8080808080808080;
-        if found { return at + (ctz(found) >> 3); }
-        if at == last { return end; }
+        if found {
+            at = at + (ctz(found) >> 3);
+            break;
+        }
         at = at + 8;
-        if at > last { at = last; }
     }
+    if at > end { return end; }
+    return at;
 }
 
 # The leading byte sets the length. The second rules out overlong

@@ -1,0 +1,14 @@
+# Split a text into more parts than the first list has room for.
+main!(host) -> (
+  line = List.range(300).map(|i| "${i}").join(",")
+  parts = line.split(",")
+  last = parts.get(299).ok_or("none")
+  host.println!("${parts.size()} ${last} ${parts.map(.size()).sum()}")
+  [("", ","), (",", ","), ("a--b---c", "--"), ("naïve café", "é"), ("12345678,90", ","),
+    ("abc", "abcd"), ("abcdefgh", "h")].each!(|(text, separator)|
+    host.println!("${text.split(separator)}")
+  )
+  sizes = List.range(20).map(|n| "x".repeat(n).split("x").size())
+  host.println!("${sizes}")
+  host.exit!(0)
+)
