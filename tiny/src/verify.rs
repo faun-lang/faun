@@ -2864,6 +2864,13 @@ fn fold_a_list_as_the_recursive_calls_append_to_it() {
             .values()
             .any(|f| code(f).iter().any(|op| matches!(op, Inst::Store(..))))
     };
+    let two = include_str!("../tests/programs/fusion/several_folds.fn");
+    assert!(!stores(two));
+    assert!(!stores(&two.replace(" ${ps.size()}", "")));
+    assert!(stores(&two.replace(
+        "code = hash(ps)",
+        "code = if sum > 7 then hash(ps) else 1"
+    )));
     assert!(!stores(points));
     assert!(!stores(
         &points
