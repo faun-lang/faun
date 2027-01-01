@@ -2673,8 +2673,9 @@ fn calls_and_recursive_readers_agree_on_the_numbers_of_names() {
         let program = build("main.fn", text).unwrap();
         let main = &program.functions[&0];
         let calls = main
-            .code
+            .blocks
             .iter()
+            .flat_map(|b| &main.code[b.range()])
             .filter(|(v, op)| matches!(op, Inst::Call(..)) && main.ty(*v) == slot);
         assert_eq!(calls.count(), 2);
         assert!(program.functions.values().any(|f| f.arity() == 3
