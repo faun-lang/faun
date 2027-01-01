@@ -103,7 +103,10 @@ resume_task! : (Task(answer), answer) => Step(ask, answer)
 Step(ask, answer) : [
   Done(Bool, Wrapped),
   Paused(ask, Task(answer)),
+  GoOn({}, Task(answer)),
   Until(U64, Task(answer)),
+  Readable(U32, Task(answer)),
+  Writable(U32, Task(answer)),
 ]
 ```
 
@@ -135,8 +138,9 @@ until!(time) -> (
 ```
 
 In a task the body does not run. The task pauses with `Until(time, task)`, and `until!`
-returns what the loop resumes it with. Only a target's package can declare a request.
-Sleeping is one, and the other waits use `pause_task!`.
+returns what the loop resumes it with. A request that is passed a handle has its number
+in `Step`, since the task keeps the handle. Only a target's package can declare one.
+Some waits are not requests yet and use `pause_task!`.
 
 The Barb pass [pausing.rs](../src/barb/src/pausing.rs) splits a function at each call that
 can pause. The rest of the function becomes a value, with a tag for the place and the

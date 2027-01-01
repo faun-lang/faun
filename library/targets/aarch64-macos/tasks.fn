@@ -24,6 +24,7 @@ import calls {
   outcome,
   is_passing,
   Handle,
+  Stream,
   Queue,
   number,
   input,
@@ -493,7 +494,14 @@ waited(_) -> Ok({})
 
 # The same, for what goes on alike without a task.
 may_go_on! : {} => Result({}, [Stopped])
-may_go_on!(_) -> or_alone!(take_turn!({}), |_| {})
+may_go_on!(_) -> unless_told(go_on!({}))
+
+go_on! : {} => Answer where Waits(GoOn)
+go_on!(_) -> Fine
+
+unless_told : Answer -> Result({}, [Stopped])
+unless_told(Stop) -> Error(Stopped)
+unless_told(_) -> Ok({})
 
 # Does by itself what a task would wait for others to have done.
 or_alone! : (Result({}, [Alone, Stopped]), {} => {}) => Result({}, [Stopped])
@@ -524,15 +532,12 @@ sleep_for!(duration) ->
 
 # Waits until the monotonic clock reads a time.
 sleep_until! : U64 => Result({}, [Stopped])
-sleep_until!(time) -> until!(time) is (
-  Stop then Error(Stopped)
-  _ then Ok({})
-)
+sleep_until!(time) -> unless_told(until!(time))
 
 until! : U64 => Answer where Waits(Until)
 until!(time) -> (
   sleeping!(time)
-  Go(Fired)
+  Fine
 )
 
 # If something ends the sleep early, sleeps again until the same time.
@@ -555,17 +560,23 @@ tell!(note) -> (
 # Waits until there may be something to read. Try to first, with an operation that does
 # not wait: what was ready before and was not tried is not told again.
 wait_readable! : Handle => Result({}, [Stopped])
-wait_readable!(handle) -> or_alone!(wait_for!(Ready(number(handle), 1)), |_| (
+wait_readable!(handle) -> unless_told(readable!(handle))
+
+readable! : Handle => Answer where Waits(Readable)
+readable!(handle) -> (
   handle.wait_readable!()
-  {}
-))
+  Fine
+)
 
 # Waits until there may be room to write, as `wait_readable!` does.
 wait_writable! : Handle => Result({}, [Stopped])
-wait_writable!(handle) -> or_alone!(wait_for!(Ready(number(handle), 4)), |_| (
+wait_writable!(handle) -> unless_told(writable!(handle))
+
+writable! : Handle => Answer where Waits(Writable)
+writable!(handle) -> (
   handle.wait_writable!()
-  {}
-))
+  Fine
+)
 
 # Waits in a task for more to read from a stream than was read, or only for a turn where
 # there may be more.
@@ -591,10 +602,13 @@ forget_numbers!(_) -> tell!(Moved)
 
 # Waits for something to read from standard input, once it was found to have nothing.
 wait_for_input! : {} => Result({}, [Stopped])
-wait_for_input!(_) -> or_alone!(wait_for!(Ready(0, 1)), |_| (
-  input.wait_readable!()
-  {}
-))
+wait_for_input!(_) -> unless_told(stream_readable!(input))
+
+stream_readable! : Stream => Answer where Waits(Readable)
+stream_readable!(stream) -> (
+  stream.wait_readable!()
+  Fine
+)
 
 # ---- What a test answers in the system's place
 
@@ -789,6 +803,12 @@ running!(queue, world, id, Done(ends, result)) ->
   else resumed!(queue, ended!(world, id, ends, result))
 running!(queue, world, id, Until(time, task)) ->
   awaiting!(queue, world, id, task, Time(time), True)
+running!(queue, world, id, Readable(number, task)) ->
+  awaiting!(queue, world, id, task, Ready(number.to_nat(), 1), False)
+running!(queue, world, id, Writable(number, task)) ->
+  awaiting!(queue, world, id, task, Ready(number.to_nat(), 4), False)
+running!(queue, world, id, GoOn(_, task)) ->
+  heeding!(queue, world, id, task, Waits(Turn))
 running!(queue, world, id, Paused(ask, task)) -> ask is (
   Await(wait, heeds) then awaiting!(queue, world, id, task, wait, heeds)
   TakeState(at, heeds) if heeds then heeding!(queue, world, id, task, TakesAfterTurn(at))

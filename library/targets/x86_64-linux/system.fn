@@ -268,7 +268,11 @@ Task(answer) : [Task(answer)]
 Step(ask, answer) : [
   Done(Bool, Wrapped),
   Paused(ask, Task(answer)),
+  GoOn({}, Task(answer)),
   Until(U64, Task(answer)),
+  # These have the number of the handle that they wait for.
+  Readable(U32, Task(answer)),
+  Writable(U32, Task(answer)),
 ]
 
 start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)

@@ -6,7 +6,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::sites::{At, Site, Sites};
-use super::{Routines, constructors, has_no_values, only, stored};
+use super::{Lent, Routines, constructors, has_no_values, only, stored};
 use crate::constructor;
 use crate::walk;
 use crate::{Arm, Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
@@ -382,12 +382,20 @@ impl States<'_> {
         next: Atom,
     ) -> Atom {
         if let Some(request) = self.routines.request(callee) {
-            if Some(callee) == self.routines.pause {
-                args.truncate(1);
-            }
-            args.push(next);
-            let step = stored(program, &args);
-            return scope.push(program, Expr::Con(request, step));
+            let fields = request.fields.iter().zip(args);
+            let mut step: Vec<Atom> = fields
+                .map(|(lent, arg)| match *lent {
+                    Lent::Whole => arg,
+                    Lent::Field(ctor) => {
+                        let field = Atom::at(scope.level());
+                        let body = only(program, Expr::Atom(field));
+                        scope.match_(program, arg, &[Arm { ctor, body }])
+                    }
+                })
+                .collect();
+            step.push(next);
+            let step = stored(program, &step);
+            return scope.push(program, Expr::Con(request.ctor, step));
         }
         args.push(if never_returns(program, callee) {
             let end = self.next(callee.index()).end;
