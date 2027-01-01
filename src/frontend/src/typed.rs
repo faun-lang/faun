@@ -72,6 +72,13 @@ pub enum ArithmeticOperator {
 }
 
 impl Program {
+    /// The request that the target names for each function that is one.
+    pub(crate) fn requests(&self) -> HashMap<Symbol, Symbol> {
+        let functions = self.functions.iter();
+        let requests = functions.filter_map(|each| Some((each.name, each.request()?)));
+        requests.collect()
+    }
+
     pub(crate) fn extend(&mut self, next: Self) {
         self.functions.extend(next.functions);
         self.data.extend(next.data);
@@ -109,6 +116,8 @@ pub struct WrittenSignature {
     /// Where each parameter's type is written. Empty if an alias stands for the
     /// whole function type.
     pub parameters: Vec<Span>,
+    /// The request in `where Waits(Request)`, if the function has a body.
+    pub request: Option<Symbol>,
 }
 
 impl WrittenSignature {
@@ -119,11 +128,19 @@ impl WrittenSignature {
         Some(Self {
             span: signature.span,
             parameters: parameters.clone(),
+            request: signature.marks.request,
         })
     }
 }
 
 impl Function {
+    fn request(&self) -> Option<Symbol> {
+        match &self.definition {
+            Definition::External(routine) => routine.marks.request,
+            Definition::Body(_) => self.signature.as_ref()?.request,
+        }
+    }
+
     pub(crate) fn clauses(&self) -> &[Clause] {
         match &self.definition {
             Definition::Body(clauses) => clauses,

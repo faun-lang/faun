@@ -100,7 +100,11 @@ pause_task! : (ask, answer) => answer
 # Resumes a paused task, and returns when it pauses again or ends.
 resume_task! : (Task(answer), answer) => Step(ask, answer)
 
-Step(ask, answer) : [Done(Bool, Wrapped), Paused(ask, Task(answer))]
+Step(ask, answer) : [
+  Done(Bool, Wrapped),
+  Paused(ask, Task(answer)),
+  Until(U64, Task(answer)),
+]
 ```
 
 The rest is a Faun library, [tasks.fn](../library/targets/x86_64-linux/tasks.fn). It
@@ -118,6 +122,21 @@ read_some!(TcpStream(socket), count) -> wait_unread!(socket) is (
   Ok(_) then receive_in_turn!(socket, count)
 )
 ```
+
+A function that waits can also be a request. Its type names a constructor of `Step`, and
+its body is for calls where no task is running:
+
+```ruby ignore
+until! : U64 => Answer where Waits(Until)
+until!(time) -> (
+  sleeping!(time)
+  Go(Fired)
+)
+```
+
+In a task the body does not run. The task pauses with `Until(time, task)`, and `until!`
+returns what the loop resumes it with. Only a target's package can declare a request.
+Sleeping is one, and the other waits use `pause_task!`.
 
 The Barb pass [pausing.rs](../src/barb/src/pausing.rs) splits a function at each call that
 can pause. The rest of the function becomes a value, with a tag for the place and the

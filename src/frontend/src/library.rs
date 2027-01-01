@@ -233,6 +233,7 @@ impl Library {
             host,
             warnings: Warnings::default(),
             discarded: Vec::new(),
+            requests: rustc_hash::FxHashMap::default(),
         };
         Ok(ResolvedProgram { program, context })
     }

@@ -1,6 +1,5 @@
 import shared.types {Instant.*}
 import system {clock!}
-import calls {sleep!, outcome, is_passing}
 import tasks {
   clock_now!,
   sleep_until!: task_sleep_until!,
@@ -10,13 +9,10 @@ import tasks {
 
 export {WallClock.*, MonotonicClock.*}
 
-# The numbers of the clocks, which are the same on every system here. Each clock
+# The number of the clock, which is the same on every system here. Each clock
 # counts nanoseconds.
 wall : Nat
 wall = 0
-
-monotonic : Nat
-monotonic = 1
 
 # A clock for reading the date and time of day. System and network
 # adjustments can move it backwards. Use `MonotonicClock` to measure elapsed
@@ -47,14 +43,7 @@ MonotonicClock : [MonotonicClock].(
   # Waits until the deadline. Returns immediately if it has passed and may
   # wake later than requested. Fails with `Stopped` where the task was told to stop.
   sleep_until! : (MonotonicClock, Instant) => Result({}, [Stopped])
-  sleep_until!(_, Instant(deadline)) -> task_sleep_until!(deadline) is (
-    Ok(_) then Ok({})
-    Error(Stopped) then Error(Stopped)
-    Error(Alone) then (
-      sleeping!(deadline)
-      Ok({})
-    )
-  )
+  sleep_until!(_, Instant(deadline)) -> task_sleep_until!(deadline)
 
   # Waits at least the given duration. Returns immediately for zero or a
   # negative duration.
@@ -70,12 +59,3 @@ MonotonicClock : [MonotonicClock].(
   finish_within! : (MonotonicClock, Duration, {} => Result(a, _)) => Result(a, _)
   finish_within!(_, limit, work!) -> finished!(limit, work!)
 )
-
-# Sleeps until the monotonic clock reaches `deadline`. If something ends the
-# sleep early, sleeps again until the same deadline, which adds no time.
-sleeping! : U64 => {}
-sleeping!(deadline) -> woke!(deadline, outcome(sleep!(monotonic, deadline)))
-
-woke! : (U64, Result(Nat, Nat)) => {}
-woke!(deadline, Error(code)) if is_passing(code) then sleeping!(deadline)
-woke!(_, _) -> {}

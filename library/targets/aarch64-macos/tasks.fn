@@ -20,6 +20,9 @@ import system {
   exit!: system_exit!,
 }
 import calls {
+  sleep!,
+  outcome,
+  is_passing,
   Handle,
   Queue,
   number,
@@ -516,11 +519,28 @@ clock_now! : {} => U64
 clock_now!(_) -> if is_tried!({}) then 0 else clock!(1)
 
 sleep_for! : Duration => Result({}, [Alone, Stopped])
-sleep_for!(duration) -> sleep_until!(clock_now!({}) + nanoseconds(duration))
+sleep_for!(duration) ->
+  wait_unless_told!(Time(clock_now!({}) + nanoseconds(duration)))
 
-# Waits in a task until the monotonic clock reads a time.
-sleep_until! : U64 => Result({}, [Alone, Stopped])
-sleep_until!(time) -> wait_unless_told!(Time(time))
+# Waits until the monotonic clock reads a time.
+sleep_until! : U64 => Result({}, [Stopped])
+sleep_until!(time) -> until!(time) is (
+  Stop then Error(Stopped)
+  _ then Ok({})
+)
+
+until! : U64 => Answer where Waits(Until)
+until!(time) -> (
+  sleeping!(time)
+  Go(Fired)
+)
+
+# If something ends the sleep early, sleeps again until the same time.
+sleeping! : U64 => {}
+sleeping!(time) -> outcome(sleep!(1, time)) is (
+  Error(code) if is_passing(code) then sleeping!(time)
+  _ then {}
+)
 
 # Waits in a task for a request to stop the program.
 wait_for_stop! : {} => Result({}, [Alone, Stopped])
@@ -767,14 +787,10 @@ running! : (Queue, World, Nat, Asking) => (Rest, World)
 running!(queue, world, id, Done(ends, result)) ->
   if id == root then (Finished(result), world)
   else resumed!(queue, ended!(world, id, ends, result))
+running!(queue, world, id, Until(time, task)) ->
+  awaiting!(queue, world, id, task, Time(time), True)
 running!(queue, world, id, Paused(ask, task)) -> ask is (
-  Await(wait, heeds)
-    if heeds & is_told(world, id) then
-      running!(queue, counted!(world, id), id, resume_task!(task, Stop))
-    else (
-      (awaited, next) = awaited!(queue, world, id, wait)
-      resumed!(queue, waiting(next, id, task, Waits(awaited)))
-    )
+  Await(wait, heeds) then awaiting!(queue, world, id, task, wait, heeds)
   TakeState(at, heeds) if heeds then heeding!(queue, world, id, task, TakesAfterTurn(at))
     else (
       (state, next) = state_out(world, at)
@@ -879,6 +895,17 @@ counted!(world, id) -> (
   else {}
   with_checks(world, id, checks + 1)
 )
+
+# Lets the others go on until what a task waits for has happened. If `heeds`, a task that
+# was told to stop goes on at once.
+awaiting! : (Queue, World, Nat, Task(Answer), Wait, Bool) => (Rest, World)
+awaiting!(queue, world, id, task, wait, heeds)
+  if heeds & is_told(world, id) then
+    running!(queue, counted!(world, id), id, resume_task!(task, Stop))
+  else (
+    (awaited, next) = awaited!(queue, world, id, wait)
+    resumed!(queue, waiting(next, id, task, Waits(awaited)))
+  )
 
 # Goes on with a task that was not told to stop, or lets the others go on first.
 heeding! : (Queue, World, Nat, Task(Answer), Doing) => (Rest, World)

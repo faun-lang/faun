@@ -119,13 +119,18 @@ struct Search<'a> {
 }
 
 pub(super) fn find(program: &Program, routines: &Routines) -> Sites {
+    let mut classes = Classes((0..program.functions().len()).collect());
+    // Every request has the same type of answer, and so what follows is one type.
+    for pair in routines.requests.windows(2) {
+        classes.join(pair[0].0.index(), pair[1].0.index());
+    }
     let mut search = Search {
         program,
         routines,
         found: Sites {
             functions: routines.starts.clone(),
             all: HashMap::default(),
-            classes: Classes((0..program.functions().len()).collect()),
+            classes,
         },
         unread: routines.starts.clone(),
     };
@@ -176,7 +181,7 @@ impl Search<'_> {
     /// What a pause returns outside a task alone, where that is a constructor by itself.
     fn alone(&self, expr: ExprId, locals: &Locals) -> Option<CtorId> {
         match self.program.expr(expr) {
-            Expr::Call(callee, args) if callee == self.routines.pause => {
+            Expr::Call(callee, args) if Some(callee) == self.routines.pause => {
                 let alone = locals.literals[self.program.atoms(args)[1].0.index()]?;
                 match self.program.constant(alone).view() {
                     ConstantView::Constructor(alone) => Some(alone.constructor()),
@@ -195,7 +200,9 @@ impl Search<'_> {
                 if !has_no_values(program, program.function(callee).result) {
                     self.found.classes.join(within.node, callee.index());
                 }
-                if callee != self.routines.pause && !self.found.functions.contains(&callee) {
+                if self.routines.request(callee).is_none()
+                    && !self.found.functions.contains(&callee)
+                {
                     self.found.functions.push(callee);
                     self.unread.push(callee);
                 }
