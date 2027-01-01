@@ -26,6 +26,8 @@ pub(super) type Memory = (u8, i32);
 pub(crate) type Unit = u32;
 pub(super) const SPARE: u32 = 12;
 const PAIRED_DIVIDE: bool = false;
+/// Whether arithmetic compares its result with zero.
+const SETS_FLAGS: bool = false;
 /// With this many registers, few values need the scratch register.
 const PASSES_ON: bool = false;
 const VECTORS: bool = false;

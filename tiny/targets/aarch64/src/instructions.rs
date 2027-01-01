@@ -1,8 +1,8 @@
 //! Extra instructions for the shared word operations.
 use super::{Code, DOUBLES, Exact, Loc, Mask, PRIMITIVE, System, WORDS};
 use crate::encode::{
-    ADD, FRAME, HEAP, LINK, LOAD, LOAD_PAIR_BEFORE, MUL_HIGH_UNSIGNED, NOT_EQUAL, POP_PAIR,
-    PUSH_PAIR, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17, ZERO,
+    ADD, ANDS, FRAME, HEAP, LINK, LOAD, LOAD_ITEM, LOAD_PAIR_BEFORE, MUL_HIGH_UNSIGNED, NOT_EQUAL,
+    POP_PAIR, PUSH_PAIR, SHL, SHR, SP, SUB, SUBS, TO_DOUBLE, X0, X16, X17, ZERO,
 };
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, Val};
@@ -131,6 +131,27 @@ impl Code {
         self.op(0x6e20_8c00, 0, 0, 1); // cmeq .16b
         self.unary(0x4e08_0c00, 1, y); // dup .2d
         self.unary(0x3dc0_0000, 0, x); // ldr q
+    }
+    /// Set the flags for the bits that two words have in common.
+    pub(super) fn test_common(&mut self, a: Loc, b: Loc) {
+        self.apply(ANDS, ZERO, Self::source(a, X0), b);
+        self.bring(a, X0);
+    }
+    /// Compare the low 32 bits with all ones.
+    pub(super) fn test_ones(&mut self, a: Loc) {
+        self.unary(0x3100_0400, ZERO, Self::source(a, X0)); // cmn w, 1
+        self.bring(a, X0);
+    }
+    pub(super) fn load_word(&mut self, to: u8, list: Loc, index: Loc, offset: i32) {
+        let base = Self::source(list, X0);
+        if offset == 0 {
+            self.op(LOAD_ITEM, to, base, Self::source(index, X17));
+            self.bring(index, X17);
+        } else {
+            self.memory(LOAD, to, X17, offset);
+            self.item_address(base, index, 8, X17);
+        }
+        self.bring(list, X0);
     }
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let x = Self::source(a, X0);

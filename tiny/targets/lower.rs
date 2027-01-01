@@ -270,6 +270,7 @@ impl<'a> Parser<'a> {
             ("is_small", [x]) => self.is_small(*x, Bin::Lt),
             ("is_large", [x]) => self.is_small(*x, Bin::Ge),
             ("digits_of", [x]) => self.digits_of(*x),
+            ("slt", [a, b]) if *a > HEAP_SLOT => self.emit(Op::Above, *b, *a, 0),
             ("slt", [a, b]) => self.emit(Op::Signed, *a, *b, 0),
             _ => {
                 self.check_arity(name, args.len());
@@ -387,6 +388,14 @@ impl<'a> Parser<'a> {
             (Bin::Sub, Some(n)) => (Bin::Add, self.constant(n.wrapping_neg())),
             _ => (op, b),
         };
+        if op == Bin::Add
+            && let Some(more) = self.literal(b)
+            && let (x, n) = self.address(a)
+            && x != a
+        {
+            let sum = self.constant(more.wrapping_add_signed(n.into()));
+            return self.emit(Op::Binary(op), x, sum, 0);
+        }
         self.emit(Op::Binary(op), a, b, 0)
     }
     fn block(&mut self) {
@@ -579,6 +588,9 @@ impl<'a> Parser<'a> {
             self.body(name);
             eliminate(&mut self.code, &self.literals);
             self.rotate();
+            compare_counts(&mut self.code, &self.literals);
+            combine(&mut self.code, &self.literals);
+            shorten(&mut self.code, &self.literals);
             let slots = assign(&mut self.code);
             let heap = self
                 .code
@@ -680,12 +692,14 @@ fn inverse(op: Bin) -> Bin {
 }
 
 const fn comparison(op: Op) -> bool {
-    matches!(op, Op::Signed) || matches!(op, Op::Binary(bin) if bin.compares())
+    matches!(op, Op::Signed | Op::Above) || matches!(op, Op::Binary(bin) if bin.compares())
 }
 
 impl Step {
     const fn branch(self) -> bool {
-        self.1 == 0 && (matches!(self.0, Op::Jump | Op::Zero) || comparison(self.0))
+        self.1 == 0
+            && (matches!(self.0, Op::Jump | Op::Zero | Op::Bits(_) | Op::Ones(_))
+                || comparison(self.0))
     }
 }
 
@@ -711,6 +725,101 @@ fn eliminate(code: &mut Vec<Step>, literals: &[i64]) {
         }
         true
     });
+}
+
+/// Compare counts of references with all ones in 32 bits.
+fn compare_counts(code: &mut [Step], literals: &[i64]) {
+    for i in 0..code.len() {
+        let Step(op, 0, a, b, n) = code[i] else {
+            continue;
+        };
+        let any = match op {
+            Op::Binary(Bin::Eq) => true,
+            Op::Binary(Bin::Ne) => false,
+            _ => continue,
+        };
+        let short = |s: &Step| s.1 != a || s.0 == Op::Load(4);
+        let before = if a < 64 { &*code } else { &code[i - 1..i] };
+        if b > HEAP_SLOT
+            && literals[usize::from(b - HEAP_SLOT - 1)] == 0xffff_ffff
+            && before.iter().all(short)
+        {
+            code[i] = Step(Op::Ones(any), 0, a, 0, n);
+        }
+    }
+}
+
+/// Use one operation for a test of some bits, and for a word in a list. Only the next
+/// step reads the values that this leaves out.
+fn combine(code: &mut Vec<Step>, literals: &[i64]) {
+    let is =
+        |v: u8, number: i64| v > HEAP_SLOT && literals[usize::from(v - HEAP_SLOT - 1)] == number;
+    let passed = |v: u8, to: u8| v == to && (64..HEAP_SLOT).contains(&v);
+    for i in 1..code.len() {
+        let Step(op, to, a, b, n) = code[i];
+        let Step(before, from, left, right, _) = code[i - 1];
+        let skip = Step(Op::Jump, 0, 0, 0, index(i));
+        let test = match op {
+            Op::Zero => Some(true),
+            Op::Binary(Bin::Ne) if is(b, 0) => Some(true),
+            Op::Binary(Bin::Eq) if is(b, 0) => Some(false),
+            _ => None,
+        };
+        if let Some(any) = test
+            && to == 0
+            && before == Op::Binary(Bin::And)
+            && passed(from, a)
+        {
+            code[i] = Step(Op::Bits(any), 0, left, right, n);
+            code[i - 1] = skip;
+        } else if op == Op::Load(8)
+            && before == Op::Binary(Bin::Add)
+            && passed(from, a)
+            && let Some(Step(Op::Binary(Bin::Shl), scaled, item, by, _)) =
+                i.checked_sub(2).map(|i| code[i])
+            && passed(scaled, right)
+            && is(by, 3)
+        {
+            code[i] = Step(Op::Item, to, left, item, n);
+            code[i - 1] = skip;
+            code[i - 2] = Step(Op::Jump, 0, 0, 0, index(i - 1));
+        }
+    }
+    eliminate(code, literals);
+}
+
+/// Jump straight to where a chain of jumps ends, and never over another jump.
+fn shorten(code: &mut Vec<Step>, literals: &[i64]) {
+    for i in 0..code.len() {
+        if let Some(&Step(Op::Jump, 0, .., to)) = code.get(i + 1)
+            && code[i].branch()
+            && code[i].4 == index(i + 2)
+            && let Some((op, b)) = opposite(code[i])
+            && !code.iter().any(|s| s.branch() && s.4 == index(i + 1))
+        {
+            code[i] = Step(op, 0, code[i].2, b, to);
+            code[i + 1].4 = index(i + 2);
+        }
+        for _ in 0..8 {
+            if code[i].branch()
+                && let Step(Op::Jump, .., to) = code[usize::try_from(code[i].4).unwrap()]
+            {
+                code[i].4 = to;
+            }
+        }
+    }
+    eliminate(code, literals);
+}
+
+/// The test that jumps when this one doesn't.
+fn opposite(Step(op, _, a, b, _): Step) -> Option<(Op, u8)> {
+    Some(match op {
+        Op::Zero => (Op::Bits(false), a),
+        Op::Bits(any) => (Op::Bits(!any), b),
+        Op::Ones(all) => (Op::Ones(!all), 0),
+        Op::Binary(op) => (Op::Binary(inverse(op)), b),
+        _ => return None,
+    })
 }
 
 const fn bit(v: u8) -> u128 {

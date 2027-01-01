@@ -3,7 +3,7 @@
 use super::x86::{LEA, LOAD, R14, RAX, RBP, RDX, RSP, Rm};
 use super::{Bin, Code, DOUBLES, Exact, Loc, Mask, Val, WORDS};
 use crate::runtime::{Callee, Op};
-use faun_tiny::ssa::narrow;
+use faun_tiny::ssa::{narrow, wide};
 
 impl Code {
     /// The registers that an operation changes besides its result.
@@ -90,6 +90,35 @@ impl Code {
     }
     pub(super) fn stack_address(&mut self, r: u8, bytes: i32) {
         self.op(LEA, r, Rm::Mem(RBP, -bytes));
+    }
+    /// Set the flags for the bits that two words have in common.
+    pub(super) fn test_common(&mut self, a: Loc, b: Loc) {
+        let x = Self::source(a, RAX);
+        let constant = match b {
+            Loc::Num(n) => Some(n.into()),
+            Loc::Wide(i) => Some(self.homes.wide[wide(i)]),
+            _ => None,
+        };
+        if let Some(bits) = constant.and_then(|n| u32::try_from(n).ok()) {
+            self.put(bits.to_le_bytes());
+            self.encode(0x40, 0xf7, 0, Rm::Reg(x));
+        } else {
+            let y = Self::source(b, R14);
+            self.op(0x85, y, Rm::Reg(x));
+            self.bring(b, R14);
+        }
+        self.bring(a, RAX);
+    }
+    /// Compare the low 32 bits with all ones.
+    pub(super) fn test_ones(&mut self, a: Loc) {
+        self.sized_group(0x40, 7, Rm::Reg(Self::source(a, RAX)), -1);
+        self.bring(a, RAX);
+    }
+    pub(super) fn load_word(&mut self, to: u8, list: Loc, index: Loc, offset: i32) {
+        let [base, item] = [Self::source(list, RAX), Self::source(index, R14)];
+        self.op(LOAD, to, Rm::Index(base, item, 8, offset));
+        self.bring(index, R14);
+        self.bring(list, RAX);
     }
     pub(super) fn compute(&mut self, op: Op, out: u8, a: Loc, b: Loc) {
         let dest = Loc::Reg(out);

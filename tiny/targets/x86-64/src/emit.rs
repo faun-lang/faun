@@ -32,6 +32,8 @@ type Memory = Rm;
 pub(crate) type Unit = u8;
 pub(super) const SPARE: u32 = 8;
 const PAIRED_DIVIDE: bool = true;
+/// Whether arithmetic compares its result with zero.
+const SETS_FLAGS: bool = true;
 /// Whether the scratch register can pass a value on to the next instruction.
 const PASSES_ON: bool = true;
 const VECTORS: bool = true;

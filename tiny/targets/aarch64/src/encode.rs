@@ -62,6 +62,8 @@ pub(super) const fn shifted_right_signed(op: u32, n: u32) -> u32 {
 /// Memory operations, with the size of the operand as a power of two in the
 /// two highest bits.
 pub(super) const LOAD: u32 = 0xf940_0000;
+/// The word at a base plus eight times an index.
+pub(super) const LOAD_ITEM: u32 = 0xf860_7800;
 pub(super) const STORE: u32 = 0xf900_0000;
 pub(super) const LOAD_HALF: u32 = 0xb940_0000;
 pub(super) const LOAD_SHORT: u32 = 0x7940_0000;

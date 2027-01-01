@@ -1656,6 +1656,10 @@ same slot if they never need it at the same time. Helpers can use
 the argument registers for values that die before the next call.
 A fatal error ends the path, so no value needs saving across it.
 A loop repeats a short test at its end, which saves a jump each time around.
+One operation loads a word at an index, and one tests some bits of a word and jumps.
+On x86-64, a test for zero uses the flags that the arithmetic before it has set. All
+of this happens when Cargo builds the compiler, so it adds nothing to the build time
+of a Faun program.
 Then the [emitter encodes](targets/primitives.rs) these
 [operations](targets/runtime/steps.rs) for each target. Helpers and Faun functions
 use the [same operators](src/binary.rs), argument moves, result registers
