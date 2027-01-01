@@ -88,6 +88,8 @@ pub(super) const MUL_DOUBLE: u32 = 0x1e60_0800;
 pub(super) const DIV_DOUBLE: u32 = 0x1e60_1800;
 pub(super) const COMPARE_DOUBLE: u32 = 0x1e60_2000;
 /// With one operand.
+pub(super) const MAX_DOUBLE: u32 = 0x1e60_4800;
+pub(super) const MIN_NUMBER: u32 = 0x1e60_7800;
 pub(super) const SQRT: u32 = 0x1e61_c000;
 pub(super) const FLOOR: u32 = 0x1e65_4000;
 pub(super) const TO_DOUBLE: u32 = 0x9e62_0000;

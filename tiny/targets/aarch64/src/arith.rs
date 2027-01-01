@@ -2,9 +2,9 @@
 //! function writes its last instruction first.
 use crate::emit::{Code, Insts};
 use crate::encode::{
-    ADD, ADD_DOUBLE, AND, COMPARE_DOUBLE, DIV, DIV_DOUBLE, DIV_UNSIGNED, EQUAL, LESS, MUL,
-    MUL_DOUBLE, NO_BORROW, OR, OVERFLOW, SHL, SHR, SQRT, SUB, SUB_DOUBLE, SUBS, TO_DOUBLE, WIDE,
-    X0, X16, X17, XOR, ZERO, shifted_right_signed,
+    ADD, ADD_DOUBLE, AND, COMPARE_DOUBLE, DIV, DIV_DOUBLE, DIV_UNSIGNED, EQUAL, LESS, MAX_DOUBLE,
+    MIN_NUMBER, MUL, MUL_DOUBLE, NO_BORROW, OR, OVERFLOW, SHL, SHR, SQRT, SUB, SUB_DOUBLE, SUBS,
+    TO_DOUBLE, WIDE, X0, X16, X17, XOR, ZERO, shifted_right_signed,
 };
 use crate::homes::Loc;
 use crate::runtime::Own;
@@ -244,6 +244,9 @@ impl Code {
             Bin::Mul => MUL_DOUBLE,
             Bin::Sub => SUB_DOUBLE,
             Bin::Div => DIV_DOUBLE,
+            // These order the zeros by their sign. Only the larger keeps NaN.
+            Bin::Min => MIN_NUMBER,
+            Bin::Max => MAX_DOUBLE,
             _ => {
                 self.unary(SQRT, out, self.double_source(a, 0));
                 return self.bring_double(a, 0);

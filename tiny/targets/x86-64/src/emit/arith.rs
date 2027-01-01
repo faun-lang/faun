@@ -519,6 +519,7 @@ impl Code {
             Bin::Mul => 0x59,
             Bin::Sub => 0x5c,
             Bin::Div => 0x5e,
+            Bin::Min | Bin::Max => return self.bound(op, a, b, home),
             _ => 0x51, // sqrt, with both operands the same
         };
         if matches!(op, Bin::Add | Bin::Mul) && (b == home || b == Loc::Double(out)) {
@@ -538,6 +539,28 @@ impl Code {
         self.sse(0xf2, opcode.into(), x, self.rm(right));
         self.copy(Loc::Double(x), a);
         self.copy(right, b);
+    }
+
+    /// The smaller or larger of a double and a constant other than -0.0 and NaN.
+    fn bound(&mut self, op: Bin, x: Loc, n: Loc, home: Loc) {
+        let out = Self::double(home, 0);
+        self.copy(home, Loc::Double(out));
+        // Both give the second operand if one of them is NaN or both are zeros.
+        if op == Bin::Min {
+            let left = Self::double(x, 0);
+            self.avx(false, 0xf2, (1, 0x5d), out, left, self.rm(n));
+            return self.copy(Loc::Double(left), x);
+        }
+        let right = Self::double_source(x);
+        let most = if n == Loc::Num(0) {
+            self.avx(false, 0xf2, (1, 0x58), out, 0, Rm::Reg(1)); // -0.0 + 0.0 is 0.0.
+            1
+        } else {
+            out
+        };
+        self.avx(false, 0xf2, (1, 0x5f), most, 0, self.rm(right));
+        self.copy(Loc::Double(0), n);
+        self.copy(right, x);
     }
 }
 
