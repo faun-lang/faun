@@ -525,6 +525,8 @@ impl Reader<'_> {
     fn sum(&mut self, value: ValueId) -> Option<Sum> {
         self.left = self.left.checked_sub(1)?;
         if let Some(number) = self.finder.definitions.number(value) {
+            // A sum reads the upper half of the words as negative numbers.
+            i64::try_from(number).ok()?;
             return self.finder.kept(WORDS.number(number));
         }
         if let Some(&tag) = self.finder.before.get(&value)

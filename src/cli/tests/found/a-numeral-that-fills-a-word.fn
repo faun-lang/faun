@@ -1,0 +1,22 @@
+# The sum is the same in every arm, and its numeral has the top bit of a word set.
+f : (List(Nat), Nat, Int, Nat, Nat) -> (Nat, Int)
+f(xs, a, b, sum, rounds) -> if a < 2 then (
+  (_, c) = if a >= xs.size() then (
+    (d, _) = if b <= 0 then (a, b) else (0, b)
+    if d == xs.size() then (0, b) else (d, sum.to_int())
+  ) else (a, b)
+  (18446744073709551615 + sum, 0 * c)
+) else (
+  if rounds == 0 then (sum, b) else f(xs, a, b % 8, 5, rounds - 1)
+)
+
+main!(host) -> (
+  xs = [0].keep(host.args!().size() - 2)
+  [0, 1267650600228229401496703205376].each!(|a| (
+    [0, -1267650600228229401496703205376].each!(|b| (
+      (sum, rest) = f(xs, a, b, 0, 3)
+      host.println!("${sum} ${rest}")
+    ))
+  ))
+  host.exit!(0)
+)
