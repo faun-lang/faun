@@ -11,30 +11,29 @@ pub(super) enum Size {
     Known(u32),
     /// One constructor reaches every use. Its field values start here.
     Record(u32),
+    /// A positive number that isn't greater.
     AtMost(u32),
-    /// A number that needs at most this many bits when present, without its sign.
-    Bits(u32),
+    /// A number that isn't greater when present, without its sign.
+    Most(u64),
     Unknown,
     /// A store at index -1 writes the length word.
     Header,
 }
-use Size::{AtMost, Bits, Header, Known, Open, Record, Unknown};
+use Size::{AtMost, Header, Known, Most, Open, Record, Unknown};
 
-/// The bits of a number below 2^57 after any number of steps that each add
-/// less than 2^8. It would take 2^49 steps to need more.
-const COUNT: u32 = 58;
-const STEP: u32 = 8;
+/// The most that a number below 2^57 can reach in any number of steps that each add
+/// less than 2^8. It would take 2^49 steps to get further.
+const COUNT: u64 = (1 << 58) - 1;
+
+/// The most that an index can be.
+const INDEX: Size = Most(Range::INDEX.max.cast_unsigned());
 
 impl Size {
-    const fn literal(n: i64) -> Self {
-        Self::of(64 - n.unsigned_abs().leading_zeros())
-    }
-
-    /// Any number with this many bits. Only a `COUNT` has exactly as many as one.
-    const fn of(bits: u32) -> Self {
-        match bits {
-            COUNT => Bits(COUNT + 1),
-            0..=61 => Bits(bits),
+    /// A number up to `n`. Only a `COUNT` has exactly that bound.
+    const fn of(n: u64) -> Self {
+        match n {
+            COUNT => Most(COUNT + 1),
+            0..=Range::MOST => Most(n),
             _ => Unknown,
         }
     }
@@ -42,69 +41,70 @@ impl Size {
     /// Any number of a type. Only small words have a bound.
     fn of_type(ty: Repr) -> Self {
         if ty.wraps() {
-            Self::of(Range::of(ty).bits())
+            Self::of(Range::of(ty).max.cast_unsigned())
         } else {
             Unknown
         }
     }
 
     /// Either of two numbers.
-    const fn one(bits: u32) -> Self {
-        if bits == COUNT {
-            Bits(COUNT)
-        } else {
-            Self::of(bits)
-        }
+    const fn one(n: u64) -> Self {
+        if n == COUNT { Most(n) } else { Self::of(n) }
     }
 
     /// Whether the sum is a step of a `COUNT`.
     fn steps(self, b: Self) -> bool {
-        self.bits().min(b.bits()) <= STEP && self.bits().max(b.bits()) <= COUNT
+        let most = self.most().max(b.most());
+        self.most().min(b.most()) < 1 << 8 && (most < 1 << 57 || most == COUNT)
     }
 
     fn result(self, op: Bin, b: Self) -> Self {
-        let least = self.bits().min(b.bits());
-        let most = self.bits().max(b.bits());
+        let least = self.most().min(b.most());
+        let most = self.most().max(b.most());
         match (op, b) {
-            (Bin::Div | Bin::Shr, _) if self.bits() > 61 => Unknown,
-            (Bin::Div, Known(n @ 2..)) => Self::of(self.bits().saturating_sub(n.ilog2())),
-            (Bin::Shr, Known(n @ 1..)) => Self::of(self.bits().saturating_sub(n)),
-            (Bin::Rem, Known(n @ 1..)) => Self::one(self.bits().min(Known(n - 1).bits())),
-            (Bin::Div | Bin::Shr | Bin::Rem, _) => Self::one(self.bits()),
+            (Bin::Rem, Known(n @ 1..) | AtMost(n)) => Self::one(self.most().min(u64::from(n) - 1)),
+            (Bin::Div | Bin::Shr, _) if !self.small() => Unknown,
+            (Bin::Div, Known(n @ 2..)) => Self::of(self.most() / u64::from(n)),
+            (Bin::Shr, Known(n @ 1..64)) => Self::of(self.most() >> n),
+            (Bin::Div | Bin::Shr | Bin::Rem, _) => Self::one(self.most()),
             (Bin::And, _) => Self::one(least),
             (Bin::Max, _) => Self::one(most),
-            (Bin::Xor | Bin::Or, _) => Self::of(most),
-            (Bin::Mul, _) => Self::of(self.bits() + b.bits()),
-            _ if most + 1 >= COUNT && self.steps(b) => Bits(COUNT),
-            _ => Self::of(most + 1),
+            // Bits that neither operand has stay clear.
+            (Bin::Xor | Bin::Or, _) => Self::of(u64::MAX.unbounded_shr(most.leading_zeros())),
+            (Bin::Mul, _) => Self::of(self.most().saturating_mul(b.most())),
+            _ if most == COUNT && self.steps(b) => Most(COUNT),
+            _ => Self::of(self.most().saturating_add(b.most())),
         }
     }
 
-    pub(super) const fn bits(self) -> u32 {
+    /// The most that a number can be, without its sign.
+    pub(super) fn most(self) -> u64 {
         match self {
-            Known(n) | AtMost(n) => 32 - n.leading_zeros(),
-            Bits(n) => n,
+            Known(n) | AtMost(n) => n.into(),
+            Most(n) => n,
             Header => 1,
-            _ => 64,
+            _ => u64::MAX,
         }
+    }
+
+    pub(super) fn small(self) -> bool {
+        self.most() <= Range::MOST
     }
 
     pub(super) fn below(self, n: i64) -> bool {
-        match self {
-            Known(a) | AtMost(a) => i64::from(a) < n,
-            Bits(bits) => (1_i64 << bits) <= n,
-            _ => false,
-        }
+        self != Header && self.small() && self.most().cast_signed() < n
     }
 
+    #[inline]
     fn join(&mut self, source: Self) -> bool {
+        if *self == source || source == Open {
+            return false;
+        }
         let next = match (*self, source) {
-            (Open, size) | (size, Open) => size,
-            (a, b) if a == b => a,
-            (Known(a) | AtMost(a), Known(b) | AtMost(b)) => AtMost(a.max(b)),
-            (Bits(_) | Header, b) | (b, Bits(_) | Header) if b.bits() < 64 => {
-                Bits(self.bits().max(source.bits()))
-            }
+            (Open, size) => size,
+            (Known(a @ 1..) | AtMost(a), Known(b @ 1..) | AtMost(b)) => AtMost(a.max(b)),
+            (Unknown, _) => Unknown,
+            (a, b) if a.small() && b.small() => Most(a.most().max(b.most())),
             _ => Unknown,
         };
         let changed = next != *self;
@@ -153,12 +153,12 @@ impl Source {
         match *self {
             Self::Value(x) => get(x),
             Self::Length(x) => match get(x) {
-                Unknown | Header => Bits(Range::INDEX.bits()),
+                Unknown | Header => INDEX,
                 n => n,
             },
             Self::Limit(x) => match get(x) {
                 Open => Open,
-                a if a.bits() <= 61 => Bits(a.bits()),
+                a if a.small() => Most(a.most()),
                 _ => Unknown,
             },
             Self::Width(op, a, b) => match (get(a), get(b)) {
@@ -168,7 +168,7 @@ impl Source {
             Self::Add(a, b) => get(a).combine(get(b), u32::checked_add),
             Self::Sub(a, b) => get(a).combine(get(b), u32::checked_sub),
             Self::Min(a, b) => match get(a).combine(get(b), min) {
-                Unknown => Size::one(get(a).bits().min(get(b).bits())),
+                Unknown => Size::one(get(a).most().min(get(b).most())),
                 size => size,
             },
             Self::Slice(x, from, n) => get(x)
@@ -205,19 +205,19 @@ impl Lengths {
 
     /// Bound the cost of very long call chains. Only a fixed point is safe.
     fn solve(&mut self) -> bool {
-        for _ in 0..32 {
+        for round in 0..32 {
             let mut changed = false;
             self.sources.retain(|(v, source)| {
                 let mut size = source.size(&self.sizes);
                 let steps = matches!(*source, Source::Width(Bin::Add, a, b)
                     if self.sizes[a.index()].steps(self.sizes[b.index()]));
                 let old = &mut self.sizes[v.index()];
-                // Don't count to 61 bits on a growing recurrence.
+                // Don't count all the way up on a growing recurrence.
                 if let Source::Width(Bin::Mul | Bin::Add, ..) = source
-                    && *old != Open
-                    && old.bits() < size.bits()
+                    && round > 1
+                    && old.most() < size.most()
                 {
-                    size = if steps { Bits(COUNT) } else { Unknown };
+                    size = if steps { Most(COUNT) } else { Unknown };
                 }
                 changed |= old.join(size);
                 *old != Unknown
@@ -233,7 +233,7 @@ impl Lengths {
     /// word in place of a natural must be a length or an index.
     fn natural(&mut self, target: Val, source: Val, ty: Repr) {
         if ty == Repr::WORD {
-            self.sizes[target.index()].join(Bits(Range::INDEX.bits()));
+            self.sizes[target.index()].join(INDEX);
         } else if ty.ty() != FAILED {
             self.sources.push((target, Source::Value(source)));
         }
@@ -333,6 +333,7 @@ impl Lengths {
                 self.operand(f, base, a),
                 self.operand(f, base, b),
             )),
+            (Bin::Rem, Repr::WORD, _) => Some(Source::Width(op, a + base, b + base)),
             (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
             // The bound leaves out the sign.
             (Bin::Add | Bin::Sub | Bin::Mul | Bin::Rem | Bin::Min | Bin::Max, Repr::INT, _) => {
@@ -395,12 +396,13 @@ impl Lengths {
     fn initial(&mut self, base: usize, ty: Repr, inst: Inst) -> Size {
         match inst {
             Inst::Num(-1) if ty != Repr::WORD => Header,
-            Inst::Num(n @ ..0) if ty == Repr::INT || ty == Repr::NUMERAL => Size::literal(n),
-            Inst::Host(Host::ArgSize, _) => Bits(Range::INDEX.bits()),
-            Inst::Binary(op @ (Bin::Rem | Bin::Shr), _, b) if ty == Repr::WORD => {
-                match (op, self.sizes[base + b.index()]) {
-                    (Bin::Rem, Known(n)) if n > 0 => Bits(32 - (n - 1).leading_zeros()),
-                    (Bin::Shr, Known(n @ 3..64)) => Bits(64 - n),
+            Inst::Num(n @ ..0) if ty == Repr::INT || ty == Repr::NUMERAL => {
+                Size::of(n.unsigned_abs())
+            }
+            Inst::Host(Host::ArgSize, _) => INDEX,
+            Inst::Binary(Bin::Shr, _, b) if ty == Repr::WORD => {
+                match self.sizes[base + b.index()] {
+                    Known(n @ 3..64) => Most(u64::MAX >> n),
                     _ => Unknown,
                 }
             }
@@ -459,7 +461,7 @@ impl Lengths {
                 if matches!(inst, Inst::Replace(..)) && (list.packed() || kind == NATS) {
                     self.rewrites.push((code + at, target));
                     if ty == Repr::NAT && at_most_index(f, at, index, x) {
-                        self.sizes[target.index()].join(Bits(Range::INDEX.bits()));
+                        self.sizes[target.index()].join(INDEX);
                         return;
                     }
                 }
@@ -485,7 +487,7 @@ impl Lengths {
             Inst::Host(Host::RepeatWord, args) => f.args(args)[0],
             Inst::Literal(start, end) => {
                 for &n in &f.literals[wide(start)..wide(end)] {
-                    slot.join(Size::literal(n));
+                    slot.join(Size::of(n.unsigned_abs()));
                 }
                 return;
             }
@@ -709,8 +711,8 @@ impl Functions {
         let mut lengths = Lengths::default();
         lengths.contents.templates.extend(types.templates());
         lengths.sizes.resize(count, Open);
-        lengths.sizes[count - FIELDS - 2..].fill(Bits(0));
-        lengths.sizes[count - 1] = Bits(Range::INDEX.bits());
+        lengths.sizes[count - FIELDS - 2..].fill(Most(0));
+        lengths.sizes[count - 1] = INDEX;
         for (id, entry) in self.table.iter().enumerate() {
             lengths.function(self, id, wide(entry.body));
         }
@@ -719,7 +721,7 @@ impl Functions {
                 let op = &mut self.all.all.code[i].1;
                 match (*op, lengths.sizes[source.index()]) {
                     (Inst::Length(_), Known(n)) => *op = Inst::Num(i64::from(n)),
-                    (Inst::Replace(to, at, x, field), Bits(_)) => {
+                    (Inst::Replace(to, at, x, field), Most(_)) => {
                         *op = Inst::Store(to, at, x, field);
                     }
                     _ => {}
@@ -728,8 +730,8 @@ impl Functions {
             let fields = &lengths.sizes[count - FIELDS - 2..count - 1];
             lengths
                 .contents
-                .widths
-                .extend(fields.iter().copied().map(Size::bits));
+                .most
+                .extend(fields.iter().copied().map(Size::most));
             self.share.contents = lengths.contents;
             self.out.fields = lengths.fields;
             self.out.bounds = lengths.sizes;

@@ -197,6 +197,12 @@ impl Homes {
         !self.ty(v).number() || self.ranges[v.index()].small()
     }
 
+    /// Whether a value is between zero and `most`.
+    pub(super) fn within(&self, v: Val, most: i64) -> bool {
+        let r = self.ranges[v.index()];
+        r.min >= 0 && r.max <= most
+    }
+
     /// The bounds of an operand of exact arithmetic.
     pub(super) fn range(&self, v: Val) -> Range {
         match self.ranges[v.index()] {
