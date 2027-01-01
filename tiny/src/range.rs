@@ -408,6 +408,7 @@ fn computed(
             stored.field(f.repr[x.index()], i.into())?.signed(ty)
         }
         Inst::Field(x, i) if open(x) => stored.field(f.repr[x.index()], wide(i))?.signed(ty),
+        Inst::Read(x, _, 1..) if !f.repr[x.index()].packed() => Range::of(ty),
         Inst::Field(x, _) | Inst::Read(x, _, _) if ty.number() || ty.pointer() => all[x.index()],
         Inst::Binary(Bin::To, a, _) if ty.number() || wrapped(a) => {
             all[a.index()].result(Bin::To, Range::ANY, natural || wrapped(a))

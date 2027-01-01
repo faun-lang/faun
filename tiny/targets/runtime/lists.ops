@@ -1,29 +1,26 @@
 fn equal_words(a, b, stride) {
     if load(a) != load(b) { return 0; }
-    return equal_bytes(a + 8, b + 8, load(a) * stride);
+    last = load(a) * stride;
+    at = 8;
+    while at < last {
+        if load(a + at) != load(b + at) { return 0; }
+        at = at + 8;
+    }
+    # The last word may overlap the one before, or the length, which is equal.
+    return load(a + last) == load(b + last);
 }
 
 fn equal_part(a, start, count, b, stride) {
     if count != load(b) { return 0; }
-    return equal_bytes(a + 8 + start * stride, b + 8, count * stride);
-}
-
-fn equal_bytes(a, b, bytes) {
-    if bytes >= 8 {
-        # The last word may overlap the one before.
-        last = bytes - 8;
-        at = 0;
-        while at < last {
-            if load(a + at) != load(b + at) { return 0; }
-            at = at + 8;
-        }
-        return load(a + last) == load(b + last);
+    a = a + start * stride;
+    at = count * stride;
+    while slt(7, at) {
+        if load(a + at) != load(b + at) { return 0; }
+        at = at - 8;
     }
-    while bytes {
-        bytes = bytes - 1;
-        if load8(a + bytes) != load8(b + bytes) { return 0; }
-    }
-    return 1;
+    if at == 0 { return 1; }
+    # What comes before these items differs.
+    return (load(a + at) ^ load(b + at)) >> (64 - at * 8) == 0;
 }
 
 # Equal large numbers can have different addresses.

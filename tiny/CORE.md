@@ -572,7 +572,9 @@ Maps and filters can share a loop with each other and a final sum.
 If a `flat_map` returns a fresh map of constant length, each inner loop
 fills its own slice of one array. The row allocation becomes the offset
 of that slice. On both little-endian targets a row that simply writes
-the eight bytes of a word from low to high takes one store.
+the eight bytes of a word from low to high takes one store. Likewise,
+a number made of four or eight neighbouring bytes of a list, lowest first,
+takes one read. That speeds up hashing text.
 
 Other rows are often new lists of a few items, maybe from either arm of a branch or
 from a helper, as in `slots.flat_map(filled)`. [flat.rs](src/inline/flat.rs) puts
@@ -857,6 +859,10 @@ If the loop reads a short constant list, each copy also has its item as a
 constant. For example, in `offsets.count(|(x, y)| test(x, y))`, both
 arguments of each call become constants. These copies can take up to 200
 instructions and the loop can run just once.
+
+A short new list that only the loop reads works too, as in
+`[x - 1, x + 1].fold(found, enter)`. Each copy uses the values that the list would
+have held, and nothing makes the list.
 
 With one call from outside and at most 14 instructions, a recursive
 function also qualifies. Copying the first step of a search lets it find

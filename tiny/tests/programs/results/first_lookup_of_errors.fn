@@ -1,0 +1,12 @@
+# count: 0, 1, 2
+# A list of nothing but errors doesn't say what type a success would have.
+main!(host) -> (
+  n = host.args!().size()
+  failures = [Error(Bad), Error(Bad)]
+  found = List.range(3).fold(n, |sum, i| sum * 10 + (failures.get(i) is (
+    Ok(x) then x.ok_or(6)
+    Error(_) then 9
+  )))
+  host.println!("${found}")
+  host.exit!(0)
+)

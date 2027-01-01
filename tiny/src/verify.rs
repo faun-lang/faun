@@ -479,6 +479,9 @@ impl Program {
             Inst::Literal(..) => list(f.ty(v)) || record(f.ty(v)),
             Inst::Move(x) => list(f.ty(x)) && is(x, f.ty(v)),
             Inst::Length(x) => list(f.ty(x)) && is(v, U64),
+            Inst::Read(list, at, size @ (4 | 8)) if is(list, BYTES) || is(list, TEXT) => {
+                is(at, INDEX) && is(v, if size == 4 { U32 } else { U64 })
+            }
             Inst::Read(list, at, _) | Inst::MoveItem(list, at) => {
                 // Strings are compared as lists of bytes.
                 let t = f.ty(list);
@@ -2553,6 +2556,74 @@ fn check_compilable_programs() {
     }
     eprintln!("{checked} programs");
     assert!(checked > 0);
+}
+
+#[test]
+fn read_adjacent_bytes_at_once() {
+    for (bytes, size) in [
+        ("U64.of_le_bytes(a, b, c, d, e, f, g, h)", Some(8)),
+        ("U32.of_le_bytes(b, c, d, e)", Some(4)),
+        ("U32.of_le_bytes(b, c, e, d)", None),
+        ("U32.of_le_bytes(a, c, d, e)", None),
+        ("U32.of_be_bytes(a, b, c, d)", None),
+    ] {
+        let text = format!(
+            "sum : (List(U8), Nat) -> Nat
+sum([a, b, c, d, e, f, g, h, *rest], total) ->
+  sum(rest, (total + {bytes}.to_nat()) % 1000)
+sum(_, total) -> total
+main!(host) -> host.run_stdin!(|{{stdin, *}}| \"${{sum(stdin, 0)}}\")"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let sizes: Vec<_> = program
+            .functions
+            .values()
+            .flat_map(code)
+            .filter_map(|inst| match inst {
+                Inst::Read(_, _, size @ 1..) => Some(size),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sizes, Vec::from_iter(size), "{bytes}");
+    }
+}
+
+#[test]
+fn loop_over_short_new_lists_without_making_them() {
+    for (body, made) in [
+        ("[n, n + 3].fold(1, |t, x| t * x + 1)", false),
+        ("[(n, 2), (4, n)].fold(1, |t, (x, y)| t * x + y)", false),
+        ("[n * 9, n].fold([7], |xs, x| [x, *xs]).size()", false),
+        (
+            "(xs = [n, 3]
+  xs.fold(1, |t, x| t * x + xs.get(n).ok_or(0)))",
+            true,
+        ),
+        (
+            "(xs = [n, 5, n]
+  List.range(2).fold(0, |t, i| t * 9 + xs.get(i).ok_or(1)))",
+            true,
+        ),
+    ] {
+        let text = format!(
+            "main!(host) -> (
+  n = host.args!().size()
+  host.exit!(U8.wrap({body}))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        program.function(main).unwrap();
+        // The items are stored in the new list, and not only when it grows.
+        let stores = |i: &Inst| matches!(i, Inst::Store(..));
+        let arrays = |i: &Inst| matches!(i, Inst::Host(Host::Array, _));
+        let code = code(main);
+        assert_eq!(
+            code.iter().filter(|i| arrays(i)).count() > 0 && code.iter().any(stores),
+            made,
+            "{body} {code:?}"
+        );
+    }
 }
 
 #[test]
