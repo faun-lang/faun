@@ -2872,6 +2872,11 @@ fn fold_a_list_as_the_recursive_calls_append_to_it() {
         "code = if sum > 7 then hash(ps) else 1"
     )));
     assert!(!stores(points));
+    assert!(!stores(include_str!("../tests/programs/fusion/skip.fn")));
+    assert!(!stores(&points.replace(
+        "ps.append(p)",
+        "if n % 2 == 0 then ps.append(p) else ps",
+    )));
     assert!(!stores(
         &points
             .replace("sum + p.y", "sum * 3 + p.z")

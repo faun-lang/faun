@@ -99,7 +99,20 @@ struct Producer<'a> {
     test: Val,
     more: bool,
     next: &'a [Val],
+    skip: Option<Skip<'a>>,
     fields: [Val; MOST_WORDS],
+}
+
+struct Tail<'a> {
+    call: Val,
+    next: &'a [Val],
+    list: Val,
+}
+
+struct Skip<'a> {
+    test: Val,
+    when: bool,
+    tail: Tail<'a>,
 }
 
 struct Reader<'a> {
@@ -169,47 +182,104 @@ impl<'a> Body<'a> {
     }
 
     fn producer(self, build: FunId) -> Option<Producer<'a>> {
-        let [head, left, right, done] = self.blocks else {
+        if !matches!(self.blocks.len(), 4 | 7) {
             return None;
-        };
-        let End::Branch(test, a, b) = head.end else {
+        }
+        let head = &self.blocks[0];
+        let End::Branch(test, yes, no) = head.end else {
             return None;
         };
         let list = head.params().next_back()?;
-        let answer = self.final_value()?;
-        if (a.index(), b.index()) != (1, 2) || done.params().ne([answer]) || !done.code.is_empty() {
+        let done = BlockId::new(self.blocks.len() - 1);
+        let end = &self.blocks[done.index()];
+        if end.params().ne([self.final_value()?]) || !end.code.is_empty() {
             return None;
         }
-        let arm = |end| match end {
-            End::Jump(to, x) if to.index() == 3 && x.len() == 1 => Some(self.args(x)[0]),
-            _ => None,
-        };
-        let (yes, no) = (arm(left.end)?, arm(right.end)?);
-        let (step, call) = if yes == list {
-            (right, no)
-        } else if no == list {
-            (left, yes)
+        let step = if self.passes(yes, done) == Some(list) {
+            no
+        } else if self.passes(no, done) == Some(list) {
+            yes
         } else {
             return None;
         };
-        let &(result, Inst::Call(id, args)) = self.code[step.range()].last()? else {
-            return None;
+        let (tail, skip) = if done.index() == 3 {
+            (self.tail(self.passes(step, done)?, build)?, None)
+        } else {
+            let (tail, skip) = self.conditional_tail(step, done, build, list)?;
+            (tail, Some(skip))
         };
-        if result != call || id != build {
-            return None;
-        }
-        let (&appended, next) = self.operands[args.range()].split_last()?;
-        let fields = self.appended_fields(list, appended, call)?;
+        let calls = [tail.call, skip.as_ref().map_or(tail.call, |s| s.tail.call)];
+        let fields = self.appended_fields(list, tail.list, calls)?;
         Some(Producer {
             f: self,
             test,
-            more: yes != list,
-            next,
+            more: step == yes,
+            next: tail.next,
+            skip,
             fields,
         })
     }
 
-    fn appended_fields(self, list: Val, appended: Val, call: Val) -> Option<[Val; MOST_WORDS]> {
+    fn passes(self, from: BlockId, to: BlockId) -> Option<Val> {
+        match self.blocks[from.index()].end {
+            End::Jump(dest, args) if dest == to && args.len() == 1 => Some(self.args(args)[0]),
+            _ => None,
+        }
+    }
+
+    fn tail(self, call: Val, build: FunId) -> Option<Tail<'a>> {
+        let Inst::Call(id, args) = self.op(call)? else {
+            return None;
+        };
+        let (&list, next) = self.operands[args.range()].split_last()?;
+        (id == build).then_some(Tail { call, next, list })
+    }
+
+    /// A branch can choose the recursive call, or just the list it takes.
+    fn conditional_tail(
+        self,
+        step: BlockId,
+        done: BlockId,
+        build: FunId,
+        list: Val,
+    ) -> Option<(Tail<'a>, Skip<'a>)> {
+        let End::Branch(test, left, right) = self.blocks[step.index()].end else {
+            return None;
+        };
+        let End::Jump(join, _) = self.blocks[left.index()].end else {
+            return None;
+        };
+        let yes = self.passes(left, join)?;
+        let no = self.passes(right, join)?;
+        let result = self.passes(join, done)?;
+        let param = self.blocks[join.index()].params().next()?;
+        let (yes, no) = if result == param {
+            (self.tail(yes, build)?, self.tail(no, build)?)
+        } else {
+            let tail = self.tail(result, build)?;
+            if tail.list != param {
+                return None;
+            }
+            (Tail { list: yes, ..tail }, Tail { list: no, ..tail })
+        };
+        let when = yes.list == list;
+        let (tail, skipped) = if when { (no, yes) } else { (yes, no) };
+        (skipped.list == list).then_some((
+            tail,
+            Skip {
+                test,
+                when,
+                tail: skipped,
+            },
+        ))
+    }
+
+    fn appended_fields(
+        self,
+        list: Val,
+        appended: Val,
+        calls: [Val; 2],
+    ) -> Option<[Val; MOST_WORDS]> {
         let Inst::Host(Host::Append, append) = self.op(appended)? else {
             return None;
         };
@@ -229,7 +299,7 @@ impl<'a> Body<'a> {
                 Inst::Store(x, i, value, n) if x == appended && self.offset(i, end, list) => {
                     *fields.get_mut(usize::from(n))? = value;
                 }
-                _ if v == appended || v == call => (),
+                _ if v == appended || calls.contains(&v) => (),
                 _ => return None,
             }
         }
@@ -336,7 +406,7 @@ impl Writer {
         let index = size.map(|_| acc + width);
         let next = self.stream_step(p, readers, &mut make, acc, index)?;
         let args = self.ssa.arguments(next);
-        self.end(End::Jump(header, args), true);
+        self.stream_back(p, header, args);
         self.stream_results(readers, acc, index)
     }
 
@@ -386,7 +456,8 @@ impl Writer {
     fn stream_test(&mut self, p: &Producer<'_>, make: &mut [Val]) -> Option<()> {
         self.search_body(self.block());
         let test = self.scalar(p.f, p.test, make)?;
-        let (step, done) = (BlockId::new(3), BlockId::new(4));
+        let step = BlockId::new(3);
+        let done = BlockId::new(if p.skip.is_some() { 7 } else { 4 });
         self.end(
             if p.more {
                 End::Branch(test, step, done)
@@ -396,7 +467,41 @@ impl Writer {
             true,
         );
         self.start(std::iter::empty());
+        if let Some(skip) = &p.skip {
+            let test = self.scalar(p.f, skip.test, make)?;
+            let (pass, append) = (BlockId::new(4), BlockId::new(5));
+            self.end(
+                if skip.when {
+                    End::Branch(test, pass, append)
+                } else {
+                    End::Branch(test, append, pass)
+                },
+                true,
+            );
+            self.start(std::iter::empty());
+            let mut names = make.to_vec();
+            let mut next = vec![];
+            for &x in skip.tail.next {
+                next.push(self.scalar(p.f, x, &mut names)?);
+            }
+            // Skipping an item passes every accumulator and the count unchanged.
+            next.extend(self.ssa.blocks[1].params().skip(p.next.len()));
+            let args = self.ssa.arguments(next);
+            self.end(End::Jump(BlockId::new(6), args), true);
+            self.start(std::iter::empty());
+        }
         Some(())
+    }
+
+    fn stream_back(&mut self, p: &Producer<'_>, header: BlockId, mut args: Args) {
+        if p.skip.is_some() {
+            self.end(End::Jump(BlockId::new(6), args), true);
+            let params = self.ssa.blocks[header.index()].params();
+            let types: Vec<_> = params.map(|v| self.ssa.repr[v.index()]).collect();
+            self.start(types.into_iter());
+            args = self.ssa.arguments(self.ssa.blocks[6].params());
+        }
+        self.end(End::Jump(header, args), true);
     }
 
     fn read_fields(
