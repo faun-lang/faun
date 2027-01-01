@@ -314,15 +314,11 @@ impl Writer {
             self.carry(f, next, first);
         }
         if !stopped.is_empty() {
-            let end = first + next.len();
-            self.meet(first + 1..end, &f.repr[first + 1..end], &stopped);
-            // The loop is over, so the index is the count.
-            self.names[first] = self.push(Inst::Num(limit), f.repr[first]);
+            self.meet(f, first..first + next.len(), limit, &stopped);
         }
         self.end(End::Jump(BlockId::new(last + 1), Args::default()), true);
         // The blocks after the first are part of the copies.
-        let start = self.starts[i];
-        self.starts.resize(last + 1, start);
+        self.starts.resize(last + 1, self.starts[i]);
         Some(last)
     }
 
@@ -338,13 +334,16 @@ impl Writer {
     }
 
     /// Start a block for what follows a loop. Its parameters are the values that the
-    /// last step leaves in `names`, or that the blocks in `stopped` pass after an index.
-    fn meet(&mut self, names: std::ops::Range<usize>, to: &[Repr], stopped: &[usize]) {
+    /// last step leaves in `names`, or that the blocks in `stopped` pass. The first of
+    /// both is an index, which is now `count`.
+    fn meet(&mut self, f: Body<'_>, names: std::ops::Range<usize>, count: i64, stopped: &[usize]) {
+        let index = names.start;
+        let names = index + 1..names.end;
         let args = self.names[names.clone()].iter().copied();
         let args = self.ssa.arguments(args);
         let exit = BlockId::new(self.ssa.blocks.len());
         self.end(End::Jump(exit, args), true);
-        let first = self.start(to.iter().copied());
+        let first = self.start(f.repr[names.clone()].iter().copied());
         for (k, i) in names.enumerate() {
             self.names[i] = first + k;
         }
@@ -355,6 +354,7 @@ impl Writer {
                 *end = End::Jump(exit, Args::new(args.start + 1..args.end));
             }
         }
+        self.names[index] = self.push(Inst::Num(count), f.repr[index]);
     }
 
     /// Append the body of a loop to the current block, without its first `skip`
