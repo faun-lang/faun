@@ -3,7 +3,6 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{Routines, has_no_values};
-use crate::ConstantView;
 use crate::walk;
 use crate::{Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
 
@@ -49,8 +48,8 @@ pub(super) struct Site {
     pub(super) outer: usize,
     /// The node of what this binds.
     pub(super) node: usize,
-    /// What a pause bound here never returns in a task.
-    pub(super) alone: Option<CtorId>,
+    /// What a request bound here never returns in a task.
+    pub(super) absent: Option<CtorId>,
 }
 
 #[derive(Clone, Default)]
@@ -155,7 +154,7 @@ impl Search<'_> {
             }
             let node = self.found.classes.add();
             self.expr(Within { node, ..within }, expr, &locals);
-            let alone = self.alone(expr, &locals);
+            let absent = self.absent(expr);
             locals.bind(program, expr);
             let rest = Body {
                 bindings: Range::of(slot + 1, bindings.end - slot - 1),
@@ -168,7 +167,7 @@ impl Search<'_> {
                 locals: locals.clone(),
                 outer: within.node,
                 node,
-                alone,
+                absent,
             };
             let before = self.found.all.insert((within.function, slot), site);
             assert!(before.is_none(), "shared terms");
@@ -178,18 +177,10 @@ impl Search<'_> {
         }
     }
 
-    /// What a pause returns outside a task alone, where that is a constructor by itself.
-    fn alone(&self, expr: ExprId, locals: &Locals) -> Option<CtorId> {
-        match self.program.expr(expr) {
-            Expr::Call(callee, args) if Some(callee) == self.routines.pause => {
-                let alone = locals.literals[self.program.atoms(args)[1].0.index()]?;
-                match self.program.constant(alone).view() {
-                    ConstantView::Constructor(alone) => Some(alone.constructor()),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
+    /// What a request never returns in a task.
+    fn absent(&self, expr: ExprId) -> Option<CtorId> {
+        let (callee, _) = self.program.expr(expr).call()?;
+        self.routines.request(callee)?.absent
     }
 
     /// An expression that waits, whose result is given to the node.

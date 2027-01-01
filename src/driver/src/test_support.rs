@@ -124,12 +124,11 @@ fn with_source<T>(text: &str, compile: impl FnOnce(&Path) -> T) -> T {
 
 /// What a target declares and the compiler gives a body: `faun_frontend`'s `workers` to
 /// those about threads, and `faun_barb`'s `pausing` to those about tasks.
-const WRITTEN_BY_COMPILER: [&str; 9] = [
+const WRITTEN_BY_COMPILER: [&str; 8] = [
     "start_worker!",
     "pack",
     "unpack",
     "start_task!",
-    "pause_task!",
     "resume_task!",
     "wrap",
     "unwrap",

@@ -37,10 +37,12 @@ export {
   start_worker!,
   Task.*,
   Step.*,
+  Note.*,
+  Role.*,
+  Call.*,
   Sent.*,
   Wrapped,
   start_task!,
-  pause_task!,
   resume_task!,
   wrap,
   unwrap,
@@ -266,20 +268,13 @@ unpack : (
 
 # The compiler writes the bodies of these too, for functions that take turns on one thread.
 #
-# `start_task!` calls the function with the value and returns what it returns, or `Paused`
-# at the first call of `pause_task!` in it, with what that was passed and the rest of the
-# work. `resume_task!` goes on with the rest until it pauses again, where that call of
-# `pause_task!` returns the answer. Outside a task `pause_task!` returns its second
-# argument.
-#
-# A call of a function that is `where Waits(Until)` returns `Until` from `start_task!` in
-# the same way, with what it was passed. Outside a task its own body runs.
+# `start_task!` calls the function with the value and returns what it returns, or what a
+# call in it asks: one of a function that is `where Waits(Until)` returns `Until`, with what
+# it was passed and the rest of the work. `resume_task!` goes on with the rest until it asks
+# again, where that call returns the answer. Outside a task the body of the function runs.
 Task(answer) : [Task(answer)]
-# What a write is of: a list of bytes or several, in order.
-Sent : [Bytes(List(U8)), Pieces(List(List(U8)))]
-Step(ask, answer) : [
+Step(answer) : [
   Done(Bool, Wrapped),
-  Paused(ask, Task(answer)),
   GoOn({}, Task(answer)),
   Until(U64, Task(answer)),
   # These have the number of the handle that they wait for.
@@ -291,11 +286,58 @@ Step(ask, answer) : [
   Receive(U32, Nat, Task(answer)),
   # Writes to one.
   Send(U32, Sent, Task(answer)),
+  Tell(Note, Task(answer)),
+  # Whether other tasks may go on meanwhile.
+  Check({}, Task(answer)),
+  Perform(Call, Task(answer)),
+  # Keeps a state that tasks share, and gives it up.
+  Keep(Wrapped, Task(answer)),
+  GiveUp(Nat, Task(answer)),
+  # Takes the state, where the flag is set as `GoOn` goes on.
+  TakeState(Nat, Bool, Task(answer)),
+  # Puts it back, changed or not.
+  PutState(Nat, Wrapped, Bool, Task(answer)),
+  # Puts it back as it was, and takes it once it has changed.
+  Retry(Nat, Wrapped, Task(answer)),
+  # Limits what follows, up to `Unlimit`, to so many nanoseconds. Where the flag is set,
+  # it is not told of a stop from outside.
+  Limit(U64, Bool, Task(answer)),
+  Unlimit({}, Task(answer)),
+  # Starts tasks, up to `Join`, each paused where it first waits.
+  Gather({}, Task(answer)),
+  Start(Role, Step(answer), Task(answer)),
+  Join({}, Task(answer)),
+  # The next item from what gives them, given how many may run at once.
+  Next(Nat, Task(answer)),
+  Hand(Wrapped, Task(answer)),
 ]
 
-start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
-pause_task! : (ask, answer) => answer
-resume_task! : (Task(answer), answer) => Step(ask, answer)
+# What a write is of: a list of bytes or several, in order.
+Sent : [Bytes(List(U8)), Pieces(List(List(U8)))]
+
+# `Emptied` says that all there was to read was read, `Closed` that something else may
+# have the number, and `Moved` that another thread may close what has any of them.
+Note : [Emptied(Nat), Closed(Nat), Moved]
+
+# What a task is to the one that started it: one whose result it keeps at a position, one
+# that has none, or what gives the items.
+Role : [Keeps(Nat), Runs, Gives]
+
+# A system call that a test answers, by the descriptor and how much was asked for.
+Call : [
+  ReadCall(Nat, Nat),
+  WriteCall(Nat, Nat),
+  AcceptCall(Nat),
+  OpenCall,
+  ConnectCall(Nat),
+  CloseCall(Nat),
+  InputCall(Nat),
+  # Whether to go on at once (0) or after the others (1).
+  TurnCall,
+]
+
+start_task! : (s, s => Step(answer)) => Step(answer)
+resume_task! : (Task(answer), answer) => Step(answer)
 
 # A value of any type, so that tasks that return different ones have one type. Unwrap it as
 # what it was.

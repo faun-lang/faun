@@ -89,28 +89,27 @@ told to stop in the same way as a task.
 
 ## Implementation
 
-The compiler provides three routines:
+The compiler provides two routines:
 
 ```ruby ignore
-# Starts a task. Calls the function, and returns when it pauses or ends.
-start_task! : (s, s => Step(ask, answer)) => Step(ask, answer)
-# Pauses the current task, and returns what it is resumed with. Returns its second
-# argument when no task is running.
-pause_task! : (ask, answer) => answer
-# Resumes a paused task, and returns when it pauses again or ends.
-resume_task! : (Task(answer), answer) => Step(ask, answer)
+# Starts a task. Calls the function, and returns when it asks the loop for something or ends.
+start_task! : (s, s => Step(answer)) => Step(answer)
+# Answers a paused task, and returns when it asks again or ends.
+resume_task! : (Task(answer), answer) => Step(answer)
+```
 
-Step(ask, answer) : [
+A `Step` is what a task came to: its result, or what it asks with the rest of the task. It
+has a constructor for each thing a task can ask. These are some of them:
+
+```ruby ignore
+Step(answer) : [
   Done(Bool, Wrapped),
-  Paused(ask, Task(answer)),
-  GoOn({}, Task(answer)),
   Until(U64, Task(answer)),
   Readable(U32, Task(answer)),
-  Writable(U32, Task(answer)),
-  MoreToRead(U32, Task(answer)),
-  AskedToStop({}, Task(answer)),
   Receive(U32, Nat, Task(answer)),
   Send(U32, Sent, Task(answer)),
+  TakeState(Nat, Bool, Task(answer)),
+  Start(Role, Step(answer), Task(answer)),
 ]
 ```
 
@@ -147,14 +146,14 @@ write_some!(OutputPipe(handle), bytes) -> take_turn!({}) is (
 )
 ```
 
-What starts tasks or uses a shared state pauses with `pause_task!`. It returns its second
-argument when no task is running.
+Starting tasks and using a shared state are requests in the same way. `both!` first asks
+with `gather!`. Where that returns `NoTask`, it starts a loop.
 
 The Barb pass [pausing.rs](../src/barb/src/pausing.rs) splits a function at each call that
 can pause. The rest of the function becomes a value, with a tag for the place and the
 locals that are read afterwards. That value is the paused task, so a task needs no stack
-of its own. In a program without tasks, the compiler replaces `pause_task!` with its second
-argument. It leaves out of the loop what answers a request that the program never makes.
+of its own. In a program without tasks, every request is a call of its body. The compiler
+leaves out of the loop what answers a request that the program never makes.
 
 Each thread has one loop, which keeps all of its tasks in one table. A task pauses to ask
 the loop for something, such as to wait for a socket or to take a shared state. When a task

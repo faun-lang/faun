@@ -29,7 +29,7 @@ struct States<'a> {
     sites: Sites,
     after: HashMap<usize, After>,
     copies: HashMap<FnId, FnId>,
-    /// What stands where a task never comes, if a pause has a value for no task.
+    /// What stands where a task never comes, if an answer is only for where none runs.
     never: Option<FnId>,
 }
 
@@ -64,8 +64,10 @@ pub(super) fn write(program: &mut Program, routines: &Routines, sites: Sites) {
         after: HashMap::default(),
         copies: HashMap::default(),
         never: routines
-            .pause
-            .map(|_| declare_never(program, answer, routines.step)),
+            .requests
+            .iter()
+            .any(|(_, request)| request.absent.is_some())
+            .then(|| declare_never(program, answer, routines.step)),
     };
     states.declare_types(program, answer);
     states.define_types(program);
@@ -262,7 +264,7 @@ impl States<'_> {
         let source = Source {
             function: site.function,
             node: site.outer,
-            absent: site.alone,
+            absent: site.absent,
         };
         let result = self.body(
             program,
@@ -344,7 +346,7 @@ impl States<'_> {
                     let ctor = arm.ctor;
                     arm.body = if on == given() && source.absent == Some(ctor) {
                         let answer = stored(program, &[on]);
-                        let never = self.never.expect("a value for no task");
+                        let never = self.never.expect("an answer for no task");
                         only(program, Expr::Call(never, answer))
                     } else {
                         self.arm(program, source, *arm, locals.to_vec(), level, next)
