@@ -1,7 +1,7 @@
 //! List lengths, indices and natural items before inlining. A function can
 //! have a bound on a parameter even when its callers pass different values.
 use super::{Args, Bin, Body, End, Functions, Host, Inst, Repr, Val, narrow, wide};
-use crate::check::{FAILED, NAT, NATS, NUMS, TRY_NAT, payload};
+use crate::check::{FAILED, NATS, NUMS, payload};
 use crate::range::{Contents, FIELDS, Range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub(super) enum Size {
     /// One constructor reaches every use. Its field values start here.
     Record(u32),
     AtMost(u32),
-    /// A natural that needs at most this many bits when present.
+    /// A number that needs at most this many bits when present, without its sign.
     Bits(u32),
     Unknown,
     /// A store at index -1 writes the length word.
@@ -26,12 +26,8 @@ const COUNT: u32 = 58;
 const STEP: u32 = 8;
 
 impl Size {
-    fn literal(n: i64) -> Self {
-        if (0..crate::check::SMALL).contains(&n) {
-            Self::of(64 - n.leading_zeros())
-        } else {
-            Unknown
-        }
+    const fn literal(n: i64) -> Self {
+        Self::of(64 - n.unsigned_abs().leading_zeros())
     }
 
     /// Any number with this many bits. Only a `COUNT` has exactly as many as one.
@@ -40,6 +36,15 @@ impl Size {
             COUNT => Bits(COUNT + 1),
             0..=61 => Bits(bits),
             _ => Unknown,
+        }
+    }
+
+    /// Any number of a type. Only small words have a bound.
+    fn of_type(ty: Repr) -> Self {
+        if ty.wraps() {
+            Self::of(Range::of(ty).bits())
+        } else {
+            Unknown
         }
     }
 
@@ -79,6 +84,7 @@ impl Size {
         match self {
             Known(n) | AtMost(n) => 32 - n.leading_zeros(),
             Bits(n) => n,
+            Header => 1,
             _ => 64,
         }
     }
@@ -96,7 +102,9 @@ impl Size {
             (Open, size) | (size, Open) => size,
             (a, b) if a == b => a,
             (Known(a) | AtMost(a), Known(b) | AtMost(b)) => AtMost(a.max(b)),
-            (Bits(_), b) | (b, Bits(_)) if b.bits() < 64 => Bits(self.bits().max(source.bits())),
+            (Bits(_) | Header, b) | (b, Bits(_) | Header) if b.bits() < 64 => {
+                Bits(self.bits().max(source.bits()))
+            }
             _ => Unknown,
         };
         let changed = next != *self;
@@ -237,19 +245,24 @@ impl Lengths {
             match block.end {
                 End::Jump(to, args) => {
                     for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
-                        if matches!(f.repr[p.index()].ty(), NAT | TRY_NAT) {
+                        if f.repr[p.index()].number() {
                             self.natural(p + base, x + base, f.repr[x.index()]);
                         } else if f.repr[p.index()].pointer() {
                             self.sources.push((p + base, Source::Value(x + base)));
                         } else {
-                            self.sizes[base + p.index()] = Unknown;
+                            self.sizes[base + p.index()] = Size::of_type(f.repr[p.index()]);
                         }
                     }
                 }
                 End::Branch(..) => {
                     if let Some((p, a, b)) = minimum(f, index) {
-                        self.sources
-                            .push((p + base, Source::Min(a + base, b + base)));
+                        let (a, b) = (a + base, b + base);
+                        let least = if f.repr[p.index()] == Repr::INT {
+                            Source::Width(Bin::Max, a, b)
+                        } else {
+                            Source::Min(a, b)
+                        };
+                        self.sources.push((p + base, least));
                         blocks.nth(1);
                     }
                 }
@@ -266,15 +279,15 @@ impl Lengths {
             Inst::Field(r, i) if ty.is_record() => {
                 Some(Source::Value(self.nested(f.repr[r.index()], wide(i))))
             }
-            Inst::Field(r, i) if ty == Repr::NAT => {
+            Inst::Field(r, i) if ty.exact() => {
                 Some(Source::Value(self.field(f.repr[r.index()], wide(i))))
             }
-            Inst::Read(r, _, i) if ty == Repr::NAT && f.repr[r.index()].packed() => {
+            Inst::Read(r, _, i) if ty.exact() && f.repr[r.index()].packed() => {
                 Some(Source::Value(self.field(f.repr[r.index()], usize::from(i))))
             }
             Inst::Length(x) => Some(Source::Length(x + base)),
             Inst::Read(x, _, 0) | Inst::MoveItem(x, _)
-                if ty == Repr::NAT && f.repr[x.index()].ty() == NATS =>
+                if ty.exact() && matches!(f.repr[x.index()].ty(), NATS | NUMS) =>
             {
                 Some(Source::Value(self.items()))
             }
@@ -286,9 +299,7 @@ impl Lengths {
             self.sources.push((v + base, source));
         } else {
             self.sizes[base + v.index()] = match inst {
-                Inst::Binary(Bin::To, x, _) if ty == Repr::NAT && f.repr[x.index()].wraps() => {
-                    Size::of(Range::of(f.repr[x.index()]).bits())
-                }
+                Inst::Binary(Bin::To, x, _) if ty.exact() => Size::of_type(f.repr[x.index()]),
                 _ => self.initial(base, ty, inst),
             };
         }
@@ -305,13 +316,17 @@ impl Lengths {
     ) -> Option<Source> {
         let ty = f.repr[f.code[at].0.index()];
         match (op, ty, f.repr[a.index()]) {
-            (Bin::Sub, Repr::NAT, _) => Some(Source::Limit(self.operand(f, base, a))),
+            (Bin::Sub, Repr::NAT, _) | (Bin::Div | Bin::Shr, Repr::INT, _) => {
+                Some(Source::Limit(self.operand(f, base, a)))
+            }
             (Bin::Div | Bin::Rem | Bin::Shr, Repr::NAT, _) => {
                 Some(Source::Width(op, self.operand(f, base, a), b + base))
             }
             (Bin::Mul | Bin::Add | Bin::Xor | Bin::Or | Bin::Max, Repr::NAT, _)
             | (Bin::And, Repr::WORD, _) => Some(self.width(f, base, at, op, a, b)),
-            (Bin::To, Repr::NAT, Repr::WORD) | (Bin::To, Repr::WORD, Repr::NAT) => {
+            (Bin::To, Repr::NAT, Repr::WORD)
+            | (Bin::To, Repr::WORD, Repr::NAT)
+            | (Bin::To, Repr::INT, Repr::NAT | Repr::INT | Repr::NUMERAL) => {
                 Some(Source::Value(a + base))
             }
             (Bin::Min, Repr::NAT, _) => Some(Source::Min(
@@ -319,6 +334,16 @@ impl Lengths {
                 self.operand(f, base, b),
             )),
             (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
+            // The bound leaves out the sign.
+            (Bin::Add | Bin::Sub | Bin::Mul | Bin::Rem | Bin::Min | Bin::Max, Repr::INT, _) => {
+                let op = match op {
+                    Bin::Mul => op,
+                    Bin::Add | Bin::Sub => Bin::Add,
+                    _ => Bin::Max,
+                };
+                let [a, b] = [a, b].map(|v| self.operand(f, base, v));
+                Some(Source::Width(op, a, b))
+            }
             _ => None,
         }
     }
@@ -369,7 +394,8 @@ impl Lengths {
 
     fn initial(&mut self, base: usize, ty: Repr, inst: Inst) -> Size {
         match inst {
-            Inst::Num(-1) => Header,
+            Inst::Num(-1) if ty != Repr::WORD => Header,
+            Inst::Num(n @ ..0) if ty == Repr::INT || ty == Repr::NUMERAL => Size::literal(n),
             Inst::Host(Host::ArgSize, _) => Bits(Range::INDEX.bits()),
             Inst::Binary(op @ (Bin::Rem | Bin::Shr), _, b) if ty == Repr::WORD => {
                 match (op, self.sizes[base + b.index()]) {
@@ -388,7 +414,7 @@ impl Lengths {
                 self.sizes[base + x.index()] = Unknown;
                 Unknown
             }
-            _ => Unknown,
+            _ => Size::of_type(ty),
         }
     }
 
@@ -484,7 +510,7 @@ impl Lengths {
                 let to = wide(fs.table[callee].body);
                 let target = Val::new(fs.all.start(to)[0]);
                 for (j, &x) in f.args(args).iter().enumerate() {
-                    if fs.all.all.repr[target.index() + j] == Repr::NAT {
+                    if fs.all.all.repr[target.index() + j].exact() {
                         self.natural(target + j, x + base, f.repr[x.index()]);
                     } else {
                         self.sources.push((target + j, Source::Value(x + base)));

@@ -1251,16 +1251,18 @@ impl super::Functions {
             let ty = f.repr[i];
             if let Some(fields) = params.get(i).and_then(|s| s.fields(&self.shapes)) {
                 for &(field, repr) in fields {
-                    let bound = if repr == Repr::NAT {
-                        self.share.contents.field(ty, wide(field))
+                    let bound = if repr.exact() {
+                        let bound = self.share.contents.field(ty, wide(field));
+                        bound.map(|b| b.signed(repr))
                     } else {
                         None
                     };
                     ranges.push(bound.unwrap_or_else(|| Range::of(repr)));
                 }
             } else {
-                let bound = if matches!(ty, Repr::NAT | Repr::WORD) {
-                    Range::natural(self.out.bounds[base + i].bits())
+                let bound = if ty.exact() || ty == Repr::WORD {
+                    let bound = Range::natural(self.out.bounds[base + i].bits());
+                    bound.map(|b| b.signed(ty))
                 } else {
                     None
                 };

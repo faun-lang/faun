@@ -2223,6 +2223,44 @@ main!(host) -> (
 }
 
 #[test]
+fn bound_numbers_with_a_sign() {
+    for (value, small) in [
+        ("Int.of_nat(i) - 7", true),
+        ("(Int.of_nat(i) - 7) * -3", true),
+        ("if i > 3 then -1 else 5", true),
+        ("-2305843009213693952 - Int.of_nat(i)", false),
+        ("Int.of_nat(big) - 7", false),
+    ] {
+        let text = format!(
+            "Cell = {{value: Int, name: Nat}}
+total : (List(Cell), Nat) -> Int
+total(xs, 0) -> if xs.size() > 9 then 1 else 0
+total(xs, n) -> xs.get(n - 1).ok_or({{value: 0, name: 0}}).value % 1000 + total(xs, n - 1)
+main!(h) -> (
+  big = h.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  n = h.args!().size()
+  xs = List.range(n).map(|i| {{value: {value}, name: i}})
+  h.exit!(U8.wrap(Nat.from_int(total(xs, n) % 256).ok_or(big)))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let reads: Vec<_> = program
+            .functions
+            .values()
+            .flat_map(|f| f.code.iter().map(move |&(v, inst)| (f, v, inst)))
+            .filter(|(f, v, inst)| {
+                matches!(inst, Inst::Read(..)) && f.repr[v.index()].unborrowed() != Repr::WORD
+            })
+            .map(|(f, v, _)| f.ranges[v.index()].small())
+            .collect();
+        assert!(
+            !reads.is_empty() && reads.iter().all(|&s| s == small),
+            "{value} {reads:?}"
+        );
+    }
+}
+
+#[test]
 fn bound_a_field_from_every_constructor() {
     for (key, small) in [
         ("9", true),

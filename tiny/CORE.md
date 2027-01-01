@@ -1374,7 +1374,8 @@ to release on each step. The pass then bounds the loop's arithmetic again, becau
 it read that before the jump back.
 
 Before inlining, [sizes.rs](src/inline/sizes.rs) bounds the number of bits
-in a natural number. Each argument to a function contributes to the bound
+in an integer. The bound of a number that can be negative is that of its distance
+from zero, and a number read as a `U16` or another small word has that type's limit. Each argument to a function contributes to the bound
 on its parameter. Each result takes its bound from the corresponding return
 value. Each field takes its bound from every write to that field, by record
 template and position, or by width and position for packed lists. Fields
