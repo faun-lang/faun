@@ -1098,7 +1098,9 @@ the loop counts the items and returns both answers.
 If the builder [skips an item](tests/programs/fusion/skip.fn), that
 step passes the current state and length on unchanged. The two paths
 meet before the jump back to the loop header. They can give different
-arguments to the next step of the builder.
+arguments to the next step of the builder. If the builder itself
+[reads the length](tests/programs/fusion/append_by_size.fn), the loop
+keeps the count even when the caller only wants the fold.
 
 [Two folds](tests/programs/fusion/several_folds.fn) can take the same
 points. The loop carries the sum and the hash in separate parameters.
@@ -1106,6 +1108,13 @@ A field that both read needs just one calculation. The compiler checks
 that all the folds run in the same block after the call that starts
 the list with `[]`. If a branch could skip one of them, or a caller
 needs the points in reverse order, the list stays.
+
+[A recursive reader](tests/programs/fusion/recursive_state.fn) can
+carry a record from one point to the next. The loop passes its fields
+as separate arguments, just as it does when the reader takes two
+arguments or folds into a pair. Each step computes both new fields
+from the old ones. The empty case gives the answer when the builder
+finishes. A length read between readers takes one of the result slots.
 
 ### Folding a tree as it grows
 

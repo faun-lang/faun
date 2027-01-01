@@ -4,7 +4,7 @@ State = {total: U32, last: U32}
 
 points : (Nat, List(Point)) -> List(Point)
 points(0, ps) -> ps
-points(n, ps) -> points(n - 1, ps.append({x: U32.wrap(n), y: U32.wrap(n * 3)}))
+points(n, ps) -> points(n - 1, if n % 2 == 0 then ps.append({x: U32.wrap(n), y: U32.wrap(n * 3)}) else ps)
 
 scan : (List(Point), State) -> U32
 scan([], s) -> s.total + s.last
@@ -25,7 +25,8 @@ main!(host) -> host.run!(|{args}| (
   n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
   ps = points(n, [])
   by_record = with_record(ps)
-  by_arguments = with_arguments(points(n, []))
-  by_fold = with_fold(points(n, []))
-  "${by_record} ${by_arguments} ${by_fold} ${ps.size()}"
+  by_arguments = with_arguments(ps)
+  len = ps.size()
+  by_fold = with_fold(ps)
+  "${len} ${by_record} ${by_arguments} ${by_fold} ${ps.size()}"
 ))
