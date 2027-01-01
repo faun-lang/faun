@@ -1,7 +1,7 @@
 //! Give each value one home for its whole life while walking a function
 //! backwards. The first use met is the last to run, so a register is taken
 //! there and is free again above the definition.
-use crate::emit::{ARGS, Mask, REGS, SPARE};
+use crate::emit::{ARGS, Mask, REGS, RESULT, SPARE};
 use faun_tiny::{
     range::Range,
     ssa::{Block, End, Inst, Repr, Ssa, Val, narrow, wide},
@@ -437,6 +437,21 @@ impl Homes {
         let loc = Loc::Slot(-self.frame);
         self.values[v.index()].loc = loc;
         loc
+    }
+
+    /// Move a value from the slot it has just got to the scratch register.
+    pub(super) fn unspill(&mut self, v: Val, frame: i32) {
+        let Loc::Slot(at) = self.loc(v) else {
+            return;
+        };
+        if at >= -frame {
+            return;
+        }
+        if at == -self.frame {
+            self.frame -= 8;
+        }
+        let scratch = if self.double(v) { BANK } else { RESULT };
+        self.set(v, Loc::from_register(scratch));
     }
 
     /// Find homes for the values from outside a loop that it reads. Leave
