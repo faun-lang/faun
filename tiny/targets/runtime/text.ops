@@ -419,7 +419,7 @@ fn read_line(input) {
         limit = load(input + 16);
         if start == limit {
             flush();
-            n = call(READ, 0, bytes, 8192, 0);
+            n = call(READ, 0, bytes, 65536, 0);
             if n == INTERRUPTED { continue; }
             if slt(n, 0) {
                 if !mode { exit 1; }

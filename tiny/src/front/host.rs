@@ -433,9 +433,16 @@ impl Front<'_, '_> {
     }
 
     fn stream(&mut self) -> Val {
-        let zero = self.ssa.int(0);
-        let capacity = self.ssa.int(1027);
-        self.ssa.host(Host::RepeatWord, &[zero, capacity], LONGS)
+        // Only the two places in the buffer need a value. The system adds the pages
+        // of the buffer as input fills them.
+        let words = self.ssa.int(2 + (1 << 16) / 8);
+        let stream = self.ssa.host(Host::Array, &[words], LONGS);
+        for i in 0..2 {
+            let at = self.ssa.int(i);
+            let zero = self.ssa.int(0);
+            self.ssa.store(stream, at, zero);
+        }
+        stream
     }
 
     pub(super) fn stdin(&mut self, next: u16) -> Option<Value> {
