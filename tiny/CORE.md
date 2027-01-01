@@ -1191,7 +1191,7 @@ When the list is empty, the allocator takes a batch of whole objects from
 the arena. It returns the first and links the rest through their count words.
 The batch holds a power of two objects and takes at least 1 KiB and less than
 2 KiB. Fresh and reused objects get their count and kind in the same place.
-A larger allocation has its own mapping, rounded up to a power of
+An allocation of over 32 KiB has its own mapping. Above 1 KiB, sizes round up to a power of
 two so that a later list of a similar size can use it. Pages that nothing
 touches take no memory. Mappings above 32 MiB go back to the operating
 system. On Linux, `map_heap` asks for huge pages of 2 MiB, which avoid most page

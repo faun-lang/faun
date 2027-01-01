@@ -1,4 +1,4 @@
-# The arena holds small objects. Large ones have a mapping each.
+# The arena holds objects of less than 64 KiB. Larger ones have a mapping each.
 const SLOTS = 80;
 const LARGE = 1112;
 const CURSOR = 16;
@@ -48,6 +48,13 @@ fn reserve(count) {
     return cursor;
 }
 
+fn bump(bytes) {
+    slot = load(heap + CURSOR);
+    if bytes > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(bytes >> 3); }
+    store(heap + CURSOR, slot + bytes);
+    return slot;
+}
+
 # Free a part of what waits for it. Then take a value from a list, if it has one.
 fn reclaim(head) {
     count = load(heap + PENDING);
@@ -67,10 +74,8 @@ cold fn fresh(words) {
     if value { return value; }
     size = words * 8 + 8;
     bytes = size << (10 - log(size));
-    slot = load(heap + CURSOR);
-    if bytes > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(bytes >> 3); }
+    slot = bump(bytes);
     end = slot + bytes;
-    store(heap + CURSOR, end);
     next = 0;
     while end > slot + size {
         end = end - size;
@@ -85,10 +90,8 @@ cold fn fresh_small(size) {
     value = reclaim(heap + SLOTS + size);
     if value { return value; }
     bytes = size << (10 - log(size));
-    slot = load(heap + CURSOR);
-    if bytes > load(heap + LIMIT_ADDRESS) - slot { slot = reserve(bytes >> 3); }
+    slot = bump(bytes);
     end = slot + bytes;
-    store(heap + CURSOR, end);
     next = 0;
     while end > slot + size {
         end = end - size;
@@ -137,8 +140,13 @@ fn large_array(count, size) {
         if value { store(head, load(value - 8)); } else { value = reclaim(head); }
     }
     if !value {
-        value = map_heap(size + SKEW);
-        value = value + (value >> 16 & 31) * 128 + 16;
+        if size < SKEW {
+            value = bump(size + 128);
+        } else {
+            value = map_heap(size + SKEW);
+            value = value + (value >> 16 & 31) * 128;
+        }
+        value = value + 16;
         store(value - 16, size);
     }
     store(value - 8, 1);
