@@ -1,0 +1,13 @@
+# run: 0, 1, 2, 3, 7, 22, 99
+build : (Nat, List(Nat)) -> List(Nat)
+build(0, xs) -> xs
+build(n, xs) -> (
+  next = if n % 3 == xs.size() % 3 then xs.append(xs.size() + n) else xs
+  build(n - 1, next)
+)
+
+value(xs) -> xs.fold(7, |v, x| v * 3 + x)
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  "${value(build(n, []))}"
+))

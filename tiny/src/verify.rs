@@ -2880,6 +2880,9 @@ fn fold_a_list_as_the_recursive_calls_append_to_it() {
     assert!(!stores_items(include_str!(
         "../tests/programs/fusion/skip.fn"
     )));
+    assert!(!stores_items(include_str!(
+        "../tests/programs/fusion/append_by_size.fn"
+    )));
     assert!(!stores_items(&points.replace(
         "ps.append(p)",
         "if n % 2 == 0 then ps.append(p) else ps",

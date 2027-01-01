@@ -111,6 +111,29 @@ struct Producer<'a> {
     fields: [Val; MOST_WORDS],
 }
 
+impl Producer<'_> {
+    fn bind(&self, first: Val, index: Option<Val>) -> Vec<Val> {
+        let mut make = vec![Val::NONE; self.f.repr.len()];
+        for (i, x) in make[..self.next.len()].iter_mut().enumerate() {
+            *x = first + i;
+        }
+        if let Some(i) = index {
+            for v in self.lengths() {
+                make[v.index()] = i;
+            }
+        }
+        make
+    }
+
+    fn lengths(&self) -> impl Iterator<Item = Val> {
+        let list = Val::new(self.next.len());
+        self.f
+            .code
+            .iter()
+            .filter_map(move |&(v, op)| matches!(op, Inst::Length(x) if x == list).then_some(v))
+    }
+}
+
 struct Tail<'a> {
     call: Val,
     next: &'a [Val],
@@ -311,7 +334,6 @@ impl Writer {
     fn stream(&mut self, p: &Producer<'_>, readers: &[Reader<'_>], count: bool) -> Option<()> {
         let arity = p.next.len();
         let inputs = p.f.repr[..arity].iter().copied();
-        let mut make = vec![Val::NONE; p.f.repr.len()];
         self.start(inputs.clone());
         let mut initial = Vec::new();
         for r in readers {
@@ -320,7 +342,9 @@ impl Writer {
                 initial.push(self.scalar(r.seed, v, &mut names)?);
             }
         }
-        let size = count.then(|| self.push(Inst::Num(0), Repr::WORD));
+        // One length gives the append position. Any other reads need the count.
+        let size =
+            (count || p.lengths().nth(1).is_some()).then(|| self.push(Inst::Num(0), Repr::WORD));
         let width = initial.len();
         let params = self
             .ssa
@@ -330,16 +354,14 @@ impl Writer {
         let states = readers.iter().flat_map(Reader::states);
         let types = inputs.chain(states).chain(size.map(|_| Repr::WORD));
         let first = self.start(types.clone());
-        for (i, x) in make[..arity].iter_mut().enumerate() {
-            *x = first + i;
-        }
-        self.stream_test(p, &mut make)?;
         let acc = first + arity;
         let index = size.map(|_| acc + width);
+        let mut make = p.bind(first, index);
+        self.stream_test(p, &mut make)?;
         let next = self.stream_step(p, readers, &mut make, acc, index)?;
         let args = self.ssa.arguments(next);
         self.stream_back(p, header, args, types);
-        self.stream_results(readers, acc, index)
+        self.stream_results(readers, acc, index.filter(|_| count))
     }
 
     fn stream_results(
