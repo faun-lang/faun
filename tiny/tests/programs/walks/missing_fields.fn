@@ -1,0 +1,30 @@
+# Walk a list of tagged unions where some constructors have no list or text.
+
+Step : [Stop, Sum(List(Nat)), Named(Str, Nat)]
+
+weigh : Step -> Nat
+weigh(step) -> step is (
+  Stop then 1
+  Sum(xs) then xs.sum()
+  Named(name, n) then name.size() * n
+)
+
+total : (List(Step), Nat) -> Nat
+total([], sum) -> sum
+total([step, *rest], sum) -> total(rest, sum * 3 + weigh(step))
+
+# The last item that isn't a stop, and how many items come after it.
+last : (List(Step), Step, Nat) -> (Step, Nat)
+last([], found, n) -> (found, n)
+last([Stop, *rest], found, n) -> last(rest, found, n + 1)
+last([step, *rest], _, _) -> last(rest, step, 0)
+
+main!(host) -> (
+  n = host.args!().size()
+  steps = [Stop, Sum([n, 4]), Named("a name too long for one word", n + 2), Stop]
+  host.println!("${total(steps, 0)}")
+  (step, after) = last(steps, Stop, 0)
+  host.println!("${weigh(step)} ${after}")
+  host.println!("${total(steps.reverse(), n)}")
+  host.exit!(0)
+)
