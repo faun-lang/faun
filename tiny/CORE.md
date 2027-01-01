@@ -1192,6 +1192,8 @@ When the list is empty, the allocator takes a batch of whole objects from
 the arena. It returns the first and links the rest through their count words.
 The batch holds a power of two objects and takes at least 1 KiB and less than
 2 KiB. Fresh and reused objects get their count and kind in the same place.
+After its first batch each size takes them from a stretch of its own, which has room
+for 32, so that a tree built in one go doesn't have other sizes between its nodes.
 An allocation of over 32 KiB has its own mapping. Above 1 KiB, sizes round up to a power of
 two so that a later list of a similar size can use it. Pages that nothing
 touches take no memory. Mappings above 32 MiB go back to the operating

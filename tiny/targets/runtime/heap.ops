@@ -55,6 +55,28 @@ fn bump(bytes) {
     return slot;
 }
 
+# Where the next piece for a free list is, this far after the list. The top 16 bits
+# say how many pieces are left there.
+const STRETCH = 4096;
+const PIECE = 281474976710656;
+const PIECES = 32;
+# A processor can mistake a read for one of a recent write at the same distance from
+# a page, so stretches start at different ones.
+const STAGGER = 832;
+
+# Space to refill a free list. After the first piece each list takes them from a
+# stretch of its own, so that values made one after another stay together.
+fn piece(head, bytes) {
+    next = load(head + STRETCH);
+    if !next {
+        store(head + STRETCH, 1);
+        return bump(bytes);
+    }
+    if next < PIECE { next = bump(bytes * PIECES + STAGGER) + PIECES * PIECE; }
+    store(head + STRETCH, next - PIECE + bytes);
+    return next & 0xffffffffffff;
+}
+
 # Free a part of what waits for it. Then take a value from a list, if it has one.
 fn reclaim(head) {
     count = load(heap + PENDING);
@@ -70,11 +92,12 @@ fn reclaim(head) {
 # Free values of one size link through the word with the count. Refill an
 # empty list with between one and two KiB, returning its first value.
 cold fn fresh(words) {
-    value = reclaim(heap + RECORDS + words * 8);
+    head = heap + RECORDS + words * 8;
+    value = reclaim(head);
     if value { return value; }
     size = words * 8 + 8;
     bytes = size << (10 - log(size));
-    slot = bump(bytes);
+    slot = piece(head, bytes);
     end = slot + bytes;
     next = 0;
     while end > slot + size {
@@ -82,15 +105,16 @@ cold fn fresh(words) {
         store(end, next);
         next = end + 8;
     }
-    store(heap + RECORDS + words * 8, next);
+    store(head, next);
     return slot + 8;
 }
 
 cold fn fresh_small(size) {
-    value = reclaim(heap + SLOTS + size);
+    head = heap + SLOTS + size;
+    value = reclaim(head);
     if value { return value; }
     bytes = size << (10 - log(size));
-    slot = bump(bytes);
+    slot = piece(head, bytes);
     end = slot + bytes;
     next = 0;
     while end > slot + size {
@@ -99,7 +123,7 @@ cold fn fresh_small(size) {
         store(end + 8, next);
         next = end + 16;
     }
-    store(heap + SLOTS + size, next);
+    store(head, next);
     store(slot, size);
     return slot + 16;
 }
