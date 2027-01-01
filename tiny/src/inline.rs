@@ -293,6 +293,7 @@ impl Functions {
                 let (v, inst) = f.code[i];
                 self.arrays |= inst.makes_array();
                 self.cuts |= f.cuts(inst);
+                self.prepend(f, inst);
                 if let Inst::Call(to, args) = inst {
                     self.known(to.index());
                     // Earlier calls can run again on the next recursive step.
@@ -319,6 +320,15 @@ impl Functions {
         if f.constant {
             self.constants.push(id);
             self.numbers.push(self.all.get(body).number());
+        }
+    }
+
+    /// Note the function whose result gets an item in front.
+    fn prepend(&mut self, f: &Ssa, inst: Inst) {
+        if let Inst::Host(Host::Cons, args) = inst
+            && let Some(Inst::Call(to, _)) = f.earlier(f.args(args)[0])
+        {
+            self.share.prepended.push(to);
         }
     }
 

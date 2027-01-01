@@ -519,6 +519,7 @@ impl Ssa {
             Host::Flatten
             | Host::Array
             | Host::ArrayOver
+            | Host::RoomyArray
             | Host::Swap
             | Host::Reverse
             | Host::Rotate
@@ -930,6 +931,7 @@ routines! {
     Output(BYTES, INDEX) -> U64,
     Array(INDEX) -> LIST,
     ArrayOver(INDEX, LIST) -> LIST,
+    RoomyArray(INDEX) -> LIST,
     Cons(LIST) -> LIST,
     Concat(LIST, LIST) -> LIST,
     ConcatPart(LIST, LIST, INDEX, INDEX) -> LIST,

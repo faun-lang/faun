@@ -223,11 +223,11 @@ impl Origin {
 impl Inst {
     /// Each of these returns a list with one owner.
     const fn fresh_list(self) -> bool {
-        use Host::{Append, Array, Cons, CopyPart, Flatten, RepeatWord, Sublist};
+        use Host::{Append, Array, Cons, CopyPart, Flatten, RepeatWord, RoomyArray, Sublist};
         matches!(
             self,
             Self::Host(
-                Array | Append | RepeatWord | Flatten | Cons | Sublist | CopyPart,
+                Array | RoomyArray | Append | RepeatWord | Flatten | Cons | Sublist | CopyPart,
                 _
             )
         )
@@ -261,6 +261,49 @@ pub(crate) struct Program {
     sunk: Vec<Inst>,
     renewal: crate::renew::Renewal,
     overwrites: Overwrites,
+    /// The functions whose callers put an item in front of the result.
+    pub(crate) prepended: Vec<FunId>,
+}
+
+/// Leave room in front of each new list that gets an item there. `result` says whether
+/// the callers put one in front of the result.
+fn leave_room(ssa: &mut Ssa, result: bool) {
+    for b in 0..ssa.blocks.len() {
+        for at in ssa.blocks[b].range() {
+            if let Inst::Host(Host::Cons, args) = ssa.code[at].1 {
+                room_before(ssa, ssa.args(args)[0]);
+            }
+        }
+        if let End::Return(args) = ssa.blocks[b].end
+            && let (true, &[list]) = (result, ssa.args(args))
+        {
+            room_before(ssa, list);
+        }
+    }
+}
+
+/// Leave room before `list` if it's new, or before the new lists that a call fills.
+/// A list of bytes is usually short enough to move in a few steps, and then it can
+/// still grow in place.
+fn room_before(ssa: &mut Ssa, list: Val) {
+    let array = |ssa: &Ssa, v: Val| {
+        let at = ssa.code.binary_search_by_key(&v, |c| c.0).ok()?;
+        let Inst::Host(Host::Array | Host::ArrayOver, args) = ssa.code[at].1 else {
+            return None;
+        };
+        Some((at, ssa.args(args)[0]))
+    };
+    let lists = match ssa.earlier(list) {
+        Some(Inst::Call(_, args)) => ssa.args(args).to_vec(),
+        _ => vec![list],
+    };
+    for v in lists {
+        if ssa.repr[v.index()].stride() > 1
+            && let Some((at, n)) = array(ssa, v)
+        {
+            ssa.code[at].1 = Inst::Host(Host::RoomyArray, ssa.arguments([n]));
+        }
+    }
 }
 
 impl Program {
@@ -278,6 +321,7 @@ impl Program {
         let counted = ssa.repr.iter().copied().any(Repr::counted);
         if counted {
             let overwrites = self.overwrites.find(ssa);
+            leave_room(ssa, self.prepended.contains(&FunId::new(id)));
             self.borrow_parameters(id, ssa);
             if overwrites {
                 Overwrites::check(ssa, &self.loans);
@@ -985,7 +1029,7 @@ impl Program {
     }
 
     fn call(&mut self, ssa: &Ssa, j: usize, after: usize, args: Args, taken: u64) {
-        use Host::{Append, Arguments, Array, Cons, Grow, Private, SplitText};
+        use Host::{Append, Arguments, Array, Cons, Grow, Private, RoomyArray, SplitText};
         let args = ssa.args(args);
         let (v, inst) = ssa.code[j];
         // A call can borrow and take the same value. Keep the borrow live
@@ -999,7 +1043,10 @@ impl Program {
         if (grows
             || matches!(
                 inst,
-                Inst::Host(Private | Array | Grow | SplitText | Arguments, _)
+                Inst::Host(
+                    Private | Array | RoomyArray | Grow | SplitText | Arguments,
+                    _
+                )
             ))
             && pointers(ssa, v)
         {
