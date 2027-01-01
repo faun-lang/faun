@@ -1634,10 +1634,11 @@ a general register or an XMM register for each argument position. A
 pair of three-dimensional vectors fits in `xmm2` through `xmm7`.
 When the callee keeps these arguments in registers, the emitter records
 which ones. Callers put the arguments there directly, saving a shuffle
-at entry. Further arguments keep their stack slots. If the emitter has
-already written a call to this function, even a recursive one, both sides
-keep the usual argument registers. At a tail call to the same function,
-unchanged arguments get first choice of their incoming registers.
+at entry. Further arguments keep their stack slots. An earlier call fixes
+the argument registers for all callers. If the first call is recursive,
+an unchanged argument can stay in its register when no other argument
+needs it. For example, a tree insertion can leave the new key and value in
+place all the way down the tree.
 
 Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the
 registers that the callee can change if the path after the call reads them. The emitter notes which registers

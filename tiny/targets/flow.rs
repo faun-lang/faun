@@ -2,7 +2,6 @@
 //! stack frame and register moves.
 use super::{
     ARGS, Code, DOUBLES, EQUAL, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS,
-    argument,
 };
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val, narrow, wide};
@@ -62,11 +61,12 @@ impl Code {
             }
             _ => return 0,
         };
-        let registers = match self.functions.get(callee.0) {
-            Some((_, _, Some(rs))) if rs[0] != 0 => &rs[..],
-            _ => &REGS[..ARGS],
-        };
-        let arguments = registers.iter().take(args).fold(0, |all, r| all | 1 << r);
+        let registers = self.functions.get(callee.0).and_then(|f| f.2.as_ref());
+        let mut arguments = 0;
+        for (i, &usual) in REGS[..ARGS].iter().take(args).enumerate() {
+            let r = registers.map_or(0, |rs| rs[i]);
+            arguments |= 1 << if r == 0 { usual } else { r };
+        }
         self.changes(callee) | arguments
     }
 
@@ -117,7 +117,7 @@ impl Code {
             self.functions[self.caller].2 = Some(registers);
         } else {
             for (i, p) in f.blocks[0].params().enumerate() {
-                self.queue(self.homes.loc(p), argument(i, self.homes.double(p)));
+                self.queue(self.homes.loc(p), self.parameter(Callee(self.caller), i, p));
             }
             self.shuffle();
         }
