@@ -74,6 +74,8 @@ pub(crate) struct Loans {
     next: usize,
     /// The first block that leads to each block after the first.
     sources: Vec<usize>,
+    /// Whether something takes an item that a list lends, so that has to count it.
+    pub(crate) given: bool,
 }
 
 impl Loans {
@@ -97,7 +99,7 @@ impl Loans {
     ) -> (bool, u64) {
         self.prepare(ssa, borrowed);
         let mut reads = Reads {
-            reader: true,
+            reader: !self.given,
             mask: u64::MAX,
             late: Some(u64::MAX),
         };
@@ -152,6 +154,7 @@ impl Loans {
 
     fn prepare(&mut self, ssa: &mut Ssa, borrowed: &[Option<u64>]) {
         self.uses.clear();
+        self.given = false;
         // A record can copy an item that has only numbers.
         let copies = |x: &Val| {
             let at = ssa.code.binary_search_by_key(x, |c| c.0);
@@ -324,6 +327,7 @@ impl Loans {
         let outlives = whole.last > uses.last || !owns(ssa, base);
         let apart = !field && !uses.passed && !whole.updated && whole.next > uses.last && outlives;
         if apart || self.lendable(v, base, field) {
+            self.given |= uses.taken != usize::MAX;
             self.uses[v.index()].taken = usize::MAX;
             self.read(base, uses.last);
         } else {

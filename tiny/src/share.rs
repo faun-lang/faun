@@ -296,10 +296,11 @@ impl Program {
             pin(ssa);
         }
         self.bound(id, ssa);
-        if ssa.repr.iter().copied().any(Repr::counted) {
+        let counted = ssa.repr.iter().copied().any(Repr::counted);
+        if counted {
             self.borrow_parameters(id, ssa);
         }
-        if ssa.repr.iter().copied().any(Repr::counted) {
+        if counted && self.loans.given || ssa.repr.iter().copied().any(Repr::counted) {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
             self.saved.clear();
