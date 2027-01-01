@@ -14,6 +14,8 @@ struct Counted {
     next: Args,
     /// The item that each step starts by reading from a constant list.
     item: Option<(Val, Inst)>,
+    /// The blocks that stop the loop early, by setting the index to the count.
+    stops: Vec<usize>,
 }
 
 impl Body<'_> {
@@ -37,10 +39,23 @@ impl Body<'_> {
         let counted = self.counted(i)?;
         let known = counted.item.is_some();
         let body = &self.blocks[i..=counted.last];
-        let mut size = body.len() - 1;
+        let mut size = 0;
+        let mut constant = vec![counted.index];
         for block in body {
-            size += block.code.len();
-            for &(_, inst) in &self.code[block.range()] {
+            size += block.code.len() + usize::from(!block.code.is_empty());
+            for &(v, inst) in &self.code[block.range()] {
+                // Arithmetic on the index and constants is done while compiling.
+                let fixed = |v: &Val| {
+                    constant.contains(v) || matches!(self.defined(i - 1, *v), Some(Inst::Num(_)))
+                };
+                if match inst {
+                    Inst::Num(_) => true,
+                    Inst::Binary(_, a, b) => [a, b].iter().all(fixed),
+                    _ => false,
+                } {
+                    constant.push(v);
+                    size -= 1;
+                }
                 if let Inst::Call(to, _) = inst {
                     let callee = calls.functions[to.index()];
                     if !known && !matches!(callee.state, State::Inline(_)) {
@@ -51,10 +66,14 @@ impl Body<'_> {
             }
         }
         // Without known items a copy only saves the counting, so the loop must
-        // be small and run often.
-        let limit = if known { COPY_LIMIT } else { LARGE };
+        // be small and run often. A step that can stop the loop saves more.
+        let limit = match (counted.stops.is_empty(), known) {
+            (false, _) => 3 * LARGE,
+            (_, true) => COPY_LIMIT,
+            _ => LARGE,
+        };
         let around = |b: &Block| matches!(b.end, End::Jump(to, _) if to.index() < i - 1);
-        (counted.count <= limit / size
+        (counted.count.saturating_mul(size) <= limit
             && (known || calls.often || self.blocks[counted.last + 1..].iter().any(around)))
         .then_some(counted)
     }
@@ -76,30 +95,65 @@ impl Body<'_> {
         let (End::Jump(to, init), End::Jump(back, next)) = (pre.end, tail.end) else {
             return None;
         };
-        let (_, Inst::Binary(Bin::Add, left, one)) = *self.code[tail.range()].last()? else {
-            return None;
-        };
         let op = |x| self.defined(i - 1, x);
         let start = op(*self.args(init).first()?)?;
-        let (Inst::Num(0), Inst::Num(count @ 1..), Inst::Num(1)) =
-            (start, op(limit)?, self.defined(last + 1, one)?)
-        else {
+        let (Inst::Num(0), Inst::Num(count @ 1..)) = (start, op(limit)?) else {
             return None;
         };
         if (yes.index(), to.index(), back.index()) != (i, i - 1, i - 1)
-            || (index, index) != (header.params().next()?, left)
-            || self.code[tail.range()].last()?.0 != self.args(next)[0]
+            || header.params().next() != Some(index)
             || !self.forward(i..last)
         {
             return None;
         }
+        let stops = self.stops(i..last, (index, count), next)?;
         Some(Counted {
             index,
             count: usize::try_from(count).ok()?,
             last,
             next,
             item: self.item(i, index),
+            stops,
         })
+    }
+
+    /// The blocks of a loop's body that stop it early. They jump to the last one,
+    /// which either advances the index or takes it from every block before it.
+    fn stops(
+        self,
+        body: std::ops::Range<usize>,
+        (index, count): (Val, i64),
+        next: Args,
+    ) -> Option<Vec<usize>> {
+        let last = body.end;
+        let advances = |v: Val| {
+            matches!(self.defined(last + 1, v), Some(Inst::Binary(Bin::Add, a, one))
+                if a == index && matches!(self.defined(last + 1, one), Some(Inst::Num(1))))
+        };
+        let mut stops = vec![];
+        if advances(*self.args(next).first()?) {
+            return Some(stops);
+        }
+        let (header, tail) = (&self.blocks[body.start - 1], &self.blocks[last]);
+        let mut params = tail.params().zip(header.params());
+        if !tail.params().eq(self.args(next).iter().copied())
+            || params.any(|(a, b)| self.repr[a.index()] != self.repr[b.index()])
+        {
+            return None;
+        }
+        for j in body {
+            if let End::Jump(to, args) = self.blocks[j].end
+                && to.index() == last
+            {
+                let to = self.args(args)[0];
+                if matches!(self.defined(last, to), Some(Inst::Num(n)) if n == count) {
+                    stops.push(j);
+                } else if !advances(to) {
+                    return None;
+                }
+            }
+        }
+        Some(stops)
     }
 
     /// Whether these blocks only jump to later ones, up to the next.
@@ -212,7 +266,9 @@ impl Writer {
             last,
             next,
             item,
+            stops,
         } = f.short(i, calls)?;
+        let limit = i64::try_from(count).ok()?;
         let items = match item {
             Some((item, list)) => self.items(f, list, count, f.repr[item.index()], calls)?,
             None => vec![],
@@ -220,21 +276,23 @@ impl Writer {
         self.ssa.blocks[self.starts[i - 1].index()].end =
             End::Jump(BlockId::new(i), Args::default());
         let first = wide(f.blocks[i - 1].params.start);
+        let mut stopped = vec![];
         for (step, n) in (0..count).zip(0..) {
             self.names[index.index()] = self.push(Inst::Num(n), f.repr[index.index()]);
             if let Some((item, _)) = item {
                 self.names[item.index()] = items[step];
             }
             self.unrolling = true;
-            self.append_step(f, i..last + 1, items.len().min(1), calls);
+            let skip = items.len().min(1);
+            self.append_step(f, i..last + 1, skip, calls, (&stops, &mut stopped));
             self.unrolling = false;
-            let end = self.names.len();
-            for x in f.args(next) {
-                self.names.push(self.names[x.index()]);
-            }
-            self.names.copy_within(end.., first);
-            self.names.truncate(end);
-            self.convert(first, &f.repr[first..], next.len());
+            self.carry(f, next, first);
+        }
+        if !stopped.is_empty() {
+            let end = first + next.len();
+            self.meet(first + 1..end, &f.repr[first + 1..end], &stopped);
+            // The loop is over, so the index is the count.
+            self.names[first] = self.push(Inst::Num(limit), f.repr[first]);
         }
         self.end(End::Jump(BlockId::new(last + 1), Args::default()), true);
         // The blocks after the first are part of the copies.
@@ -243,14 +301,47 @@ impl Writer {
         Some(last)
     }
 
+    /// Name the parameters of a loop, from `first`, after what a step passes on.
+    fn carry(&mut self, f: Body<'_>, next: Args, first: usize) {
+        let end = self.names.len();
+        for x in f.args(next) {
+            self.names.push(self.names[x.index()]);
+        }
+        self.names.copy_within(end.., first);
+        self.names.truncate(end);
+        self.convert(first, &f.repr[first..], next.len());
+    }
+
+    /// Start a block for what follows a loop. Its parameters are the values that the
+    /// last step leaves in `names`, or that the blocks in `stopped` pass after an index.
+    fn meet(&mut self, names: std::ops::Range<usize>, to: &[Repr], stopped: &[usize]) {
+        let args = self.names[names.clone()].iter().copied();
+        let args = self.ssa.arguments(args);
+        let exit = BlockId::new(self.ssa.blocks.len());
+        self.end(End::Jump(exit, args), true);
+        let first = self.start(to.iter().copied());
+        for (k, i) in names.enumerate() {
+            self.names[i] = first + k;
+        }
+        for &block in stopped {
+            let end = &mut self.ssa.blocks[block].end;
+            if let End::Jump(_, args) = *end {
+                let args = args.range();
+                *end = End::Jump(exit, Args::new(args.start + 1..args.end));
+            }
+        }
+    }
+
     /// Append the body of a loop to the current block, without its first `skip`
-    /// instructions or the jump back.
+    /// instructions or the jump back. Add the copies of the blocks in `stops` to
+    /// `stopped`, without deciding where they jump.
     fn append_step(
         &mut self,
         f: Body<'_>,
         body: std::ops::Range<usize>,
         skip: usize,
         calls: &Calls<'_>,
+        (stops, stopped): (&[usize], &mut Vec<usize>),
     ) {
         let first = self.starts.len();
         for i in body.clone() {
@@ -265,10 +356,18 @@ impl Writer {
             if i + 1 != body.end {
                 let end = self.renamed_end(f, 0, block.end);
                 self.end(end, !block.code.is_empty());
+                if stops.contains(&i) {
+                    stopped.push(self.block().index());
+                }
             }
         }
         let starts = &self.starts[first..];
         for start in starts {
+            if stopped.last().is_some_and(|&b| b + 1 >= start.index())
+                && stopped.contains(&(start.index() - 1))
+            {
+                continue;
+            }
             self.ssa.blocks[start.index() - 1]
                 .end
                 .each_target(|t| *t = starts[t.index() - body.start - 1]);

@@ -1,0 +1,50 @@
+# Searches that are short enough to write out every step.
+
+Board = List(U8)
+
+# Whether `digit` is in no cell of the row, the column or the box of `at`.
+fits : (Board, Nat, U8) -> Bool
+fits(board, at, digit) -> (
+  row = at / 9 * 9
+  column = at % 9
+  corner = at / 27 * 27 + column / 3 * 3
+  List.range(9).all(|i|
+    board.get(row + i) != Ok(digit)
+    & board.get(column + i * 9) != Ok(digit)
+    & board.get(corner + i / 3 * 9 + i % 3) != Ok(digit)
+  )
+)
+
+# The first step in any direction that reaches `digit`.
+direction : (Board, Nat, U8) -> Nat
+direction(board, at, digit) ->
+  [1, 9, 10, 8].find_index(|step| board.get(at + step) == Ok(digit)).ok_or(4)
+
+# How far the cells after `at` increase, up to five.
+climb : (Board, Nat) -> Nat
+climb(board, at) -> List.range(5)
+  .keep_while(|i| board.get(at + i).ok_or(0) < board.get(at + i + 1).ok_or(0))
+  .size()
+
+# The sum of four cells, or of those before the first zero.
+total : (Board, Nat) -> Result(Nat, [Stopped(Nat)])
+total(board, at) -> List.range(4).try_fold(0, |sum, i| (
+  cell = board.get(at + i * 3).ok_or(0).to_nat()
+  if cell == 0 then Error(Stopped(sum)) else Ok(sum + cell)
+))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size() + 7
+  board = List.range(81).map(|i| U8.wrap(i * i * n / 5 % 10))
+  cells = List.range(81)
+  [
+    cells.map(|at| if fits(board, at, 3) then 1 else 0),
+    cells.map(|at| if fits(board, at, 8) then 1 else 0),
+    cells.map(|at| direction(board, at, 6)),
+    cells.map(|at| climb(board, at)),
+    cells.map(|at| total(board, at) is (
+      Ok(sum) then sum
+      Error(Stopped(sum)) then 100 + sum
+    )),
+  ].inspect()
+))
