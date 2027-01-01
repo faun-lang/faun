@@ -1145,15 +1145,15 @@ main!(h) -> (
 
 #[test]
 fn parts_of_a_split_need_a_copy_only_if_something_keeps_them() {
-    let build = |second: &str| {
+    let build = |first: &str, second: &str| {
         let text = format!(
-            "read : List(Str) -> List(Str)
-read(lines) -> lines.map(|line| line.split(\",\") is (
-  [n, _] if Nat.from_str(n) == Ok(7) then \"\"
+            "read : (List(Str), Nat) -> List(Str)
+read(lines, h) -> lines.map(|line| line.split(\",\") is (
+  [n, *] if {first} then \"\"
   [_, name] then {second}
   _ then \"\"
 ))
-main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\"))).size()))"
+main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\")), h.args!().size()).size()))"
         );
         let program = build("main.fn", &text).unwrap();
         let counts = program.functions.values().map(|f| {
@@ -1165,9 +1165,14 @@ main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\"))
         });
         counts.max().unwrap()
     };
-    let [splits, copies] = build("name");
-    assert!(splits > 0 && copies == splits);
-    let [splits, copies] = build("if name == \"b\" then \"x\" else \"y\"");
+    for first in ["Nat.from_str(n) == Ok(7)", "h > 1"] {
+        let [splits, copies] = build(first, "name");
+        assert!(splits > 0 && copies == splits);
+    }
+    let [splits, copies] = build(
+        "Nat.from_str(n) == Ok(7)",
+        "if name == \"b\" then \"x\" else \"y\"",
+    );
     assert!(splits > 0 && copies == 0);
 }
 
