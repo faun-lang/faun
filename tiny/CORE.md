@@ -1308,6 +1308,10 @@ function that returns a tag and two indices can have a different limit on
 each index. A recursive call that returns all three unchanged adds no
 possible values to those of the base cases.
 
+A loop that only ever replaces a number with small ones, or keeps it, has a small
+number there. The position in `xs.find_index(f)` is one, so the loop has nothing
+to release on each step. If the loop adds to the number, no bound holds.
+
 Before inlining, [sizes.rs](src/inline/sizes.rs) bounds the number of bits
 in a natural number. Each argument to a function contributes to the bound
 on its parameter. Each result takes its bound from the corresponding return

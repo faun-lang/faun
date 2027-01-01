@@ -2340,6 +2340,37 @@ main!(host) -> (
 }
 
 #[test]
+fn bound_what_loops_replace() {
+    for (step, small) in [
+        ("if xs.get(i) == Ok(3) then i else found", true),
+        (
+            "if xs.get(i) == Ok(3) then (if i > 5 then i else 7) else found",
+            true,
+        ),
+        ("if xs.get(i) == Ok(3) then found + 1 else found", false),
+        ("List.range(i).fold(found, |sum, j| sum + j * found)", false),
+    ] {
+        let text = format!(
+            "last : List(Nat) -> Nat
+last(xs) -> List.range(xs.size()).fold(1, |found, i| {step})
+main!(host) -> host.exit!(U8.wrap(last(host.args!().map(.size()))))"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let header = |f: &Ssa| {
+            let back = f.blocks.iter().enumerate().rev();
+            back.filter_map(|(i, b)| match b.end {
+                End::Jump(to, _) if to.index() <= i => f.blocks[to.index()].params().nth(1),
+                _ => None,
+            })
+            .find(|v| f.repr[v.index()].number())
+            .map(|v| f.ranges[v.index()].small())
+        };
+        let found: Vec<_> = program.functions.values().filter_map(header).collect();
+        assert_eq!(found, [small], "{step}");
+    }
+}
+
+#[test]
 fn decide_checks_in_unrolled_steps() {
     let text = "order = [2, 0, 3, 1]
 word : (List(U32), Nat) -> U32
