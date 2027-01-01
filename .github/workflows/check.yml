@@ -28,7 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # The merge commit and both parents, including the PR base.
+          # The merge commit and both parents.
           fetch-depth: 2
           persist-credentials: false
       - uses: taiki-e/install-action@v2
@@ -36,10 +36,9 @@ jobs:
           tool: just@1.59.0
       - run: sudo apt-get update && sudo apt-get install -y cc65
       - run: python3 -m unittest discover -s tools
-      - run: just compare "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+      # Not the event's base.sha, which is not fetched if main has moved since.
+      - run: just compare HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
       - uses: actions/upload-artifact@v4
         if: always() && hashFiles('target/compare/latest.json') != ''
         with:
