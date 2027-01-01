@@ -389,14 +389,15 @@ fn speculate(
     widened: &HashMap<ValueId, Class>,
     pass: &mut Choices<'_>,
 ) {
+    let source = rebuild.source();
+    let own = source.class(results[0]);
     // A conversion to a narrower class may only be valid if this arm is taken.
     // Skip it here, and narrow the chosen value.
     if let Op::Convert { value } = op
-        && rebuild.source().fitted.contains(&results[0])
-        && (rebuild.source().class(value)).fits(Class::Word, rebuild.source().word())
+        && source.fitted.contains(&results[0])
+        && (source.class(value)).fits(Class::Word, source.word())
     {
-        let class = rebuild.source().class(results[0]);
-        let kept = unfitted(b, class, rebuild.value(value));
+        let kept = unfitted(b, own, rebuild.value(value));
         rebuild.stands_for(results[0], kept);
         return;
     }
@@ -406,14 +407,10 @@ fn speculate(
     };
     let value = match op {
         Op::Binary { op, left, right } => {
-            // A difference above zero means that the subtraction didn't stop at
-            // zero.
-            let own = rebuild.source().class(results[0]);
+            // A difference above zero shows that the subtraction didn't stop there.
             let above_zero = own.facts().is_some_and(|facts| facts.low > 0);
-            let op = match op {
-                Binary::Monus if above_zero => Binary::Sub,
-                _ => op,
-            };
+            let exact = op == Binary::Monus && above_zero;
+            let op = if exact { Binary::Sub } else { op };
             b.binary_at(class, op, rebuild.value(left), rebuild.value(right))
         }
         Op::Shift {
