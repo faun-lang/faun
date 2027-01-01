@@ -120,6 +120,12 @@ impl Code {
             self.jump(None, self.labels[to.index()]);
         }
         let near = self.homes.loc(result).register().unwrap_or(0);
+        // Both values are there before the comparison, so neither can replace a variable of
+        // a loop that the comparison reads.
+        let operands = self.fused(code, test).map_or([test; 2], |(_, vs, _)| vs);
+        for v in operands {
+            self.homes.occupy(self.homes.loc(v));
+        }
         let [a, b] = choice.values.map(|v| self.homes.read(v, near));
         let r = self.output(result);
         self.give(result, r);
