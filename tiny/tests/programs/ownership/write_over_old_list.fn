@@ -1,0 +1,33 @@
+# run: 0, 1, 5, 40
+at : (List(U64), Nat) -> U64
+at(xs, i) -> xs.get(i).ok_or(0)
+
+# Writes over `to`.
+smooth : (List(U64), List(U64)) -> List(U64)
+smooth(from, to) -> List.range(to.size()).map(|k|
+  if k % 7 == 0 then at(to, k) else at(from, k - 1) + at(from, k) + at(from, k + 1)
+)
+
+# Needs another list, because it also reads the next item.
+slide : List(U64) -> List(U64)
+slide(xs) -> List.range(xs.size()).map(|k| at(xs, k) + at(xs, k + 1))
+
+add : (List(U64), List(U64)) -> List(U64)
+add(xs, ys) -> xs.map2(ys, |x, y| x + y)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  first = List.range(n).map(|k| U64.wrap(k * 3))
+  second = List.range(n).map(|k| U64.wrap(k + 1))
+  longer = List.range(n + 1).map(U64.wrap)
+  kept = List.range(n).map(|k| U64.wrap(k * k))
+  (a, b) = 3.times((first, second), |(a, b)| (
+    b = smooth(a, b)
+    (smooth(b, a), b)
+  ))
+  same = smooth(a, a)
+  c = 2.times(b, |xs| slide(add(xs, kept)))
+  short = List.range(n).map(|k| at(longer, k) * 2)
+  both = add(short, short)
+  [a, same, c, short, both, kept].map(.inspect()).join("\n")
+))

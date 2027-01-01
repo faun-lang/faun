@@ -701,6 +701,15 @@ can go straight to allocating the buffer. When an update replaces a pointer,
 the program drops the old reference just as it would for a local value.
 A slot that the program already emptied needs no count.
 
+A loop that fills a new list can do without one too. In
+`to.map2(from, |old, x| old + x)` it reads `to` only at the index it fills next. If
+nothing needs `to` after that, [overwrite.rs](src/overwrite.rs) passes it to the routine
+that makes the new list. That returns `to` if it has the right length and no other owner.
+It works for the second list as well, and for `List.range(n).map(|i| to.get(i)...)`. The
+items have to be numbers that need no counts. A stencil that goes from one grid to
+another and back then takes two lists instead of three. On large grids it runs almost
+twice as fast, since the third doesn't fit in the cache.
+
 A loop can start with a fresh list and update it in every iteration.
 If every path to the next iteration hands over its only reference,
 the [ownership walk](src/share.rs) replaces the check with a move.
