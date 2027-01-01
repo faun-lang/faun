@@ -145,6 +145,11 @@ include values around 2^61 and up to 10^25. About half of the programs are
 ordinary functions over lists and texts, and the others nest expressions
 deeply. About 1% of the programs use something that tiny-core rejects.
 
+With `--data` it makes the programs of [fuzz_data.py](fuzz_data.py) instead.
+These rebuild trees in helpers, map lists of records again and again, compute
+sequences from earlier terms, and run loops over lists that are long enough for
+vectors.
+
 To see whether it finds a kind of bug, run it on a compiler that has one. If
 a few hundred programs don't show the bug, add what they lack.
 
