@@ -5,6 +5,7 @@
 //! needs it as a list. Then everything that it can come from is a list too.
 use super::{Body, Function, Functions};
 use crate::check::{END_LIST, FAILED, TEXT, TEXTS, Ty, payload};
+use crate::range::template;
 use crate::ssa::{Args, Block, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
 use rustc_hash::FxHashMap;
 
@@ -45,6 +46,7 @@ struct Flow {
     /// The values come first, then a record of each type that something else needs.
     kinds: Vec<u32>,
     types: FxHashMap<Ty, usize>,
+    templates: Vec<Ty>,
     /// Each use of a record's field.
     uses: Vec<(usize, u32, Use)>,
     /// The fields by the root of their record and their number.
@@ -74,10 +76,11 @@ enum Use {
 }
 
 impl Flow {
-    fn new(count: usize) -> Self {
+    fn new(count: usize, templates: Vec<Ty>) -> Self {
         Self {
             whole: vec![false; count],
             kinds: (0..narrow(count)).collect(),
+            templates,
             ..Self::default()
         }
     }
@@ -109,6 +112,7 @@ impl Flow {
 
     /// Something needs a record that is like all the others of its type.
     fn need_record(&mut self, x: usize, ty: Ty) {
+        let ty = template(&self.templates, ty);
         let next = self.kinds.len();
         let first = *self.types.entry(ty).or_insert(next);
         if first == next {
@@ -250,8 +254,8 @@ impl Source<'_> {
 
 impl Functions {
     /// Find the lists to pass in parts and change every function that has one.
-    pub(super) fn slices(&mut self) {
-        let mut flow = Flow::new(self.all.all.repr.len());
+    pub(super) fn slices(&mut self, types: &crate::check::Types) {
+        let mut flow = Flow::new(self.all.all.repr.len(), types.templates().collect());
         let reached = self.reached();
         let mut walks = vec![None; self.table.len()];
         for &id in &reached {

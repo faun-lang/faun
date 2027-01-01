@@ -20,7 +20,7 @@ mod trees;
 mod unpack;
 mod unroll;
 mod windows;
-use unpack::{Shapes, Source};
+use unpack::{Shape, Shapes, Source};
 
 /// The most work to copy to any number of callers.
 const SMALL: usize = 14;
@@ -234,6 +234,8 @@ struct Function {
     /// Where `Functions::shapes` has its signature, if it takes or returns the
     /// fields of a record instead.
     signature: Args,
+    /// The fields of its result, if a function in the same cycle relies on them.
+    result: Option<Args>,
     constant: bool,
     framed: bool,
 }
@@ -391,12 +393,18 @@ impl Functions {
         let first_worker = self.table.len();
         self.fuse();
         if self.cuts {
-            self.slices();
+            self.slices(types);
         }
         if self.arrays || self.table.len() > 1 {
             self.sizes(types);
         }
         self.spread();
+        self.finish_each(first_worker, emitter);
+    }
+
+    /// Finish each function after those that it calls. The functions from
+    /// `first_worker` on return what several others did.
+    fn finish_each(&mut self, first_worker: usize, emitter: &mut dyn Emitter) {
         let mut open = vec![];
         for i in 0..=self.constants.len() {
             let root = self.constants.get(i).copied().unwrap_or_default();
@@ -414,8 +422,13 @@ impl Functions {
                             open.push((to.index(), 0, false));
                             continue 'next;
                         }
-                        State::Open if to.index() != id => f.state = State::Fixed,
-                        State::Open | State::Fixed => {}
+                        State::Open if to.index() != id => {
+                            open.push((id, i, inlines));
+                            self.fix(to.index());
+                            continue 'next;
+                        }
+                        State::Open => {}
+                        State::Fixed => inlines |= !f.signature.is_empty(),
                         State::Inline(_) => inlines = true,
                         // Fusion moves the result to the earlier call.
                         // Copy the caller to renumber its values in order.
@@ -443,6 +456,78 @@ impl Functions {
         }
     }
 
+    /// A caller needs the signature of a function that isn't done yet. It takes
+    /// its parameters whole, but can return a result in parts.
+    fn fix(&mut self, id: usize) {
+        self.table[id].state = State::Fixed;
+        if self.table[id].result.is_none() {
+            self.agree(id);
+        }
+        let f = self.table[id];
+        if let Some(result) = f.result {
+            let arity = self.all.get(wide(f.body)).arity();
+            self.table[id].signature = self.shapes.fixed(arity, result);
+        }
+    }
+
+    /// Find a layout for the result of a function that suits every function whose
+    /// result it can pass on. None of them needs to know how the others end.
+    fn agree(&mut self, id: usize) {
+        let repr = self.all.get(wide(self.table[id].body)).result();
+        let Some(repr) = repr.filter(|r| r.is_record()) else {
+            return;
+        };
+        let mut known = vec![(id, Shape::Open)];
+        let mut layout = Shape::Open;
+        for sure in [false, true] {
+            let mut i = 0;
+            while let Some(&(id, shape)) = known.get(i) {
+                i += 1;
+                if shape != Shape::Open {
+                    continue;
+                }
+                let f = self.table[id];
+                if f.constant || f.framed {
+                    return;
+                }
+                let body = self.all.get(wide(f.body));
+                self.callees(body, repr, &mut known);
+                let new = self.shapes.agree(body, id, layout, &known);
+                if sure && new != layout {
+                    return;
+                }
+                if new != Shape::Whole {
+                    layout = new;
+                }
+            }
+        }
+        // A call that returns just one of them would look like one that isn't split.
+        if let Shape::Fields(fields) = layout
+            && fields.len() > 1
+        {
+            for (id, _) in known.iter().filter(|k| k.1 == Shape::Open) {
+                self.table[*id].result = Some(fields);
+            }
+        }
+    }
+
+    /// Add the functions that return this type and the shapes of their results.
+    fn callees(&self, body: Body<'_>, repr: Repr, known: &mut Vec<(usize, Shape)>) {
+        for (v, inst) in body.code {
+            if let Inst::Call(to, _) = *inst
+                && body.repr[v.index()] == repr
+                && known.iter().all(|k| k.0 != to.index())
+            {
+                let f = self.table[to.index()];
+                let shape = match f.state {
+                    State::Done => self.shapes.result(f.signature),
+                    _ => Shape::Open,
+                };
+                known.push((to.index(), shape));
+            }
+        }
+    }
+
     fn function(&mut self, id: usize, inlines: bool, emitter: &mut dyn Emitter) {
         let f = self.table[id];
         self.table[id].state = State::Done;
@@ -450,6 +535,7 @@ impl Functions {
         let out = &mut self.out;
         let base = self.all.start(wide(f.body))[0];
         let calls = Calls {
+            id,
             all: &self.all,
             constants: &self.constants,
             functions: &self.table,
@@ -467,7 +553,8 @@ impl Functions {
         let sizes = out.bounds.get(base..).unwrap_or_default();
         let keep = entry.keep(body, id, f.state == State::Fixed, sizes);
         let unpack = !f.constant && !f.framed && id != 0 && f.state != State::Fixed;
-        let signature = keep.then(|| self.shapes.find(body, id, unpack)).flatten();
+        let signature = keep.then(|| self.shapes.find(body, id, unpack, f.result));
+        let signature = signature.flatten();
         if inlines && entry.state != State::Done {
             entry.body = narrow(self.all.push(&out.ssa));
         }
@@ -529,7 +616,11 @@ impl Functions {
     fn unpack(&mut self, id: usize, signature: Args, inlines: bool) {
         let out = &mut self.out;
         let entry = &mut self.table[id];
-        entry.signature = signature;
+        // Some caller may already use the first signature.
+        if entry.signature.is_empty() {
+            entry.signature = signature;
+        }
+        let signature = entry.signature;
         // A copy would still call itself with the old arguments and results.
         if !signature.is_empty() && entry.recursive {
             entry.state = State::Done;
@@ -548,7 +639,7 @@ impl Functions {
         });
         // A field carried around the loop may itself be a fresh record.
         // Only split block parameters now. The calling convention is fixed.
-        if nested && let Some(signature) = self.shapes.find(Body::of(&out.ssa), id, false) {
+        if nested && let Some(signature) = self.shapes.find(Body::of(&out.ssa), id, false, None) {
             std::mem::swap(&mut out.ssa, &mut self.spare);
             out.unpack(Source {
                 f: Body::of(&self.spare),
@@ -995,7 +1086,7 @@ impl Writer {
                     (callee.signature, calls.shapes),
                 );
                 code = code.as_slice()[more..].iter();
-            } else if callee.signature.is_empty() {
+            } else if callee.signature.is_empty() || to.index() == calls.id {
                 self.instruction(f, base, literals, (v, inst));
             } else {
                 let more = self.call(f, base, (v, to, args), callee.signature, calls.shapes);
@@ -1474,6 +1565,8 @@ impl Writer {
 
 /// The functions that the one being written can call.
 struct Calls<'a> {
+    /// The function being written. `Writer::unpack` changes its own calls.
+    id: usize,
     constants: &'a [usize],
     all: &'a Bodies,
     functions: &'a [Function],

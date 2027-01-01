@@ -1,0 +1,38 @@
+# run: 0, 4, 9
+# Functions that call each other return a tree and what is left of a list.
+
+Tree : [Leaf(Nat), Group(List(Tree))]
+Parsed = Result((Tree, List(Nat)), [End, Odd(Nat)])
+
+tree : List(Nat) -> Parsed
+tree(items) -> items is (
+  [] then Error(End)
+  [0, *rest] then group(rest, [])
+  [1, *rest] then tree(rest).or_else(|_| Ok((Leaf(1), rest)))
+  [n, *rest] then (if n % 5 == 4 then Error(Odd(n)) else Ok((Leaf(n), rest)))
+)
+
+group : (List(Nat), List(Tree)) -> Parsed
+group([], trees) -> Ok((Group(trees), []))
+group([9, *rest], trees) -> Ok((Group(trees), rest))
+group(items, trees) -> (
+  (next, rest) = tree(items)?
+  group(rest, trees.append(next))
+)
+
+show : Tree -> Str
+show(Leaf(n)) -> "${n}"
+show(Group(trees)) -> (
+  inner = trees.map(show).join(" ")
+  "(${inner})"
+)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  lists = [[0, 2, 0, 3, 9, n, 9, 7], [0, 1, 1, n], [1, 1, 0], [0, n, 0, 9], List.range(n)]
+  lists.map(|items| tree(items) is (
+    Ok((found, rest)) then "${show(found)} ${rest}"
+    Error(End) then "end"
+    Error(Odd(at)) then "odd ${at}"
+  )).join("\n")
+))

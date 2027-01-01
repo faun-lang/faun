@@ -27,10 +27,15 @@ impl Contents {
     pub(crate) fn slot(&self, repr: Repr, i: usize) -> usize {
         let t = repr.ty();
         let t = payload(t).unwrap_or(t);
-        let app = wide((ERRORS - 1).wrapping_sub(t));
-        let template = self.templates.get(app).copied().unwrap_or(t);
-        (wide(template) * 17 + i) % FIELDS
+        (wide(template(&self.templates, t)) * 17 + i) % FIELDS
     }
+}
+
+/// The declared type that `t` is an application of. Equal types can have several
+/// numbers, but the same template.
+pub(crate) fn template(templates: &[Ty], t: Ty) -> Ty {
+    let app = wide((ERRORS - 1).wrapping_sub(t));
+    templates.get(app).copied().unwrap_or(t)
 }
 
 /// Whether a test against `by` bounds the word `v` more than being an index does. The

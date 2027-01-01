@@ -1,7 +1,7 @@
 """Random programs about data that fuzz.py's expressions rarely make.
 
 Trees that helpers take apart and rebuild, records in lists, recurrences, maps with a
-state, and loops over lists long enough to do several items at once.
+state, functions that call each other, and loops over lists long enough to do several items at once.
 """
 
 import random
@@ -617,6 +617,79 @@ class Data:
                 xs = out
         self.easy = False
 
+    def cycle(self):
+        """Functions that call each other and return a value with what is left of a list."""
+        value = self.pick(["Nat", "U64", "Bool", "Str", "List(Nat)", "(Nat, Str)", "F64"])
+        fails = self.chance(0.8)
+        known = [self.name("f") for _ in range(self.pick([2, 2, 3, 4]))]
+        result = f"({value}, List(Nat))"
+        result = f"Result({result}, [Bad, Worse(Nat)])" if fails else result
+
+        def changed(v, n, xs):
+            options = {
+                "Nat": [f"({v} + {n}) % 1000", f"{xs}.size()"],
+                "U64": [f"{v} * 3 + 1", f"U64.wrap({n})"],
+                "Bool": [f"!{v}", f"{n} % 3 == 1"],
+                "Str": [f'"${{{v}.size()}}a${{{n}}}"', f'"${{{n}}}"'],
+                "List(Nat)": [f"{v}.keep(9).append({n})", xs, "[]"],
+                "(Nat, Str)": [f'({n}, "${{{xs}.size()}}")'],
+                "F64": [f"{v} * 0.5", "1.5"],
+            }[value]
+            return self.pick([v, v, *options])
+
+        def left(n, xs):
+            return self.pick([xs, xs, f"{xs}.drop(1)", f"{xs}.keep(9).append({n})"])
+
+        def done(n, xs, v):
+            if fails and self.chance(0.25):
+                return f"Error({self.pick(['Bad', f'Worse({n})'])})"
+            made = f"({changed(v, n, xs)}, {left(n, xs)})"
+            return f"Ok({made})" if fails else made
+
+        def call(n, xs, v, half=True):
+            # Two calls each get half of the steps.
+            steps = f"{n} / {self.pick([2, 3])}" if half else f"{n} - 1"
+            return f"{self.pick(known)}({steps}, {left(n, xs)}, {changed(v, n, xs)})"
+
+        def step(n, xs, v):
+            a, ys = self.name(), self.name()
+            then = self.pick([done, call])
+            kind = self.rng.randrange(6 if fails else 3)
+            if kind == 0:
+                return call(n, xs, v, half=False)
+            if kind < 3:
+                mark = "?" if fails else ""
+                return f"(\n  ({a}, {ys}) = {call(n, xs, v)}{mark}\n  {then(n, ys, a)}\n)"
+            if kind == 3:
+                other = self.pick([done, call])
+                return (
+                    f"{call(n, xs, v)} is (\n  Ok(({a}, {ys})) then {then(n, ys, a)}\n"
+                    f"  Error(_) then {other(n, xs, v)}\n)"
+                )
+            if kind == 4:
+                return f"{call(n, xs, v)}.or_else(|_| {then(n, xs, v)})"
+            return f"(\n  {a} = {call(n, xs, v)}\n  if {a}.is_ok() then {a} else {then(n, xs, v)}\n)"
+
+        for f in known:
+            n, xs, v = (self.name() for _ in range(3))
+            parts = [f"{f} : (Nat, List(Nat), {value}) -> {result}\n{f}({n}, {xs}, {v}) -> (\n"]
+            parts.append(f"  {n} > 0 else return {done(n, xs, v)}\n")
+            if self.chance(0.6):
+                test = self.pick([f"{xs}.size() > 2", f"{n} % 2 == 0", f"{xs}.get(0).ok_or(1) < {n}"])
+                parts.append(f"  {test} else return {step(n, xs, v)}\n")
+            self.define(*parts, f"  {step(n, xs, v)}\n)")
+        start = {
+            "Nat": "n", "U64": "U64.wrap(n)", "Bool": "n == 1", "Str": '"x"',
+            "List(Nat)": "[n]", "(Nat, Str)": '(n, "y")', "F64": "2.0",
+        }[value]
+        for f in known[:2]:
+            x, a, ys = (self.name() for _ in range(3))
+            arms = f'Ok(({a}, {ys})) then "${{{a}}} ${{{ys}}}"\n  Error(Bad) then "bad"\n'
+            arms += "  Error(Worse(k)) then \"worse ${k}\"\n"
+            called = f"{f}({self.pick(['n', 'n * 2', '9', '40'])}, List.range(n), {start})"
+            self.let(x, f"{called} is (\n  {arms})" if fails else called)
+            self.shown.append(x)
+
     def program(self):
         kinds = [
             self.recurrence,
@@ -627,6 +700,8 @@ class Data:
             self.record,
             self.stateful,
             self.long,
+            self.cycle,
+            self.cycle,
         ]
         for make in self.rng.sample(kinds, self.pick([1, 1, 2])):
             make()
