@@ -1,5 +1,5 @@
-//! Compute what a loop doesn't change once, before the loop. Inside a loop,
-//! compute a repeated value once too.
+//! Compute what a loop doesn't change once, before the loop. Inside a loop, or
+//! in a function that runs often, compute a repeated value once too.
 //!
 //! This runs before anything counts references, so an instruction can move as
 //! long as its operands are defined.
@@ -16,6 +16,8 @@ mod lanes;
 pub(crate) struct Loops {
     /// The outer ones come first.
     all: Vec<Loop>,
+    /// Whether the function calls itself or a loop calls it.
+    pub(crate) often: bool,
     /// The loop around each block, counted from 1.
     around: Vec<u32>,
     /// The last block that every path to a block goes through.
@@ -66,7 +68,7 @@ impl Loops {
                 });
             }
         }
-        if !self.all.is_empty() {
+        if !self.all.is_empty() || self.often {
             // An outer loop starts before those in it. Several jumps can go back
             // to one header.
             self.all
@@ -282,7 +284,7 @@ impl Loops {
         let block = &f.blocks[wide(here)];
         let number =
             matches!(inst, Inst::Num(_)) && (block.params.is_empty() || block.code.len() > 1);
-        if !number && self.around[wide(here)] == 0 {
+        if !number && !self.often && self.around[wide(here)] == 0 {
             // A traversal computes its bound once, before entering the loop.
             if matches!(inst, Inst::Length(x) if !self.written.contains(&x)) {
                 self.seen.previous(v, inst, f.repr[v.index()]);
