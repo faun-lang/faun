@@ -117,7 +117,7 @@ impl Repr {
     /// An integer known to fit below 2^61, usable as any type of integer.
     pub const NUMERAL: Self = Self::of(NUM);
     pub const DOUBLE: Self = Self::of(F64);
-    /// Four doubles in one register. A block can't use a vector of another one.
+    /// Four doubles in one register. No call can keep a vector for later.
     pub const DOUBLES: Self = Self(0x7ffd);
     /// 16 numbers of 16 bits. Reading them from a list of bytes widens each, and
     /// writing them there takes the lower halves, if the rest is zero.

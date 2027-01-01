@@ -674,9 +674,7 @@ impl Widen<'_> {
         };
         let counter = inner.to(index);
         let exit = header.params().map(|p| inner.to(p)).collect();
-        for (v, inst) in std::mem::take(&mut self.parts.body) {
-            self.place(&mut inner, v, inst);
-        }
+        self.fill(&mut inner);
         for v in &mut next {
             *v = self.reach(&mut inner, *v);
         }
@@ -691,6 +689,22 @@ impl Widen<'_> {
             next,
             exit,
         })
+    }
+
+    /// Move the new step to the inner loop.
+    fn fill(&mut self, inner: &mut Inner) {
+        let body = std::mem::take(&mut self.parts.body);
+        for &(v, inst) in &body {
+            // A vector with one item from outside stays the same in every step.
+            if let Inst::Binary(Bin::To, x, _) = inst
+                && body.iter().all(|c| c.0 != x)
+                && self.reach(inner, x) == x
+            {
+                self.parts.code.push((v, inst));
+            } else {
+                self.place(inner, v, inst);
+            }
+        }
     }
 
     /// Append an instruction to the inner loop after those that it needs.
