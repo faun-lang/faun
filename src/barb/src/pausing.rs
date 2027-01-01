@@ -1,16 +1,15 @@
 //! Splits what waits in a task into states.
 //!
-//! A target declares three routines and the types they name, and this pass writes them:
+//! A target declares two routines and the types they name, and this pass writes them:
 //!
 //! - `start_task!(value, work!)` calls `work!(value)`, which returns a `Step`, and
-//!   returns the same, or `Paused(ask, task)` at the first pause in it.
-//! - `pause_task!(ask, alone)` pauses the innermost task that was started, and returns
-//!   what that task is resumed with. Where nothing was started it returns `alone`.
-//! - `resume_task!(task, answer)` goes on from a pause, and returns as `start_task!` does.
+//!   returns the same, or the first request in it.
+//! - `resume_task!(task, answer)` goes on from a request, and returns as `start_task!` does.
 //!
-//! A function that is `where Waits(Request)` also pauses, and `start_task!` then returns
-//! `Request` with its arguments and the task, and with the number of a handle in place of
-//! the handle. Its body is for where nothing was started.
+//! A call of a function that is `where Waits(Request)` pauses the innermost task that was
+//! started, and returns what that task is resumed with. `start_task!` then returns the
+//! constructor `Request` with the call's arguments and the task, and with the number of a
+//! handle in place of the handle. The function's body is for where nothing was started.
 //!
 //! Every function between a start and a pause gets a copy that takes what to do next as a
 //! value, `After(T)`: one constructor for each place a waiting call is bound, whose
@@ -23,7 +22,7 @@
 //! What a task runs may start tasks in turn, since a call that starts or resumes one
 //! returns to where it is and does not wait itself.
 //!
-//! What was written stays, for calls outside tasks. There each pause is `alone`, so a
+//! What was written stays, for calls outside tasks. There each request is its body, so a
 //! program that starts no task is what it would be without any of this.
 //!
 //! Tasks of different results have one type, so their results are wrapped: `wrap` and
@@ -42,8 +41,8 @@ mod states;
 mod unasked;
 mod wrapped;
 
-use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
-use crate::{TypeShape, type_shape};
+use super::{Atom, Body, ConstId, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
+use crate::{Constant, ConstantView, TypeShape, type_shape};
 
 /// What a call that pauses returns in a task.
 #[derive(Clone)]
@@ -52,6 +51,8 @@ struct Request {
     ctor: CtorId,
     /// How each field before that is made of an argument.
     fields: Vec<Lent>,
+    /// The answer that its body returns and that no task is resumed with.
+    absent: Option<CtorId>,
 }
 
 /// An argument as a field of a request.
@@ -65,9 +66,7 @@ enum Lent {
 
 /// What a target declares of tasks, found by what provides it.
 struct Routines {
-    /// The `pause_task!` that has a value for where no task runs.
-    pause: Option<FnId>,
-    /// What a call of each routine is in a task, `pause` too.
+    /// What a call of each function that asks something is in a task.
     requests: Vec<(FnId, Request)>,
     resume: FnId,
     /// Each call of `start_task!`, a function of its own that calls the work.
@@ -80,10 +79,9 @@ struct Routines {
 }
 
 pub(crate) fn split(program: &mut Program) {
-    let pause = provided(program, "pause_task!").first().copied();
     let pauses: Vec<FnId> = program
         .function_ids()
-        .filter(|&id| Some(id) == pause || program.function(id).request.is_some())
+        .filter(|&id| program.function(id).request.is_some())
         .collect();
     if pauses.is_empty() {
         return;
@@ -91,15 +89,13 @@ pub(crate) fn split(program: &mut Program) {
     let starts = started(program);
     let waits = waiting(program, &pauses, &starts);
     wrapped::define(program);
-    if let Some(mut routines) = Routines::of(program, pause, &pauses, starts, waits.clone()) {
+    if let Some(mut routines) = Routines::of(program, &pauses, starts, waits.clone()) {
         unasked::leave_out(program, &mut routines);
         let sites = sites::find(program, &routines);
         states::write(program, &routines, sites);
     }
     keys::define(program);
-    if let Some(pause) = pause {
-        alone::leave(program, pause, &waits);
-    }
+    alone::leave(program, &waits);
     program.redefined();
     super::sweep::sweep(program);
     leave_one_thread(program);
@@ -163,31 +159,22 @@ fn calls_of(program: &Program, callees: &[FnId]) -> Vec<(FnId, ExprId, Range)> {
 
 impl Routines {
     /// `None` where the program starts no task.
-    fn of(
-        program: &Program,
-        pause: Option<FnId>,
-        pauses: &[FnId],
-        starts: Vec<FnId>,
-        waits: Vec<bool>,
-    ) -> Option<Self> {
+    fn of(program: &Program, pauses: &[FnId], starts: Vec<FnId>, waits: Vec<bool>) -> Option<Self> {
         let step = program.function(*starts.first()?).result;
         let resume = *provided(program, "resume_task!").first()?;
         let task = program.params(resume)[0];
+        let absent = absent(program, pauses);
         let requests = pauses.iter().map(|&id| {
-            let request = if Some(id) == pause {
-                let ask = program.params(id)[0];
-                let ctor = constructors(program, step)
-                    .find(|&ctor| *program.fields(ctor) == [ask, task])
-                    .expect("a step that has what was asked and the rest");
-                let fields = vec![Lent::Whole];
-                Request { ctor, fields }
-            } else {
-                requested(program, step, task, id)
+            let (ctor, fields) = requested(program, step, task, id);
+            let absent = body_answer(program, id).filter(|answer| absent.contains(answer));
+            let request = Request {
+                ctor,
+                fields,
+                absent,
             };
             (id, request)
         });
         Some(Self {
-            pause,
             requests: requests.collect(),
             resume,
             starts,
@@ -217,7 +204,7 @@ impl Routines {
 ///
 /// # Panics
 /// Panics if the step has no such constructor, which is a mistake in the target's package.
-fn requested(program: &Program, step: TypeId, task: TypeId, id: FnId) -> Request {
+fn requested(program: &Program, step: TypeId, task: TypeId, id: FnId) -> (CtorId, Vec<Lent>) {
     let function = program.function(id);
     let name = program.name(function.request.expect("a routine with a request"));
     let params = program.params(id);
@@ -232,9 +219,47 @@ fn requested(program: &Program, step: TypeId, task: TypeId, id: FnId) -> Request
         let fields = params.iter().zip(fields);
         let fields = fields.map(|(&param, &field)| lent(program, param, field));
         let fields = fields.collect::<Option<_>>()?;
-        Some(Request { ctor, fields })
+        Some((ctor, fields))
     });
     request.unwrap_or_else(|| panic!("{}: a step has no such {name}", program.name(function.name)))
+}
+
+/// The answers that only the bodies of requests return, and so none that a task is
+/// resumed with.
+fn absent(program: &Program, pauses: &[FnId]) -> Vec<CtorId> {
+    let answers = pauses.iter().filter_map(|&id| body_answer(program, id));
+    let mut absent: Vec<CtorId> = answers.collect();
+    for id in program.function_ids().filter(|id| !pauses.contains(id)) {
+        let Some(body) = program.function(id).body() else {
+            continue;
+        };
+        for expr in super::walk::within(program, body) {
+            match program.expr(expr) {
+                Expr::Con(ctor, _) => absent.retain(|&each| each != ctor),
+                Expr::Static(value) => leave_out(program.constant(value), &mut absent),
+                _ => {}
+            }
+        }
+    }
+    absent
+}
+
+/// Takes the constructors that a constant has out of those that are absent.
+fn leave_out(value: Constant<'_>, absent: &mut Vec<CtorId>) {
+    if let ConstantView::Constructor(made) = value.view() {
+        absent.retain(|&each| each != made.constructor());
+        for field in made.fields() {
+            leave_out(field, absent);
+        }
+    }
+}
+
+/// The constructor without fields that is all a function returns.
+fn body_answer(program: &Program, id: FnId) -> Option<CtorId> {
+    match program.constant(constant_result(program, id)?).view() {
+        ConstantView::Constructor(answer) => Some(answer.constructor()),
+        _ => None,
+    }
 }
 
 fn lent(program: &Program, param: TypeId, field: TypeId) -> Option<Lent> {
@@ -290,4 +315,19 @@ fn stored(program: &mut Program, atoms: &[Atom]) -> Range {
 fn only(program: &mut Program, tail: Expr) -> Body {
     let tail = program.terms.push(tail);
     program.terms.store_body(&[], tail)
+}
+
+/// What the function returns, where it does nothing else.
+fn constant_result(program: &Program, id: FnId) -> Option<ConstId> {
+    let body = program.function(id).body()?;
+    match (program.bindings(body.bindings), program.expr(body.tail)) {
+        ([], Expr::Static(value)) => Some(value),
+        (&[only], Expr::Atom(atom)) if atom.0.index() == program.params(id).len() => {
+            match program.expr(only) {
+                Expr::Static(value) => Some(value),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }

@@ -295,8 +295,12 @@ impl Facts<'_> {
         }
         let signature = &function.key.signature;
         let has_resource = || signature.parameters.iter().any(|ty| self.carries(*ty));
-        if self.requests.contains_key(&function.key.name) && has_resource() {
-            Role::Waits(function.key.name)
+        if self.requests.contains_key(&function.key.name) {
+            if has_resource() {
+                Role::Waits(function.key.name)
+            } else {
+                Role::Ends
+            }
         } else if self.starts_task(function) {
             Role::Starts
         } else if signature

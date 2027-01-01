@@ -1,18 +1,19 @@
-# Tasks that take turns, as a library over three routines of `system`: starting a task,
-# pausing the one that runs and resuming one that paused.
+# Tasks that take turns, as a library over two routines of `system`, which start a task and
+# resume one that paused.
 #
 # A task pauses to ask something of the loop that runs every task of a thread. The loop
 # keeps them in one table, and so resumes the one it means directly. Where nothing runs a
-# task, `pause_task!` returns `NoTask`, and what would wait in turn waits as a program
-# without tasks does.
+# task, what would wait in turn waits as a program without tasks does.
 
 import shared.types {Change}
 import system {
   Task.*,
   Step.*,
+  Note.*,
+  Role.*,
+  Call.*,
   Wrapped,
   start_task!,
-  pause_task!,
   resume_task!,
   wrap,
   unwrap,
@@ -109,61 +110,13 @@ unwrapped : (Wrapped, {} => a) -> a
 unwrapped(wrapped, _) -> unwrap(wrapped)
 
 # What a task is paused with, and what it is once it goes on.
-Asking = Step(Ask, Answer)
+Asking = Step(Answer)
 
 # ---- What a task asks of the loop
 
 # Ready to read (1) or write (4), more to read than was read or else a turn, a time, a
 # change of a shared state, a request to stop the program, or only a turn.
 Wait : [Ready(Nat, Nat), Unread(Nat), Time(U64), Changed(Nat), Stops, Turn]
-
-# `Emptied` says that all there was to read was read, `Closed` that something else may
-# have the number, and `Moved` that another thread may close what has any of them.
-Note : [Emptied(Nat), Closed(Nat), Moved]
-
-Ask : [
-  Tell(Note),
-  # Whether other tasks may go on meanwhile.
-  Check,
-  Perform(Call),
-  # Keeps a state that tasks share, and gives it up.
-  Keep(Wrapped),
-  GiveUp(Nat),
-  # Takes the state, where the flag is set as `GoOn` goes on.
-  TakeState(Nat, Bool),
-  # Puts it back, changed or not.
-  PutState(Nat, Wrapped, Bool),
-  # Puts it back as it was, and takes it once it has changed.
-  Retry(Nat, Wrapped),
-  # Limits what follows, up to `Unlimit`, to so many nanoseconds. Where the flag is set,
-  # it is not told of a stop from outside.
-  Limit(U64, Bool),
-  Unlimit,
-  # Starts tasks, up to `Join`, each paused where it first waits.
-  Gather,
-  Start(Role, Step(Ask, Answer)),
-  Join,
-  # The next item from what gives them, given how many may run at once.
-  Next(Nat),
-  Hand(Wrapped),
-]
-
-# What a task is to the one that started it: one whose result it keeps at a position, one
-# that has none, or what gives the items.
-Role : [Keeps(Nat), Runs, Gives]
-
-# A system call that a test answers, by the descriptor and how much was asked for.
-Call : [
-  ReadCall(Nat, Nat),
-  WriteCall(Nat, Nat),
-  AcceptCall(Nat),
-  OpenCall,
-  ConnectCall(Nat),
-  CloseCall(Nat),
-  InputCall(Nat),
-  # Whether to go on at once (0) or after the others (1).
-  TurnCall,
-]
 
 News : [Fired, Deserted]
 
@@ -199,7 +152,7 @@ most_checks = 16
 # Whether other tasks may go on here meanwhile, and so gain from work on another thread.
 # In a test of every order the work is done here, in a turn of its own.
 others_go_on! : {} => Bool
-others_go_on!(_) -> pause_task!(Check, NoTask) is Stands(others_go_on) & others_go_on
+others_go_on!(_) -> check!({}) is Stands(others_go_on) & others_go_on
 
 # Ends the program after a mistake in it that nothing else would show.
 ended_by! : (Str, U8) => []
@@ -215,6 +168,55 @@ packed!(value, work!, ends) -> (
   is_end = ends(result)
   Done(is_end, wrap(result))
 )
+
+# ---- What a task asks
+
+# Each pauses the task until the loop answers. Where no task is running they have no answer.
+
+note! : Note => Answer where Waits(Tell)
+note!(_) -> NoTask
+
+check! : {} => Answer where Waits(Check)
+check!(_) -> NoTask
+
+perform! : Call => Answer where Waits(Perform)
+perform!(_) -> NoTask
+
+keep! : Wrapped => Answer where Waits(Keep)
+keep!(_) -> NoTask
+
+give_up! : Nat => Answer where Waits(GiveUp)
+give_up!(_) -> NoTask
+
+take_state! : (Nat, Bool) => Answer where Waits(TakeState)
+take_state!(_, _) -> NoTask
+
+put_state! : (Nat, Wrapped, Bool) => Answer where Waits(PutState)
+put_state!(_, _, _) -> NoTask
+
+retry! : (Nat, Wrapped) => Answer where Waits(Retry)
+retry!(_, _) -> NoTask
+
+limit! : (U64, Bool) => Answer where Waits(Limit)
+limit!(_, _) -> NoTask
+
+unlimit! : {} => Answer where Waits(Unlimit)
+unlimit!(_) -> NoTask
+
+gather! : {} => Answer where Waits(Gather)
+gather!(_) -> NoTask
+
+start! : (Role, Asking) => Answer where Waits(Start)
+start!(_, _) -> NoTask
+
+join! : {} => Answer where Waits(Join)
+join!(_) -> NoTask
+
+next_item! : Nat => Answer where Waits(Next)
+next_item!(_) -> NoTask
+
+hand! : Wrapped => Answer where Waits(Hand)
+hand!(_) -> NoTask
 
 # ---- Several at once
 
@@ -234,7 +236,7 @@ both!(one!, two!) -> pair!({}, one!, two!, .is_error(), .is_error()) is (
 all! : (List(a), a => Result(b, e)) => Result(List(b), e)
 all!([], _) -> Ok([])
 all!([item], run!) -> run!(item).map(|value| [value])
-all!(items, run!) -> pause_task!(Gather, NoTask) is (
+all!(items, run!) -> gather!({}) is (
   NoTask then run_all!(items, |given| all!(given, run!))
   _ then (
     start_each!(items, 0, run!)
@@ -258,12 +260,12 @@ start_each!([item, *items], at, run!) -> (
 # the first that they run at once.
 start_with_each! : (Asking, List(a), Nat, a => Result(b, e)) => {}
 start_with_each!(step, items, at, run!) -> (
-  pause_task!(Start(Keeps(at), step), NoTask)
+  start!(Keeps(at), step)
   start_each!(items, at + 1, run!)
 )
 
 joined! : {} => (List(Wrapped), Failure)
-joined!(_) -> pause_task!(Join, NoTask) is (
+joined!(_) -> join!({}) is (
   Joined(results, failure) then (results, failure)
   _ then system_exit!(251)
 )
@@ -278,14 +280,14 @@ first!(one!, two!) -> both!(|_| Error(one!({})), |_| Error(two!({}))) is (
 # Runs two tasks, the first with the value. Where one ends in the way given, the other is
 # told to stop. Returns what each returned, and which was first to end so, or else 1.
 pair! : (v, v => a, {} => b, a -> Bool, b -> Bool) => (a, b, Nat)
-pair!(value, one!, two!, one_ends, two_ends) -> pause_task!(Gather, NoTask) is (
+pair!(value, one!, two!, one_ends, two_ends) -> gather!({}) is (
   NoTask then
     run_all!(value, |given| pair!(given, one!, two!, one_ends, two_ends))
   _ then (
     first = start_task!(value, |given| packed!(given, one!, one_ends))
-    pause_task!(Start(Keeps(0), first), NoTask)
+    start!(Keeps(0), first)
     second = start_task!({}, |_| packed!({}, two!, two_ends))
-    pause_task!(Start(Keeps(1), second), NoTask)
+    start!(Keeps(1), second)
     joined!({}) is (
       ([one, two], failure) then
         (unwrap(one), unwrap(two), if failure is Failed(0) then 0 else 1)
@@ -297,11 +299,11 @@ pair!(value, one!, two!, one_ends, two_ends) -> pause_task!(Gather, NoTask) is (
 # Starts `run!(item)` for each item `next!` returns, at most `limit` at once. Ends, once
 # the tasks have, with the error `next!` returned, and never with `Ok`.
 each_at_once! : (Nat, {} => Result(a, e), a => {}) => Result(r, e)
-each_at_once!(limit, next!, run!) -> pause_task!(Gather, NoTask) is (
+each_at_once!(limit, next!, run!) -> gather!({}) is (
   NoTask then run_all!({}, |_| each_at_once!(limit, next!, run!))
   _ then (
     step = start_task!({}, |_| handed!(next!))
-    pause_task!(Start(Gives, step), NoTask)
+    start!(Gives, step)
     Error(unwrap(run_items!(limit.max(1), next!, run!)))
   )
 )
@@ -310,7 +312,7 @@ each_at_once!(limit, next!, run!) -> pause_task!(Gather, NoTask) is (
 handed! : ({} => Result(a, e)) => Asking
 handed!(next!) -> next!({}) is (
   Ok(item) then (
-    pause_task!(Hand(wrap(item)), NoTask)
+    hand!(wrap(item))
     handed!(next!)
   )
   Error(error) then Done(False, wrap(error))
@@ -318,7 +320,7 @@ handed!(next!) -> next!({}) is (
 
 # Returns the error that came after the last item.
 run_items! : (Nat, {} => Result(a, e), a => {}) => Wrapped
-run_items!(limit, next!, run!) -> pause_task!(Next(limit), NoTask) is (
+run_items!(limit, next!, run!) -> next_item!(limit) is (
   Item(wrapped) then (
     step = start_task!(item_of(wrapped, next!), |given| (
       run!(given)
@@ -334,7 +336,7 @@ run_items!(limit, next!, run!) -> pause_task!(Next(limit), NoTask) is (
 # `start_with_each!`, the compiler sees that they run at once.
 run_with_items! : (Asking, Nat, {} => Result(a, e), a => {}) => Wrapped
 run_with_items!(step, limit, next!, run!) -> (
-  pause_task!(Start(Runs, step), NoTask)
+  start!(Runs, step)
   run_items!(limit, next!, run!)
 )
 
@@ -354,11 +356,11 @@ finish_within!(limit, work!) -> limited!(limit, True, work!)
 
 limited! : (Duration, Bool, {} => Result(a, _)) => Result(a, _)
 limited!(limit, is_deaf, work!) ->
-  pause_task!(Limit(nanoseconds(limit), is_deaf), NoTask) is (
+  limit!(nanoseconds(limit), is_deaf) is (
     NoTask then run_all!({}, |_| limited!(limit, is_deaf, work!))
     _ then (
       result = work!({})
-      is_late = pause_task!(Unlimit, NoTask) is Late(True)
+      is_late = unlimit!({}) is Late(True)
       result is (
         Error(Stopped) if is_late then Error(TimedOut)
         Error(error) then Error(error)
@@ -384,7 +386,7 @@ Shared(s) : [Shared(Nat, List((s, Wrapped)))].(
     id = id_of(shared)
     state = taken!(id)
     (next, result) = step(state)
-    pause_task!(PutState(id, wrap(next), True), NoTask)
+    put_state!(id, wrap(next), True)
     result
   )
 
@@ -394,7 +396,7 @@ Shared(s) : [Shared(Nat, List((s, Wrapped)))].(
     id = id_of(shared)
     state = taken!(id)
     result = look(state)
-    pause_task!(PutState(id, wrap(state), False), NoTask)
+    put_state!(id, wrap(state), False)
     result
   )
 
@@ -415,7 +417,7 @@ id_of(Shared(id, _)) -> id
 
 change_in_turn! : (Nat, s -> (s, Result(r, _))) => Result(r, _)
 change_in_turn!(id, step) ->
-  change_from!(id, step, pause_task!(TakeState(id, True), NoTask))
+  change_from!(id, step, take_state!(id, True))
 
 change_from! : (Nat, s -> (s, Result(r, _)), Answer) => Result(r, _)
 change_from!(id, step, answer) -> answer is (
@@ -423,13 +425,13 @@ change_from!(id, step, answer) -> answer is (
     (next, result) = step(unwrap(wrapped))
     result is (
       Error(NotYet) then
-        change_from!(id, step, pause_task!(Retry(id, wrap(next)), NoTask))
+        change_from!(id, step, retry!(id, wrap(next)))
       Error(error) then (
-        pause_task!(PutState(id, wrap(next), True), NoTask)
+        put_state!(id, wrap(next), True)
         Error(error)
       )
       Ok(value) then (
-        pause_task!(PutState(id, wrap(next), True), NoTask)
+        put_state!(id, wrap(next), True)
         Ok(value)
       )
     )
@@ -441,7 +443,7 @@ change_from!(id, step, answer) -> answer is (
 
 read_in_turn! : (Nat, s -> Result(r, _)) => Result(r, _)
 read_in_turn!(id, look) ->
-  read_from!(id, look, pause_task!(TakeState(id, True), NoTask))
+  read_from!(id, look, take_state!(id, True))
 
 read_from! : (Nat, s -> Result(r, _), Answer) => Result(r, _)
 read_from!(id, look, answer) -> answer is (
@@ -449,13 +451,13 @@ read_from!(id, look, answer) -> answer is (
     state = unwrap(wrapped)
     look(state) is (
       Error(NotYet) then
-        read_from!(id, look, pause_task!(Retry(id, wrap(state)), NoTask))
+        read_from!(id, look, retry!(id, wrap(state)))
       Error(error) then (
-        pause_task!(PutState(id, wrap(state), False), NoTask)
+        put_state!(id, wrap(state), False)
         Error(error)
       )
       Ok(value) then (
-        pause_task!(PutState(id, wrap(state), False), NoTask)
+        put_state!(id, wrap(state), False)
         Ok(value)
       )
     )
@@ -466,22 +468,22 @@ read_from!(id, look, answer) -> answer is (
 )
 
 taken! : Nat => s
-taken!(id) -> pause_task!(TakeState(id, False), NoTask) is (
+taken!(id) -> take_state!(id, False) is (
   State(state) then unwrap(state)
   _ then system_exit!(251)
 )
 
 # Returns what `use!` did and the last state.
 with_shared! : (s, Shared(s) => r) => (r, s)
-with_shared!(state, use!) -> pause_task!(Check, NoTask) is (
+with_shared!(state, use!) -> check!({}) is (
   NoTask then run_all!(state, |given| with_shared!(given, use!))
   _ then (
-    id = pause_task!(Keep(wrap(state)), NoTask) is (
+    id = keep!(wrap(state)) is (
       Kept(id) then id
       _ then system_exit!(251)
     )
     result = use!(Shared(id, []))
-    pause_task!(GiveUp(id), NoTask) is (
+    give_up!(id) is (
       State(last) then (result, unwrap(last))
       _ then system_exit!(251)
     )
@@ -562,7 +564,7 @@ asked_to_stop!(_) -> if wait_for_stop_alone!({}).is_ok() then Fine else Stop
 
 tell! : Note => {}
 tell!(note) -> (
-  pause_task!(Tell(note), NoTask)
+  note!(note)
   {}
 )
 
@@ -648,7 +650,7 @@ first_pretended = 2147483648
 
 # What a test says that a call did.
 performed! : Call => (List(U8), Nat)
-performed!(call) -> pause_task!(Perform(call), NoTask) is (
+performed!(call) -> perform!(call) is (
   Did(bytes, result) then (bytes, result)
   _ then system_exit!(251)
 )
@@ -853,66 +855,68 @@ running!(world, id, MoreToRead(number, task)) ->
   awaiting!(world, id, task, Unread(number.to_nat()), True, Resumes)
 running!(world, id, AskedToStop(_, task)) ->
   awaiting!(world, id, task, Stops, True, Resumes)
-running!(world, id, Paused(ask, task)) -> ask is (
-  TakeState(at, heeds) if heeds then heeding!(world, id, task, TakesAfterTurn(at))
-    else (
-      (state, next) = state_out(world, at)
-      running!(next, id, resume_task!(task, State(state)))
-    )
-  PutState(at, state, is_changed) then (
-    next = with_state(world, at, state)
-    next = if is_changed then told_of_change(next, at) else next
-    running!(next, id, resume_task!(task, Fine))
-  )
-  Retry(at, state) then (
-    (common, commons) = world.commons.replace(at, no_common)
-    common = {state, waiting: .append(id), *common}
-    is_suspect = common.waiting.size() >= common.users
-    next = {commons: commons.set(at, common), *world}
-    next = if is_suspect then with_suspect(next, at) else next
-    resumed!(waiting(next, id, task, Waits(Changed(at), Resumes)))
-  )
-  Tell(note) then running!(noted(world, note), id, resume_task!(task, Fine))
-  Limit(limit, is_deaf) then running!(
-    limit_begun(world, id, clock_now!({}), limit, is_deaf),
-    id,
-    resume_task!(task, Fine),
-  )
-  Unlimit then (
-    (is_late, next) = limit_ended(world, id)
-    running!(next, id, resume_task!(task, Late(is_late)))
-  )
-  Check then (
-    others_go_on = !world.system.opened().is_tried
-    running!(world, id, resume_task!(task, Stands(others_go_on)))
-  )
-  Keep(state) then (
-    (at, next) = kept(world, id, state)
-    running!(next, id, resume_task!(task, Kept(at)))
-  )
-  GiveUp(at) then (
-    (state, next) = given_up(world, id, at)
+running!(world, id, TakeState(at, heeds, task))
+  if heeds then heeding!(world, id, task, TakesAfterTurn(at))
+  else (
+    (state, next) = state_out(world, at)
     running!(next, id, resume_task!(task, State(state)))
   )
-  Gather then
-    running!(with_group(world, id, |_| no_group), id, resume_task!(task, Fine))
-  Start(role, step) then (
-    (child, next) = started(world, id, role)
-    next = parked(next, id, task, Goes(Resumes))
-    running!({soon: .append((id, Fine)), *next}, child, step)
-  )
-  Join then resumed!(tended(idle(waiting(world, id, task, Joins), id), id))
-  Next(limit) then
-    resumed!(tended(idle(waiting(world, id, task, Wants(limit)), id), id))
-  Hand(item) then (
-    parent = kin_of(world, id).parent
-    next = with_giver(idle(waiting(world, id, task, Gave), id), parent, Handing(id, item))
-    resumed!(tended(next, parent))
-  )
-  Perform(call) if world.system.opened().is_tried then
-    (Calling(id, call), parked(world, id, task, Goes(Resumes)))
-  Perform(_) then system_exit!(249)
+running!(world, id, PutState(at, state, is_changed, task)) -> (
+  next = with_state(world, at, state)
+  next = if is_changed then told_of_change(next, at) else next
+  running!(next, id, resume_task!(task, Fine))
 )
+running!(world, id, Retry(at, state, task)) -> (
+  (common, commons) = world.commons.replace(at, no_common)
+  common = {state, waiting: .append(id), *common}
+  is_suspect = common.waiting.size() >= common.users
+  next = {commons: commons.set(at, common), *world}
+  next = if is_suspect then with_suspect(next, at) else next
+  resumed!(waiting(next, id, task, Waits(Changed(at), Resumes)))
+)
+running!(world, id, Tell(note, task)) ->
+  running!(noted(world, note), id, resume_task!(task, Fine))
+running!(world, id, Limit(limit, is_deaf, task)) -> running!(
+  limit_begun(world, id, clock_now!({}), limit, is_deaf),
+  id,
+  resume_task!(task, Fine),
+)
+running!(world, id, Unlimit(_, task)) -> (
+  (is_late, next) = limit_ended(world, id)
+  running!(next, id, resume_task!(task, Late(is_late)))
+)
+running!(world, id, Check(_, task)) -> (
+  others_go_on = !world.system.opened().is_tried
+  running!(world, id, resume_task!(task, Stands(others_go_on)))
+)
+running!(world, id, Keep(state, task)) -> (
+  (at, next) = kept(world, id, state)
+  running!(next, id, resume_task!(task, Kept(at)))
+)
+running!(world, id, GiveUp(at, task)) -> (
+  (state, next) = given_up(world, id, at)
+  running!(next, id, resume_task!(task, State(state)))
+)
+running!(world, id, Gather(_, task)) ->
+  running!(with_group(world, id, |_| no_group), id, resume_task!(task, Fine))
+running!(world, id, Start(role, step, task)) -> (
+  (child, next) = started(world, id, role)
+  next = parked(next, id, task, Goes(Resumes))
+  running!({soon: .append((id, Fine)), *next}, child, step)
+)
+running!(world, id, Join(_, task)) ->
+  resumed!(tended(idle(waiting(world, id, task, Joins), id), id))
+running!(world, id, Next(limit, task)) ->
+  resumed!(tended(idle(waiting(world, id, task, Wants(limit)), id), id))
+running!(world, id, Hand(item, task)) -> (
+  parent = kin_of(world, id).parent
+  next = with_giver(idle(waiting(world, id, task, Gave), id), parent, Handing(id, item))
+  resumed!(tended(next, parent))
+)
+running!(world, id, Perform(call, task))
+  if world.system.opened().is_tried then
+    (Calling(id, call), parked(world, id, task, Goes(Resumes)))
+  else system_exit!(249)
 
 # Goes on with the next that need not wait, until there is none.
 resumed! : (World) => (Rest, World)
