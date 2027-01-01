@@ -1119,7 +1119,8 @@ or an inner loop, or if an item decides its path.
 Vectors need AVX2, which x86-64 processors have had since about 2013 to 2015. A target says
 [whether it has them](src/target.rs), and arm64 doesn't yet. A [vector type](src/ssa.rs)
 is a type of SSA value like any other. It shares the registers for doubles, takes 32
-bytes on the stack, and stays in one block, so that no call has to save it.
+bytes on the stack, and no call comes before its last use, so nothing has to save it.
+One with the same item in every lane, such as a constant, is made once before the loop.
 
 ### Passing the fields of a record
 

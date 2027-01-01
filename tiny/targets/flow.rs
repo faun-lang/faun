@@ -266,7 +266,7 @@ impl Code {
         self.homes.bound(narrow(index));
         let vector = |c: &(Val, Inst)| c.0 != Val::NONE && self.homes.vector(c.0);
         self.vectors = f.vectors && code.iter().any(vector);
-        if self.vectors {
+        if self.vectors && matches!(block.end, End::Jump(to, _) if to.index() < index) {
             // A loop of such steps has one block. This runs when it ends.
             self.end_vectors();
         }

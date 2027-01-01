@@ -255,7 +255,6 @@ impl Program {
                 .ok_or_else(|| format!("no path reaches block {i}"))?;
             let code = &f.code[b.range()];
             let vector = |v: &Val| f.repr[v.index()].lane().is_some();
-            known.retain(|v| !vector(v));
             known.extend(b.params());
             require!(!b.params().any(|v| vector(&v)), "a vector passed to {i}");
             self.instructions(f, code, &mut known)?;
@@ -432,6 +431,9 @@ impl Program {
                     .map_while(|i| Some((i, callee.result(wide(i))?)))
                     .collect();
                 pending.reverse();
+            }
+            if matches!(inst, Inst::Call(..) | Inst::Host(..) | Inst::Effect(..)) {
+                known.retain(|x| f.repr[x.index()].lane().is_none());
             }
             if !effect {
                 known.insert(v);
