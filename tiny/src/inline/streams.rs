@@ -14,20 +14,25 @@ impl Repr {
     }
 }
 
+/// The caller may give a recursive reader its initial state directly.
+pub(super) fn builder(code: &[(Val, Inst)], list: Val) -> Option<(Range<usize>, FunId, Args)> {
+    let end = code.len() - usize::from(matches!(code.last()?.1, Inst::Length(_)));
+    let start = code[..end]
+        .iter()
+        .rposition(|c| !matches!(c.1, Inst::Num(_) | Inst::Record(_)))?;
+    let (v, Inst::Call(id, args)) = code[start] else {
+        return None;
+    };
+    (v == list).then_some((start..end, id, args))
+}
+
 impl Functions {
     pub(super) fn stream(&mut self, body: usize, at: usize, list: Val) -> Option<()> {
         let f = self.all.get(body);
-        let at = at - usize::from(matches!(f.code[at - 1].1, Inst::Length(_)));
-        let (v, Inst::Call(build, args)) = f.code[at - 1] else {
-            return None;
-        };
+        let (setup, build, args) = builder(&f.code[..at], list)?;
         let arg = *f.args(args).last()?;
         let make = self.table[build.index()];
-        if v != list
-            || !make.recursive
-            || make.framed
-            || !matches!(f.op(arg)?, Inst::Literal(a,b) if a==b)
-        {
+        if !make.recursive || make.framed || !matches!(f.op(arg)?, Inst::Literal(a,b) if a==b) {
             return None;
         }
         let make = self.all.get(wide(make.body));
@@ -35,8 +40,8 @@ impl Functions {
             return None;
         }
         let producer = make.producer(build)?;
-        let (results, count) = f.fold_calls(at, list)?;
-        let readers = self.stream_readers(make, &f.code[at..results.end])?;
+        let (results, count) = f.fold_calls(setup.end, list)?;
+        let readers = self.stream_readers(make, f, &f.code[setup.end..results.end])?;
         let mut worker = Writer::default();
         worker.stream(&producer, &readers, count)?;
         // Charge the loop we keep. Walkers can still contain their old bodies,
@@ -47,15 +52,20 @@ impl Functions {
         let id = FunId::new(self.table.len());
         self.add(id.index(), &worker.ssa);
         let args = Args::new(args.range().start..args.range().end - 1);
-        self.stream_call(body, at, Inst::Call(id, args), count, results);
+        self.stream_call(body, setup.start, Inst::Call(id, args), count, results);
         Some(())
     }
 
-    fn stream_readers(&self, make: Body<'_>, calls: &[(Val, Inst)]) -> Option<Vec<Reader<'_>>> {
+    fn stream_readers<'a>(
+        &'a self,
+        make: Body<'_>,
+        f: Body<'a>,
+        calls: &[(Val, Inst)],
+    ) -> Option<Vec<Reader<'a>>> {
         let mut readers = Vec::with_capacity(calls.len());
         let list = make.result()?;
         for &(_, inst) in calls {
-            let Inst::Call(fold, _) = inst else {
+            let Inst::Call(fold, args) = inst else {
                 continue;
             };
             let read = self.table[fold.index()];
@@ -66,8 +76,7 @@ impl Functions {
             if read.code.len() > LARGE || list != read.repr[0].owned() {
                 return None;
             }
-            let reader = self.reader(read)?;
-            readers.push(reader);
+            readers.push(self.reader(read, f, &f.operands[args.range()])?);
         }
         Some(readers)
     }
@@ -75,7 +84,7 @@ impl Functions {
     fn stream_call(
         &mut self,
         body: usize,
-        at: usize,
+        build: usize,
         call: Inst,
         count: Option<usize>,
         results: Range<usize>,
@@ -83,15 +92,14 @@ impl Functions {
         let [values, _, code, ..] = self.all.start(body);
         let all = &mut self.all.all;
         let ops = &mut all.code[code..self.all.ends[body][2]];
-        let list = ops[at - 1].0;
-        if results.start == at {
+        let list = ops[build].0;
+        if results.start != build {
             all.repr[values + list.index()] = Repr::NUMERAL;
-            ops[at - 1].1 = Inst::Num(0);
-        } else {
-            all.repr[values + list.index()] = Repr::WORD;
+            ops[build].1 = Inst::Num(0);
         }
         if let Some(pos) = count {
             let size = ops[results.start + pos].0;
+            all.repr[values + size.index()] = Repr::WORD;
             for (_, inst) in &mut ops[results.end..] {
                 if matches!(inst, Inst::Length(v) if *v==list) {
                     *inst = Inst::Binary(Bin::To, size, size);
@@ -154,8 +162,15 @@ impl<'a> Body<'a> {
     /// Keep each fold's value number as a result. A length between folds
     /// takes a result too. A length read later can reuse the list's number.
     fn fold_calls(self, at: usize, list: Val) -> Option<(Range<usize>, Option<usize>)> {
-        let mut uses = 0;
-        self.each_read(|x| uses += usize::from(x == list));
+        let previous = self.code[at - 1].0;
+        if previous == Val::NONE {
+            return None;
+        }
+        let (mut uses, mut previous_uses) = (0, 0);
+        self.each_read(|x| {
+            uses += usize::from(x == list);
+            previous_uses += usize::from(x == previous);
+        });
         let lengths = self
             .code
             .iter()
@@ -171,11 +186,11 @@ impl<'a> Body<'a> {
             .iter()
             .enumerate()
         {
-            if v != list + (i + 1) {
+            if v != previous + (i + 1) {
                 return None;
             }
             match inst {
-                Inst::Call(_, a) if self.args(a) == [list] => left -= 1,
+                Inst::Call(_, a) if self.args(a).first() == Some(&list) => left -= 1,
                 Inst::Length(x)
                     if x == list && count.is_none() && self.repr[v.index()] == Repr::WORD =>
                 {
@@ -186,6 +201,13 @@ impl<'a> Body<'a> {
             if left == 0 {
                 let end = at + i + 1;
                 return Some(if lengths != 0 && count.is_none() {
+                    // A later length needs one more result. The slot before
+                    // the first call must hold the list or a private argument.
+                    let private = previous_uses == 1
+                        && matches!(self.code[at].1, Inst::Call(_, a) if self.args(a).contains(&previous));
+                    if previous != list && !private {
+                        return None;
+                    }
                     (at - 1..end, Some(0))
                 } else {
                     (at..end, count)

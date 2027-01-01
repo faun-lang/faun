@@ -50,32 +50,47 @@ impl Reader<'_> {
 }
 
 impl Functions {
-    pub(super) fn reader<'a>(&'a self, seed: Body<'a>) -> Option<Reader<'a>> {
-        if seed.arity() != 1 {
-            return None;
-        }
-        let reader = if seed.blocks.len() == 1 {
-            self.walk_reader(seed)?
+    pub(super) fn reader<'a>(
+        &'a self,
+        read: Body<'a>,
+        caller: Body<'a>,
+        args: &'a [Val],
+    ) -> Option<Reader<'a>> {
+        let reader = if read.blocks.len() == 1 {
+            self.walk_reader(read, caller, args)?
+        } else if read.arity() == 1 {
+            read.fold_reader()?
         } else {
-            seed.fold_reader()?
+            return None;
         };
         reader.valid().then_some(reader)
     }
 
-    /// `total(xs)` calls `scan(xs, initial)`. The wrapper from `Builder::walk`
-    /// adds a last parameter for the position and starts it at zero.
-    fn walk_reader<'a>(&'a self, seed: Body<'a>) -> Option<Reader<'a>> {
-        let (scan, inputs) = seed.forwarded()?;
-        let (&list, initial) = inputs.split_first()?;
+    /// The wrapper from `Builder::walk` adds a position starting at zero.
+    /// The caller can supply the initial state or forward to a call that does.
+    fn walk_reader<'a>(
+        &'a self,
+        read: Body<'a>,
+        caller: Body<'a>,
+        args: &'a [Val],
+    ) -> Option<Reader<'a>> {
         let body = |id: FunId| {
             let entry = self.table[id.index()];
             (!entry.framed).then(|| self.all.get(wide(entry.body)))
         };
-        let wrapper = body(scan)?;
+        let (seed, wrapper, inputs) = if read.arity() == 1 {
+            let (scan, inputs) = read.forwarded()?;
+            if inputs.first() != Some(&Val::new(0)) {
+                return None;
+            }
+            (read, body(scan)?, inputs)
+        } else {
+            (caller, read, args)
+        };
+        let initial = inputs.get(1..)?;
         let (walk, args) = wrapper.forwarded()?;
         let (&zero, params) = args.split_last()?;
-        if list != Val::new(0)
-            || initial.is_empty()
+        if initial.is_empty()
             || params.iter().copied().ne(wrapper.blocks[0].params())
             || !matches!(wrapper.op(zero), Some(Inst::Num(0)))
         {
@@ -99,6 +114,14 @@ impl Functions {
         if reader.record() {
             reader.initial = seed.fields(initial)?;
             reader.next = f.fields(next)?;
+        }
+        if read.arity() != 1
+            && !reader
+                .initial
+                .iter()
+                .all(|&v| matches!(seed.op(v), Some(Inst::Num(_))))
+        {
+            return None;
         }
         Some(reader)
     }

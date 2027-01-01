@@ -1114,7 +1114,9 @@ carry a record from one point to the next. The loop passes its fields
 as separate arguments, just as it does when the reader takes two
 arguments or folds into a pair. Each step computes both new fields
 from the old ones. The empty case gives the answer when the builder
-finishes. A length read between readers takes one of the result slots.
+finishes. The caller can give the reader its initial numbers directly
+or through a function like `with_record`. A length read between readers
+takes one of the result slots.
 
 ### Folding a tree as it grows
 

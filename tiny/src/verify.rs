@@ -2929,13 +2929,16 @@ fn keep_only_the_columns_read_across_calls() {
 #[test]
 fn fold_into_the_fields_of_a_recursive_reader() {
     let text = include_str!("../tests/programs/fusion/recursive_state.fn");
-    let program = build("main.fn", text).unwrap();
-    for f in program.functions.values() {
-        program.function(f).unwrap();
-        assert!(!code(f).iter().any(|op| matches!(
-            op,
-            Inst::Store(..) | Inst::Record(_) | Inst::Host(Host::Append, _)
-        )));
+    let direct = text.replace("with_record(ps)", "scan(ps, {total: 3, last: 1})");
+    for source in [text, &direct] {
+        let program = build("main.fn", source).unwrap();
+        for f in program.functions.values() {
+            program.function(f).unwrap();
+            assert!(!code(f).iter().any(|op| matches!(
+                op,
+                Inst::Store(..) | Inst::Record(_) | Inst::Host(Host::Append, _)
+            )));
+        }
     }
 }
 

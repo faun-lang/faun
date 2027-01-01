@@ -282,13 +282,18 @@ impl Ssa {
 
     /// A tree fold can follow other work. A list fold must follow its builder.
     fn may_fold(&self, block: &Block, i: usize, result: Val, args: Args) -> bool {
-        let &[x] = self.args(args) else { return false };
+        let &[x, ..] = self.args(args) else {
+            return false;
+        };
         let ty = self.repr[x.index()];
-        result != Val::NONE
-            && ((ty.is_record() && self.repr[result.index()].exact())
-                || (ty.streamable()
-                    && matches!(self.code[block.range().start..i],
-                    [.., (y, Inst::Call(..))] | [.., (y, Inst::Call(..)), (_, Inst::Length(_))] if y == x)))
+        if result == Val::NONE {
+            return false;
+        }
+        if ty.is_record() {
+            return args.len() == 1 && self.repr[result.index()].exact();
+        }
+        let code = &self.code[block.range().start..i];
+        ty.streamable() && streams::builder(code, x).is_some()
     }
 
     /// Whether this splits a text or makes a part of a list that can start after it does.
