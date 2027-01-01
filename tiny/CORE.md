@@ -1133,10 +1133,13 @@ come after it.
 
 ### Releasing storage
 
-A list points at its length and a record at its pointer bitmap. The word
+A list points at its length and a record at its first field. The word
 before it holds a count and a kind. The kind distinguishes flat storage,
-lists of pointers, lists with large numbers and records. The preceding word gives the allocation
-size. Literals have an all-ones count word and never change. When a constant
+lists of pointers, lists with large numbers and records. The word before that gives the
+allocation size of a list. A record doesn't need it, because its kind also says
+how many words it has and which of them to count, so a node of a linked list takes
+four words with its constructor index. A record with more than 24 fields has the bitmap after its fields.
+Literals have an all-ones count word and never change. When a constant
 is ready, `pin` gives it and everything in it the same count word. Code that
 uses a constant or a literal then does no counting.
 
@@ -1154,13 +1157,14 @@ save no registers. The rest is a `cold` helper, which saves every register it
 uses itself.
 When a value with children dies, `release` takes one child at a time,
 clearing a bit or shortening the list. If the child dies too, a link to its
-parent replaces the parent's count, and `release` follows the link back
-later. A parent goes before its last child, so it needs no link. Even a long
+parent replaces the count of a list, or the child in a record, and `release`
+follows the link back later. A parent goes before its last child, so it needs no link. Even a long
 chain takes constant stack space. Values are immutable and a new aggregate can refer only to
 existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
-A small allocation takes an object of the same size from a free list.
+A small allocation takes an object of the same size from a free list. Lists
+have a free list for each power of two bytes, and records for each number of words.
 When the list is empty, the allocator takes a batch of whole objects from
 the arena. It returns the first and links the rest through their count words.
 The batch holds a power of two objects and takes at least 1 KiB and less than
@@ -1635,8 +1639,8 @@ the tree.
 
 A constructor is a record with the constructor index first, unless its type
 has no other constructor. A constructor without fields is a literal in the
-executable. The bitmap covers up to 64 words. A constructor with more than 62
-fields puts the remaining fields in a record in the last slot.
+executable. A record has at most 63 words with its bitmap. A constructor with more
+than 60 fields puts the remaining fields in a record in the last slot.
 
 [Clauses and arms](src/front/cases.rs) run from top to bottom. When a
 check fails, control goes to the next clause. Later clauses use the fields that

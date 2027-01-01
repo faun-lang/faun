@@ -1,8 +1,8 @@
 //! Reference counts and free lists. rax and r14 are scratch.
-use super::memory::{COUNT, SIZE};
-use super::x86::{LOAD, R14, RAX, Rm, STORE};
+use super::memory::{COUNT, KIND, RECORD_WORDS, SIZE};
+use super::x86::{LOAD, LOAD_BYTE, R14, RAX, Rm, STORE};
 use super::{Code, EQUAL, HEAP, LESS_EQUAL, Loc};
-use crate::runtime::SLOTS;
+use crate::runtime::{RECORDS, SLOTS};
 
 impl Code {
     pub(super) fn compare_at(&mut self, base: u8, offset: i32, n: i32, size: u8) {
@@ -12,16 +12,16 @@ impl Code {
         self.encode(rex, opcode, 7, Rm::Mem(base, offset));
     }
 
-    /// Compare some bits of the word at a pointer with zero.
-    pub(super) fn test_at(&mut self, base: u8, bits: i32) {
+    /// Compare some bits of the kind of a value with zero.
+    pub(super) fn test_kind(&mut self, base: u8, bits: i32) {
         self.put(bits.to_le_bytes());
-        self.op(0xf7, 0, Rm::Mem(base, 0));
+        self.encode(0x40, 0xf7, 0, Rm::Mem(base, KIND));
     }
 
     /// Exclude a moved field from the record's next release.
     pub(super) fn clear_field(&mut self, base: u8, field: u8) {
         self.put([field]);
-        self.op(0x0fba, 6, Rm::Mem(base, 0)); // btr
+        self.encode(0x40, 0x0fba, 6, Rm::Mem(base, KIND)); // btr
     }
 
     /// Count another reference, unless it's a literal.
@@ -43,15 +43,22 @@ impl Code {
 
     /// Put an object without children in the list for its size. Go to `large` if
     /// it may not belong there.
-    pub(super) fn free(&mut self, value: u8, large: Option<usize>) {
-        let head = Rm::Index(HEAP, RAX, 1, SLOTS);
+    pub(super) fn free(&mut self, value: u8, large: usize) {
+        self.push_free(value, Rm::Index(HEAP, RAX, 1, SLOTS));
+        self.jump_if_large(RAX, large);
+        self.op(LOAD, RAX, Rm::Mem(value, SIZE));
+    }
+
+    /// The same for a record, which is never large.
+    pub(super) fn free_record(&mut self, value: u8) {
+        self.push_free(value, Rm::Index(HEAP, RAX, 8, RECORDS - 8 * 0x40));
+        self.encode(0x40, LOAD_BYTE, RAX, Rm::Mem(value, RECORD_WORDS));
+    }
+
+    fn push_free(&mut self, value: u8, head: Rm) {
         self.op(STORE, value, head);
         self.op(STORE, R14, Rm::Mem(value, COUNT));
         self.op(LOAD, R14, head);
-        if let Some(target) = large {
-            self.jump_if_large(RAX, target);
-        }
-        self.op(LOAD, RAX, Rm::Mem(value, SIZE));
     }
 
     /// Take the first object of a list into rax. Jump away if there is none.

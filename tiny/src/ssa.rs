@@ -740,6 +740,7 @@ routines! {
     Manage(ANY) -> U64,
     ReleaseRest,
     TakeItem(ANY, INDEX) -> ANY,
+    TakeField(ANY, INDEX) -> ANY,
     Private(LIST) -> LIST,
     ReportError(BYTES) -> U64,
     Exit(INDEX) -> ANY,

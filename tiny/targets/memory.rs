@@ -2,15 +2,23 @@
 //! remains is after the function, like the slow paths of arithmetic, and saves
 //! every register that it changes.
 use super::{BELOW_EQUAL, Code, EQUAL, LESS, LESS_EQUAL, Loc, Mask, Memory, REGS, RESULT, WORDS};
-use crate::runtime::{Own, SLOTS, SMALL_MAX, STRESS};
+use crate::runtime::{Own, RECORDS, SMALL_MAX, STRESS};
 use faun_tiny::ssa::{Host, Val, narrow, wide};
 
 /// Where the count of a list or a record is. Its kind comes next.
 pub(crate) const COUNT: i32 = -8;
-/// The kind of a record with counted fields.
-const RECORD: i64 = 2;
-/// Where the size of its storage is.
+/// Where the kind of a list or a record is.
+pub(crate) const KIND: i32 = -4;
+/// Where the size of the storage of a list is.
 pub(crate) const SIZE: i32 = -16;
+/// Where the kind of a record says how many words it has.
+pub(crate) const RECORD_WORDS: i32 = -1;
+/// The most fields for which the kind of a record has the mask.
+const MASKED: usize = 24;
+/// The kind of a record, above how many words it has.
+const RECORD: usize = 0x40;
+/// The same if the mask comes after the fields instead.
+const WIDE: usize = 0x80;
 
 const RETURNED: Loc = Loc::Reg(RESULT);
 
@@ -77,7 +85,7 @@ impl Code {
     pub(super) fn drop_pointer(&mut self, list: Val, index: Val) {
         let value = self.spare_word().unwrap_or(RESULT);
         let end = self.position();
-        self.give_back(value, true);
+        self.give_back(value, !self.homes.ty(list).has_records());
         self.jump(Some(LESS_EQUAL), end);
         self.compare_words(Loc::Reg(value), Loc::Num(0));
         let (at, _) = self.item(list, index, 0);
@@ -96,8 +104,8 @@ impl Code {
             return false;
         };
         let end = self.position();
-        self.free(value, None);
-        let others = self.unless_without(value, !i32::from(taken));
+        self.free_record(value);
+        let others = self.unless_without(value, 0xff_ffff & !u32::from(taken));
         let test = narrow(self.check_private(value));
         self.dead.push(Dead {
             value,
@@ -122,7 +130,7 @@ impl Code {
         let Loc::Reg(base) = self.homes.read(record, 0) else {
             return false;
         };
-        let from = Self::memory_at(base, 8 + 8 * i32::from(field));
+        let from = Self::memory_at(base, 8 * i32::from(field));
         self.take_at(base, from, v, Some(field));
         true
     }
@@ -148,11 +156,11 @@ impl Code {
         self.compare_words(RETURNED, Loc::Num(0));
         let shared = self.position();
         self.jump(None, end);
-        if let Some(i) = field {
+        if let Some(i) = field.filter(|&i| usize::from(i) < MASKED) {
             self.clear_field(base, i);
-        } else {
-            self.write_item(Loc::Num(0), from, 8);
         }
+        // The mask of a record with many fields still has the bit.
+        self.write_item(Loc::Num(0), from, 8);
         self.jump(Some(EQUAL ^ 1), shared);
         self.load(RETURNED, from, 8);
         self.compare_at(base, COUNT, 1, 4);
@@ -160,25 +168,30 @@ impl Code {
 
     /// Put a record into the result register, with the first one from the list
     /// for its size.
-    pub(super) fn allocate(&mut self, mask: i64, size: i32) {
-        let header = if mask == 0 {
-            Loc::Num(1)
+    pub(super) fn allocate(&mut self, mask: usize, fields: usize) {
+        let (kind, words) = if fields > MASKED {
+            let mask = self.homes.number(i64::try_from(mask).unwrap());
+            let last = 8 * i32::try_from(fields).unwrap();
+            self.write_item(mask, Self::memory_at(RESULT, last), 8);
+            ((WIDE | (fields + 1)) << 24, fields + 1)
         } else {
-            let fields = self.homes.number(mask);
-            self.write_item(fields, Self::memory_at(RESULT, 0), 8);
-            self.homes.number(RECORD << 32 | 1)
+            ((RECORD | fields) << 24 | mask, fields)
         };
+        assert!(words < 64);
+        let header = kind << 32 | 1;
+        let header = self.homes.number(i64::from_ne_bytes(header.to_ne_bytes()));
         self.write_item(header, Self::memory_at(RESULT, COUNT), 8);
         let end = self.position();
-        let empty = self.pop(SLOTS + size);
-        let operands = [Loc::Num(size), Loc::None, Loc::None];
+        let words = i32::try_from(words).unwrap();
+        let empty = self.pop(RECORDS + 8 * words);
+        let operands = [Loc::Num(words), Loc::None, Loc::None];
         self.leave_with(Host::Fresh, operands, RETURNED, end, &[empty], 0);
     }
 
-    /// Jump away if a record has any of the counted fields in `bits`.
-    fn unless_without(&mut self, record: u8, bits: i32) -> usize {
+    /// Jump away if a record has any of the counted fields in `bits`, or may have them.
+    fn unless_without(&mut self, record: u8, bits: u32) -> usize {
         let test = self.back(Some(EQUAL ^ 1));
-        self.test_at(record, bits);
+        self.test_kind(record, (bits | 1 << 31).cast_signed());
         test
     }
 
@@ -209,19 +222,31 @@ impl Code {
             self.call(Own::Release);
             self.copy(first, Loc::Reg(x.value));
             self.save(saved);
-            let release = self.position();
-            // Freeing an object uses the result register for its size.
-            if x.value != RESULT {
-                self.jump(None, end);
-                self.free(x.value, (list || STRESS).then_some(release));
-                self.jump(Some(EQUAL ^ 1), release);
-                self.compare_at(x.value, COUNT, 1, 8);
-            }
+            self.free_childless(x.value, list, end);
             self.jump(Some(LESS), end);
             self.patch(wide(x.test), self.position());
         }
         dead.clear();
         self.dead = dead;
+    }
+
+    /// Free a value without children, or go on to the code that follows.
+    fn free_childless(&mut self, value: u8, list: bool, end: usize) {
+        let release = self.position();
+        // Freeing an object uses the result register for its size.
+        if value == RESULT || STRESS && !list {
+            return;
+        }
+        self.jump(None, end);
+        if list {
+            self.free(value, release);
+            self.jump(Some(EQUAL ^ 1), release);
+            self.compare_at(value, COUNT, 1, 8);
+        } else {
+            self.free_record(value);
+            let children = self.unless_without(value, 0xff_ffff);
+            self.patch(children, release);
+        }
     }
 
     /// Release a record that others refer to, but keep a reference to some fields.
@@ -233,7 +258,7 @@ impl Code {
             self.raise(RESULT);
             self.jump(Some(LESS_EQUAL), next);
             self.compare_words(RETURNED, Loc::Num(0));
-            self.load(RETURNED, Self::memory_at(record, 8 + 8 * i), 8);
+            self.load(RETURNED, Self::memory_at(record, 8 * i), 8);
             fields &= fields - 1;
         }
         // Everything in a constant is constant too.

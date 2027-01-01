@@ -61,7 +61,7 @@ impl Emitter for Code {
 pub(crate) type Insts<'a> = &'a [(Val, Inst)];
 
 pub(super) fn field(index: usize) -> i32 {
-    8 + 8 * i32::try_from(index).unwrap()
+    8 * i32::try_from(index).unwrap()
 }
 
 impl Code {
@@ -126,7 +126,7 @@ impl Code {
                 self.host(Host::ReleaseRest, value, &[x], [Some(taken), None]);
             }
             Inst::TakeField(x, i) if !self.take_field(x, i, value) => {
-                self.host(Host::TakeItem, value, &[x], [Some(i.into()), None]);
+                self.host(Host::TakeField, value, &[x], [Some(i.into()), None]);
             }
             Inst::TakeItem(x, i) if !self.take_item(x, i, value) => {
                 self.host(Host::TakeItem, value, &[x, i], [None; 2]);
@@ -221,6 +221,13 @@ impl Code {
     fn literal(&mut self, value: Val, inst: Inst, words: &[i64]) {
         let reg = self.output(value);
         self.give(value, reg);
+        if self.homes.ty(value).is_record() {
+            // A constructor without fields, or one that nothing reads.
+            self.data.extend((-1i64).to_le_bytes());
+            self.address(reg, self.data.len());
+            self.data.extend(words[0].to_le_bytes());
+            return;
+        }
         if matches!(inst, Inst::Literal(..)) {
             let size = self.stride(value);
             let at = literal(&mut self.data, words, size);
@@ -328,10 +335,10 @@ impl Code {
         let mut mask = 0;
         for (i, &x) in fields.iter().enumerate().rev() {
             mask =
-                (mask << 1) | i64::from(self.homes.ty(x).pointer() && self.homes.ty(x).counted());
+                (mask << 1) | usize::from(self.homes.ty(x).pointer() && self.homes.ty(x).counted());
             self.write_item(self.homes.loc(x), Self::memory_at(RESULT, field(i)), 8);
         }
-        self.allocate(mask, 24 + 8 * i32::try_from(fields.len()).unwrap());
+        self.allocate(mask, fields.len());
     }
 
     pub(super) fn start_program(&mut self) {

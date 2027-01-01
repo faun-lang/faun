@@ -1,12 +1,12 @@
 //! Reference counts and free lists. x0 and x17 are scratch.
 use crate::emit::Code;
-use crate::emit::{COUNT, SIZE};
+use crate::emit::{COUNT, KIND, RECORD_WORDS, SIZE};
 use crate::encode::{
-    ADD, ADDS, AND, ANDS, EQUAL, HEAP, LOAD, LOAD_HALF, STORE, STORE_HALF, SUBS, WIDE, X0, X17,
-    ZERO,
+    ADD, ADDS, AND, ANDS, EQUAL, HEAP, LOAD, LOAD_BYTE, LOAD_HALF, STORE, STORE_HALF, SUBS, WIDE,
+    X0, X17, ZERO, shifted_left,
 };
 use crate::homes::Loc;
-use crate::runtime::SLOTS;
+use crate::runtime::{RECORDS, SLOTS};
 
 const LESS_EQUAL: u8 = 13;
 
@@ -21,17 +21,17 @@ impl Code {
         self.memory(if size == 4 { LOAD_HALF } else { LOAD }, X0, base, offset);
     }
 
-    /// Compare some bits of the word at a pointer with zero.
-    pub(super) fn test_at(&mut self, base: u8, bits: i32) {
+    /// Compare some bits of the kind of a value with zero.
+    pub(super) fn test_kind(&mut self, base: u8, bits: i32) {
         self.apply(ANDS, ZERO, X0, Loc::Num(bits));
-        self.memory(LOAD, X0, base, 0);
+        self.memory(LOAD_HALF, X0, base, KIND);
     }
 
     /// Exclude a moved field from the record's next release.
     pub(super) fn clear_field(&mut self, base: u8, field: u8) {
-        self.memory(STORE, X17, base, 0);
+        self.memory(STORE_HALF, X17, base, KIND);
         self.mask_bits(AND, X17, !(1 << field));
-        self.memory(LOAD, X17, base, 0);
+        self.memory(LOAD_HALF, X17, base, KIND);
     }
 
     /// Count another reference, unless it's a literal.
@@ -57,15 +57,24 @@ impl Code {
 
     /// Put an object without children in the list for its size. Go to `large` if
     /// it may not belong there.
-    pub(super) fn free(&mut self, value: u8, large: Option<usize>) {
-        self.memory(STORE, value, X0, SLOTS);
-        self.memory(STORE, X17, value, COUNT);
-        self.memory(LOAD, X17, X0, SLOTS);
+    pub(super) fn free(&mut self, value: u8, large: usize) {
+        self.push_free(value, SLOTS);
         self.op(ADD, X0, HEAP, X0);
-        if let Some(target) = large {
-            self.jump_if_large(X0, target);
-        }
+        self.jump_if_large(X0, large);
         self.memory(LOAD, X0, value, SIZE);
+    }
+
+    /// The same for a record, which is never large.
+    pub(super) fn free_record(&mut self, value: u8) {
+        self.push_free(value, RECORDS - 8 * 0x40);
+        self.op(shifted_left(ADD, 3), X0, HEAP, X0);
+        self.memory(LOAD_BYTE, X0, value, RECORD_WORDS);
+    }
+
+    fn push_free(&mut self, value: u8, list: i32) {
+        self.memory(STORE, value, X0, list);
+        self.memory(STORE, X17, value, COUNT);
+        self.memory(LOAD, X17, X0, list);
     }
 
     /// Take the first object of a list into x0. Jump away if there is none.

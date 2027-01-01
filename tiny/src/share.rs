@@ -38,6 +38,13 @@ impl Repr {
     pub fn pointer(self) -> bool {
         managed(self.ty())
     }
+
+    /// Whether the items of this list are records.
+    #[must_use]
+    pub fn has_records(self) -> bool {
+        let t = self.ty();
+        item(payload(t).unwrap_or(t)).is_some_and(|t| Self::of(t).is_record())
+    }
 }
 
 // A string and its bytes share storage. Tag collisions only inhibit a borrow.
