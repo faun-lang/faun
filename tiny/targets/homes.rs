@@ -3,7 +3,7 @@
 //! there and is free again above the definition.
 use crate::emit::{ARGS, Mask, REGS, RESULT, SPARE};
 use faun_tiny::{
-    range::Range,
+    range::{Range, Tested},
     ssa::{Block, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
@@ -92,6 +92,10 @@ struct Call {
 pub(super) struct Homes {
     values: Vec<Home>,
     pub(super) ranges: Vec<Range>,
+    /// The bounds from tests in the blocks above, with the last block's at the end.
+    tested: Vec<Tested>,
+    /// Those that hold here, with the wider bounds that they replace.
+    open: Vec<(Tested, Range)>,
     pub(super) wide: Vec<i64>,
     /// The value that the code here computes.
     pub(super) at: Val,
@@ -204,6 +208,35 @@ impl Homes {
         self.range(v).bits()
     }
 
+    fn begin_bounds(&mut self, f: &Ssa) {
+        self.ranges.clone_from(&f.ranges);
+        self.open.clear();
+        self.tested.clone_from(&f.tested);
+        // Go to the last block first, and to an outer range before those in it.
+        self.tested
+            .sort_unstable_by_key(|t| (t.blocks.end, std::cmp::Reverse(t.blocks.start)));
+    }
+
+    /// Use the bounds that hold in a block. Each block comes before those above it.
+    #[inline]
+    pub(super) fn bound(&mut self, block: u32) {
+        if !self.tested.is_empty() || !self.open.is_empty() {
+            self.rebound(block);
+        }
+    }
+
+    fn rebound(&mut self, block: u32) {
+        while let Some((t, range)) = self.open.pop_if(|t| block < t.0.blocks.start) {
+            self.ranges[t.v.index()] = range;
+        }
+        while let Some(t) = self.tested.pop_if(|t| block < t.blocks.end) {
+            if block >= t.blocks.start {
+                let range = std::mem::replace(&mut self.ranges[t.v.index()], t.range);
+                self.open.push((t, range));
+            }
+        }
+    }
+
     pub(super) fn set(&mut self, v: Val, loc: Loc) {
         self.values[v.index()].loc = loc;
     }
@@ -216,7 +249,7 @@ impl Homes {
             ty: ty.unborrowed(),
             ..Home::default()
         }));
-        self.ranges.clone_from(&f.ranges);
+        self.begin_bounds(f);
         self.free = WORDS | DOUBLES;
         self.written = 0;
         self.kept = 0;

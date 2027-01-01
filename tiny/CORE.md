@@ -1387,6 +1387,11 @@ number there. The position in `xs.find_index(f)` is one, so the loop has nothing
 to release on each step. The pass then bounds the loop's arithmetic again, because
 it read that before the jump back.
 
+A test can bound a number too, but only in the code that depends on its answer. After
+`if left >= heap.size() then return heap`, no later use of `left` needs a check or a
+reference count. Nor does `i`, if `left` is `2 * i + 1`. The pass keeps these bounds
+with the blocks that they hold in, and the emitter goes back to the wider ones elsewhere.
+
 Before inlining, [sizes.rs](src/inline/sizes.rs) bounds the number of bits
 in an integer. The bound of a number that can be negative is that of its distance
 from zero, and a number read as a `U16` or another small word has that type's limit. Each argument to a function contributes to the bound

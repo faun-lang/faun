@@ -92,30 +92,6 @@ fn pin(ssa: &mut Ssa) {
     block.code.end = narrow(ssa.code.len());
 }
 
-/// The number that can't be large in each arm of the branch after a block,
-/// because the block compares it with a small one.
-fn tested(ssa: &Ssa, block: usize) -> [Val; 2] {
-    let block = &ssa.blocks[block];
-    let (End::Branch(test, ..), Some(&(v, Inst::Binary(op, a, b)))) =
-        (block.end, ssa.code[block.range()].last())
-    else {
-        return [Val::NONE; 2];
-    };
-    // Below a small number an integer can still be large.
-    let natural = ssa.repr[a.index()].ty() != INT;
-    let small = ssa.ranges[b.index()].small() || ssa.repr[b.index()] == Repr::WORD;
-    if v != test || !ssa.repr[a.index()].number() || !small {
-        return [Val::NONE; 2];
-    }
-    match op {
-        Bin::Eq => [a, Val::NONE],
-        Bin::Ne => [Val::NONE, a],
-        Bin::Lt | Bin::Le if natural => [a, Val::NONE],
-        Bin::Gt | Bin::Ge if natural => [Val::NONE, a],
-        _ => [Val::NONE; 2],
-    }
-}
-
 fn definition(ssa: &Ssa, v: Val) -> Option<Inst> {
     let at = ssa.code.binary_search_by_key(&v, |c| c.0).ok()?;
     Some(ssa.code[at].1)
@@ -144,6 +120,11 @@ fn index(ssa: &Ssa, list: Val, at: Val) -> (Val, i64) {
         }
         _ => (at, 0),
     }
+}
+
+/// Whether an instruction counts a number that can't be large in this block.
+fn idle(ssa: &Ssa, block: usize, inst: Inst) -> bool {
+    matches!(inst, Inst::Effect(Host::Hold | Host::Drop, v) if ssa.small_in(block, v))
 }
 
 /// Whether a block ends with a test that is true if the index of a slot is in range.
@@ -285,6 +266,8 @@ pub(crate) struct Program {
     loans: Loans,
     /// What each arm of the current branch does first.
     first: [Vec<Inst>; 2],
+    /// For `bound`.
+    tests: crate::range::Tests,
     /// The same for all arms, for `Plan::sunk`.
     sunk: Vec<Inst>,
     renewal: crate::renew::Renewal,
@@ -330,6 +313,7 @@ impl Program {
             &mut self.constants,
             &self.contents,
             &mut self.moves,
+            &mut self.tests,
         );
         // The recursive call has the bounds of the base cases. A count
         // after the call would prevent a tail jump.
@@ -646,7 +630,6 @@ impl Program {
     }
 
     fn branch(&mut self, ssa: &Ssa, i: usize, [yes, no]: [usize; 2], at: usize) {
-        let [yes_small, no_small] = tested(ssa, i);
         let error = if ssa.absent.is_empty() {
             None
         } else {
@@ -655,14 +638,19 @@ impl Program {
         let absent = |arm: Bin, v: Val| {
             error.is_some_and(|(op, status, ..)| op == arm && ssa.absent.contains(&(status, v)))
         };
-        self.arm(yes, no, |v| v == no_small || absent(Bin::Ge, v));
-        self.arm(no, yes, |v| v == yes_small || absent(Bin::Lt, v));
+        self.arm(yes, no, |v| ssa.small_in(no, v) || absent(Bin::Ge, v));
+        self.arm(no, yes, |v| ssa.small_in(yes, v) || absent(Bin::Lt, v));
         if !self.plan[i].header {
             // Nothing needs a tested number any more, as in `n > 0`.
-            for (v, arm) in [(yes_small, 1), (no_small, 0)] {
-                if counts(ssa, v) && !self.live.has(v) {
-                    self.live.insert(v, u64::MAX);
-                    self.first[arm].push(Inst::Effect(Host::Drop, v));
+            if !ssa.tested.is_empty()
+                && let Some((_, a, b, ..)) = ssa.blocks[i].test(&ssa.code)
+            {
+                for v in [a, b] {
+                    let small = [yes, no].map(|arm| ssa.small_in(arm, v));
+                    if small[0] != small[1] && counts(ssa, v) && !self.live.has(v) {
+                        self.live.insert(v, u64::MAX);
+                        self.first[usize::from(small[0])].push(Inst::Effect(Host::Drop, v));
+                    }
                 }
             }
             self.sink(ssa, [yes, no], at);
@@ -1022,23 +1010,27 @@ impl Program {
             }
             let start = ssa.code.len();
             for &inst in &self.sunk[plan.sunk.range()] {
-                ssa.code.push((Val::NONE, inst));
+                if !idle(ssa, i, inst) {
+                    ssa.code.push((Val::NONE, inst));
+                }
             }
             for k in plan.dead.range().chain(plan.unused.range()) {
                 let x = self.saved[k].0;
-                if x != Val::NONE {
+                if x != Val::NONE && !ssa.small_in(i, x) {
                     ssa.code.push((Val::NONE, Inst::Effect(Host::Drop, x)));
                 }
             }
-            let block = &mut ssa.blocks[i];
-            let mut from = block.range().start;
+            let block = ssa.blocks[i].range();
+            let mut from = block.start;
             for (at, inst) in self.edits.drain(plan.start..).rev() {
                 ssa.code.extend_from_within(from..at);
-                ssa.code.push((Val::NONE, inst));
+                if !idle(ssa, i, inst) {
+                    ssa.code.push((Val::NONE, inst));
+                }
                 from = at;
             }
-            ssa.code.extend_from_within(from..block.range().end);
-            block.code = narrow(start)..narrow(ssa.code.len());
+            ssa.code.extend_from_within(from..block.end);
+            ssa.blocks[i].code = narrow(start)..narrow(ssa.code.len());
         }
         fits(ssa.code.len());
     }

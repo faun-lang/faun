@@ -2961,3 +2961,40 @@ main!(host) -> host.exit!(U8.wrap(walk(0, host.args!().size())))";
         assert_eq!(walk.ranges[0].bits() <= 7, small);
     }
 }
+
+#[test]
+fn a_test_bounds_a_number_only_in_its_arm() {
+    let program = build(
+        "main.fn",
+        "after : (List(Nat), Nat) -> Nat
+after(xs, i) -> (
+  left = 2 * i + 1
+  near = if left < xs.size() then (left + i) * 10 else 7
+  if near > 50 then after(xs.append(near), i + near) else near + i * 3
+)
+main!(h) -> h.exit!(U8.wrap(after([1, 2, 3], h.args!().size())))",
+    )
+    .unwrap();
+    let f = program
+        .functions
+        .values()
+        .find(|f| !f.tested.is_empty())
+        .unwrap();
+    let i = f.blocks[0].params().last().unwrap();
+    let tested = f.tested.iter().find(|t| t.v == i).unwrap();
+    let blocks = wide(tested.blocks.start)..wide(tested.blocks.end);
+    assert!(!f.ranges[i.index()].small());
+    assert!(blocks.start > 0 && blocks.end < f.blocks.len());
+    for (b, block) in f.blocks.iter().enumerate() {
+        assert_eq!(f.small_in(b, i), blocks.contains(&b));
+        for (v, inst) in &f.code[block.range()] {
+            let counts = |x| f.small_in(b, x);
+            assert!(!matches!(inst, Inst::Effect(Host::Hold | Host::Drop, x) if counts(*x)));
+            if let Inst::Binary(Bin::Mul, ..) = inst
+                && blocks.contains(&b)
+            {
+                assert!(f.ranges[v.index()].small());
+            }
+        }
+    }
+}
