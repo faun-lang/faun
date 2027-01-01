@@ -308,8 +308,6 @@ struct Target {
 struct Span {
     /// What says that they may not.
     refused: Vec<ValueId>,
-    /// How far the last round is from the first.
-    last: ValueId,
     /// The rounds the batches take, which leave at least one.
     len: ValueId,
 }
@@ -521,12 +519,8 @@ impl Map {
         r.stands_for(self.walk.index, start);
         let one = b.constant(W, 1);
         let zero = b.constant(W, 0);
-        let Span {
-            mut refused,
-            last,
-            len,
-        } = self.span(r, b, start, self.lanes());
-        let (dest, _) = self.guard(r, b, &mut refused, last, one);
+        let Span { mut refused, len } = self.span(r, b, start, self.lanes());
+        let (dest, len) = self.guard(r, b, &mut refused, len, one);
         let refused = any(b, refused);
         let n = b.if_one(
             refused,
@@ -571,7 +565,7 @@ impl Map {
         let mask = b.constant(W, !(run - 1));
         let len = b.binary(Binary::And, last, mask);
         refused.push(b.compare(Relation::Equal, len, zero));
-        Span { refused, last, len }
+        Span { refused, len }
     }
 
     fn lanes(&self) -> u64 {
@@ -604,12 +598,13 @@ impl Map {
         });
     }
 
+    /// Shortens `len` to the rounds before a clamp takes hold.
     fn replay(
         &self,
         r: &Rebuild<'_>,
         b: &mut Builder,
         refused: &mut Vec<ValueId>,
-        last: ValueId,
+        len: ValueId,
     ) -> ValueId {
         for &(op, out) in &self.addresses {
             if let Op::Select {
@@ -628,8 +623,8 @@ impl Map {
             }
             r.plain(b, op, &[out]);
         }
-        let last = self.limit_run(r, b, refused, last);
-        let inputs = self.inputs(b, last);
+        let len = self.limit_run(r, b, refused, len);
+        let inputs = self.inputs(b, len);
         let mut asked = FxHashSet::default();
         for &(out, paired) in &self.narrow {
             let max = word_limit(r.source().class(out));
@@ -638,9 +633,9 @@ impl Map {
             }
             let max = b.constant(W, max);
             let space = b.binary(Binary::Sub, max, r.value(out));
-            refused.push(b.compare(Relation::Less, space, if paired { inputs } else { last }));
+            refused.push(b.compare(Relation::Less, space, if paired { inputs } else { len }));
         }
-        last
+        len
     }
 
     // With equal strides and offsets, only a write ahead of a read
@@ -650,15 +645,15 @@ impl Map {
         r: &Rebuild<'_>,
         b: &mut Builder,
         refused: &mut Vec<ValueId>,
-        last: ValueId,
+        len: ValueId,
         one: ValueId,
     ) -> (ValueId, ValueId) {
-        let last = self.reach(r, b, refused, last);
-        let inputs = self.inputs(b, last);
+        let len = self.reach(r, b, refused, len);
+        let inputs = self.inputs(b, len);
         let dest = self.walk.dest.expect("a map has where it writes");
         let dest = b.convert(W, r.value(dest));
         self.overlap(r, b, refused, dest, inputs, one);
-        (dest, last)
+        (dest, len)
     }
 
     // The address of each access must advance without a narrow wrap.
@@ -667,23 +662,23 @@ impl Map {
         r: &Rebuild<'_>,
         b: &mut Builder,
         refused: &mut Vec<ValueId>,
-        last: ValueId,
+        len: ValueId,
     ) -> ValueId {
-        let last = self.replay(r, b, refused, last);
-        let inputs = self.inputs(b, last);
+        let len = self.replay(r, b, refused, len);
+        let inputs = self.inputs(b, len);
         for &(at, end) in &self.bounds {
             let at = r.value(at);
             let end = r.value(end);
             if self.sums_fit(r, b.class(at)) {
-                let last = b.binary_at(W, Binary::Add, at, inputs);
-                refused.push(b.compare(Relation::Less, end, last));
+                let past = b.binary_at(W, Binary::Add, at, inputs);
+                refused.push(b.compare(Relation::Less, end, past));
                 continue;
             }
             refused.push(b.compare(Relation::Less, end, at));
             let room = b.binary_at(W, Binary::Sub, end, at);
             refused.push(b.compare(Relation::Less, room, inputs));
         }
-        last
+        len
     }
 
     /// Whether a word holds an index of `class` with every element read
