@@ -9,7 +9,8 @@
 //! - `resume_task!(task, answer)` goes on from a pause, and returns as `start_task!` does.
 //!
 //! A function that is `where Waits(Request)` also pauses, and `start_task!` then returns
-//! `Request` with its arguments and the task. Its body is for where nothing was started.
+//! `Request` with its arguments and the task, and with the number of a handle in place of
+//! the handle. Its body is for where nothing was started.
 //!
 //! Every function between a start and a pause gets a copy that takes what to do next as a
 //! value, `After(T)`: one constructor for each place a waiting call is bound, whose
@@ -42,13 +43,30 @@ mod wrapped;
 use super::{Atom, Body, CtorId, Expr, ExprId, FnId, Program, Range, TypeId};
 use crate::{TypeShape, type_shape};
 
+/// What a call that pauses returns in a task.
+#[derive(Clone)]
+struct Request {
+    /// The constructor of the step, whose last field is the rest of the task.
+    ctor: CtorId,
+    /// How each field before that is made of an argument.
+    fields: Vec<Lent>,
+}
+
+/// An argument as a field of a request.
+#[derive(Clone, Copy)]
+enum Lent {
+    Whole,
+    /// The only field of the argument, whose type has this one constructor. A request has
+    /// the number of a handle, since the task still has the handle itself.
+    Field(CtorId),
+}
+
 /// What a target declares of tasks, found by what provides it.
 struct Routines {
     /// The `pause_task!` that has a value for where no task runs.
     pause: Option<FnId>,
-    /// The constructor of the step that a call of each routine is in a task, `pause` too.
-    /// Its last field is the rest of the task.
-    requests: Vec<(FnId, CtorId)>,
+    /// What a call of each routine is in a task, `pause` too.
+    requests: Vec<(FnId, Request)>,
     resume: FnId,
     /// Each call of `start_task!`, a function of its own that calls the work.
     starts: Vec<FnId>,
@@ -155,9 +173,11 @@ impl Routines {
         let requests = pauses.iter().map(|&id| {
             let request = if Some(id) == pause {
                 let ask = program.params(id)[0];
-                constructors(program, step)
+                let ctor = constructors(program, step)
                     .find(|&ctor| *program.fields(ctor) == [ask, task])
-                    .expect("a step that has what was asked and the rest")
+                    .expect("a step that has what was asked and the rest");
+                let fields = vec![Lent::Whole];
+                Request { ctor, fields }
             } else {
                 requested(program, step, task, id)
             };
@@ -174,9 +194,9 @@ impl Routines {
         })
     }
 
-    fn request(&self, id: FnId) -> Option<CtorId> {
+    fn request(&self, id: FnId) -> Option<&Request> {
         let found = self.requests.iter().find(|(each, _)| *each == id);
-        found.map(|&(_, ctor)| ctor)
+        found.map(|(_, request)| request)
     }
 
     /// Whether the expression may pause the task it is in. What a start pauses is the task
@@ -189,21 +209,39 @@ impl Routines {
     }
 }
 
-/// The constructor that the target names after `where Waits(…)`, whose fields are what the
-/// routine is passed and the rest of the task.
+/// The request that the target names after `where Waits(…)`. Its fields are what the routine
+/// is passed and the rest of the task.
 ///
 /// # Panics
 /// Panics if the step has no such constructor, which is a mistake in the target's package.
-fn requested(program: &Program, step: TypeId, task: TypeId, id: FnId) -> CtorId {
+fn requested(program: &Program, step: TypeId, task: TypeId, id: FnId) -> Request {
     let function = program.function(id);
     let name = program.name(function.request.expect("a routine with a request"));
-    let mut fields = program.params(id).to_vec();
-    fields.push(task);
-    constructors(program, step)
-        .find(|&ctor| {
-            program.name(program.ctor(ctor).name) == name && *program.fields(ctor) == *fields
-        })
-        .unwrap_or_else(|| panic!("{}: a step has no such {name}", program.name(function.name)))
+    let params = program.params(id);
+    let request = constructors(program, step).find_map(|ctor| {
+        let (&last, fields) = program.fields(ctor).split_last()?;
+        if program.name(program.ctor(ctor).name) != name
+            || last != task
+            || fields.len() != params.len()
+        {
+            return None;
+        }
+        let fields = params.iter().zip(fields);
+        let fields = fields.map(|(&param, &field)| lent(program, param, field));
+        let fields = fields.collect::<Option<_>>()?;
+        Some(Request { ctor, fields })
+    });
+    request.unwrap_or_else(|| panic!("{}: a step has no such {name}", program.name(function.name)))
+}
+
+fn lent(program: &Program, param: TypeId, field: TypeId) -> Option<Lent> {
+    if param == field {
+        return Some(Lent::Whole);
+    }
+    let mut ctors = constructors(program, param);
+    let only = ctors.next()?;
+    let is_only = ctors.next().is_none() && *program.fields(only) == [field];
+    is_only.then_some(Lent::Field(only))
 }
 
 /// Which functions reach a pause.
