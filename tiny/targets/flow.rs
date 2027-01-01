@@ -1,7 +1,8 @@
 //! Emit blocks from last to first. Each target provides its own branches,
 //! stack frame and register moves.
 use super::{
-    ARGS, Code, DOUBLES, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS, argument,
+    ARGS, Code, DOUBLES, EQUAL, FRAMED, Homes, Insts, LESS, Loc, Mask, REGS, RESULTS, WORDS,
+    argument,
 };
 use crate::runtime::{Callee, Op};
 use faun_tiny::ssa::{Bin, BlockId, End, Host, Inst, Repr, Ssa, Val, narrow, wide};
@@ -84,7 +85,7 @@ impl Code {
             // Even an empty loop entrance needs the jump back to it patched.
             if index > 0
                 && self.loops.last().is_none_or(|l| l.body != index)
-                && (self.passes(f, index) || self.misses(f, index))
+                && (self.passes(f, index) || self.misses(f, index) || self.stops(f, index))
             {
                 continue;
             }
@@ -228,8 +229,9 @@ impl Code {
             && let &[item] = f.args(args)
             && let from @ (Loc::Num(_) | Loc::Wide(_)) = self.homes.loc(item)
             && let [(_, Inst::Num(_))] | [] = f.code[block.range()]
-            && let End::Branch(test, yes, _) = before.end
+            && let End::Branch(test, yes, no) = before.end
             && yes.index() == index
+            && self.labels[no.index()] != AWAY
             && let Some(&(v, Inst::Binary(Bin::Ge, _, length))) = f.code[before.range()].last()
             && v == test
             && self.homes.loc(v) == Loc::None
@@ -246,6 +248,88 @@ impl Code {
             return true;
         }
         false
+    }
+
+    /// Leave a block for later if it only ends the loop around it, as a search does
+    /// when it finds its answer. The loop then goes on without a jump.
+    fn stops(&mut self, f: &Ssa, index: usize) -> bool {
+        let Some(miss) = self.stop(f, index) else {
+            return false;
+        };
+        self.labels[index] = AWAY;
+        self.needs[index] = self.homes.live;
+        self.misses.push(miss);
+        true
+    }
+
+    fn stop(&mut self, f: &Ssa, index: usize) -> Option<Miss> {
+        let header = self.loops.last()?.header;
+        let values = self.ending(f, index, header)?;
+        let (_, Some([count, bound])) = step(f, header) else {
+            return None;
+        };
+        let End::Branch(_, _, exit) = f.blocks[header].end else {
+            return None;
+        };
+        let exit = destination(f, exit).index();
+        let mut params = f.blocks[header].params();
+        let ends = values[params.position(|p| p == count)?] == bound;
+        if !ends || self.labels[exit] == AWAY {
+            return None;
+        }
+        // The code after the loop reads these registers.
+        let needs = self.needs[exit];
+        let read = |to: Loc| to.register().is_none_or(|r| needs >> r & 1 != 0);
+        let arrivals = &self.arrivals[self.loops.last()?.arrivals..];
+        let mut moves = (arrivals.iter().zip(values))
+            .filter(|&(&to, v)| to != Loc::None && read(to) && self.homes.loc(v) != to);
+        let (moved, None) = (moves.next(), moves.next()) else {
+            return None;
+        };
+        self.homes.live = needs;
+        let (to, from) = moved.map_or((Loc::None, Loc::None), |(&to, v)| {
+            let near = to.register();
+            self.homes.live &= !near.map_or(0, |r| 1 << r);
+            (to, self.homes.read(v, near.unwrap_or(0)))
+        });
+        Some(Miss {
+            test: 0,
+            end: self.labels[exit],
+            to,
+            from,
+        })
+    }
+
+    /// What a block passes to the header of the loop, if it does nothing else and is an
+    /// arm of the test just above it or above the other arm.
+    fn ending(&self, f: &Ssa, index: usize, header: usize) -> Option<Vec<Val>> {
+        let block = &f.blocks[index];
+        let End::Jump(to, args) = block.end else {
+            return None;
+        };
+        let join = &f.blocks[to.index()];
+        let End::Jump(next, values) = join.end else {
+            return None;
+        };
+        let arm = |head: usize| match f.blocks[head].end {
+            End::Branch(_, yes, no) => {
+                no.index() == index || yes.index() == index && self.labels[no.index()] != AWAY
+            }
+            _ => false,
+        };
+        let constant = |c: &(Val, Inst)| matches!(c.1, Inst::Num(_));
+        let ends = next.index() == header
+            && (header + 2..to.index()).contains(&index)
+            && join.code.is_empty()
+            && f.code[block.range()].iter().all(constant)
+            && (arm(index - 1) || arm(index - 2));
+        ends.then(|| {
+            let passed = |&v: &Val| {
+                let i = join.params().position(|p| p == v);
+                i.map_or(v, |i| f.args(args)[i])
+            };
+            f.args(values).iter().map(passed).collect()
+        })
     }
 
     // Emit the terminator first. A branch can consume a comparison, and
@@ -280,6 +364,7 @@ impl Code {
         for i in (0..code.len()).rev() {
             self.homes.reach(block.range().start + i);
             self.instruction(f, code, i);
+            self.homes.lent = 0;
         }
         self.vectors = false;
     }
@@ -313,25 +398,35 @@ impl Code {
         if [yes, no].iter().all(|to| self.labels[to.index()] == here) {
             return code; // Both ways lead to the code that follows.
         }
-        let away = self.labels[yes.index()] == AWAY;
-        if away {
-            if !self.falls_through(no) {
-                self.jump(None, self.labels[no.index()]);
-            }
-        } else if !self.falls_through(yes) {
-            self.jump(None, self.labels[yes.index()]);
+        // One arm can come after the function. Jump there, or else past the first arm.
+        let away = [yes, no].map(|to| self.labels[to.index()] == AWAY);
+        let next = if away[0] { no } else { yes };
+        if !self.falls_through(next) {
+            self.jump(None, self.labels[next.index()]);
         }
+        let skip = u8::from(!away[0]);
         if let Some((cc, [a, b], before)) = self.fused(code, test) {
-            if away {
-                let test = self.back(Some(cc));
-                self.misses.last_mut().unwrap().test = test;
-            } else {
-                self.jump(Some(cc ^ 1), self.labels[no.index()]);
-            }
+            self.skip(away != [false; 2], cc ^ skip, no);
             return self.set_flags(before, a, b);
         }
-        self.jump_if_zero(test, self.labels[no.index()]);
+        if away == [false; 2] {
+            self.jump_if_zero(test, self.labels[no.index()]);
+        } else {
+            self.skip(true, EQUAL ^ 1 ^ skip, no);
+            let test = self.homes.read(test, 0);
+            self.compare_words(test, Loc::Num(0));
+        }
         code
+    }
+
+    /// Jump to the code of the last `Miss`, or to a block.
+    fn skip(&mut self, away: bool, cc: u8, no: BlockId) {
+        if away {
+            let test = self.back(Some(cc));
+            self.misses.last_mut().unwrap().test = test;
+        } else {
+            self.jump(Some(cc), self.labels[no.index()]);
+        }
     }
 
     /// The condition that a branch can take from the flags of the comparison before it,
@@ -423,9 +518,18 @@ impl Code {
         if !self.falls_through(dest) {
             self.jump(None, self.labels[dest.index()]);
         }
-        for (p, &v) in target.params().zip(values) {
+        let last = f.code[f.blocks[index].range()].last().map(|c| c.0);
+        let own = |v| last == Some(v);
+        let moves = || target.params().zip(values.iter().copied());
+        for (p, v) in moves()
+            .filter(|m| !own(m.1))
+            .chain(moves().filter(|m| own(m.1)))
+        {
             let to = self.homes.loc(p);
             if to != Loc::None {
+                if own(v) {
+                    self.homes.borrow(v, to);
+                }
                 let from = self.homes.read(v, to.register().unwrap_or(0));
                 self.queue(to, from);
             }

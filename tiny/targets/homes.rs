@@ -108,6 +108,8 @@ pub(super) struct Homes {
     idle: Mask,
     /// Each of them, the first value that can use it when idle, and the parameter.
     until: Vec<(Mask, Val, Val)>,
+    /// The homes of values on another path that `borrow` has given to one here.
+    pub(super) lent: Mask,
     /// The registers whose values this path still reads. Others can be taken
     /// only because of another path.
     pub(super) live: Mask,
@@ -262,6 +264,7 @@ impl Homes {
         self.written = 0;
         self.kept = 0;
         self.idle = 0;
+        self.lent = 0;
         self.until.clear();
         self.frame = 0;
         self.arity = f.arity();
@@ -423,7 +426,7 @@ impl Homes {
     #[inline]
     pub(super) const fn release(&mut self, loc: Loc) {
         if let Some(r) = loc.register() {
-            self.free |= 1 << r & !self.kept;
+            self.free |= 1 << r & !self.kept & !self.lent;
             self.idle |= 1 << r & self.kept;
             self.live &= !(1 << r);
         }
@@ -457,6 +460,20 @@ impl Homes {
                 self.live |= loc.register().map_or(0, |r| 1 << r);
                 loc
             }
+        }
+    }
+
+    /// Compute a value where a jump wants it, although a value on another path has its
+    /// home there. Nothing can come between the value and the jump.
+    pub(super) fn borrow(&mut self, v: Val, to: Loc) {
+        if let Some(r) = to.register()
+            && (self.free | self.live | self.kept) >> r & 1 == 0
+            && self.loc(v) == Loc::None
+        {
+            self.set(v, to);
+            self.live |= 1 << r;
+            self.lent |= 1 << r;
+            self.written |= 1 << r; // The other value can be an argument.
         }
     }
 

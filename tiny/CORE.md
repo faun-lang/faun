@@ -572,7 +572,9 @@ loops for `map`, `map2`, `keep_if`, `keep_while`, `fold`, `fold_right`,
 `running_fold`, `flat_map`, `map_with_state`, `count`, `find_index`, `any`,
 `all`, `try_fold` and `times`. A fold over zipped lists stops at the shorter
 length. A search such as `all` jumps to the end when it finds its answer.
-Until then its result stays what it is for a list without a match. A fallible fold stops
+The [code for that](targets/flow.rs) comes after the function, so the loop itself
+only has the jump back. Until then its result stays what it is for a list without a
+match. A fallible fold stops
 on the first error. A lambda in a traversal
 can use loop parameters directly. A named helper gets its own body.
 Maps and filters can share a loop with each other and a final sum.
@@ -1602,6 +1604,10 @@ The code after a loop can read a parameter of the loop, and expects it in one
 register. If the loop needs no old value of it once the next one is there, the
 next one is computed in that register, which saves a copy in each step. Between
 the last use of the old value and the next one, other values can have the register.
+
+In `if c then x + 1 else x`, both `x` and the result can have the same register. The
+sum is computed there too if it's the last step before the jump, because the path that
+still needs `x` is the other one.
 
 The last free register goes only to a value that is read soon after it's
 computed, and so do the last three for floating-point numbers. Many such values
