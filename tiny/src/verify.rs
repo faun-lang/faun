@@ -2120,7 +2120,7 @@ fn bound_parts_of_numbers_in_a_list() {
 add(xs, i) -> if i < xs.size() then xs.get(i).ok_or(0) + add(xs, i + 1) else 0
 main!(h) -> (
   x = h.args!().get(0).try_map(Nat.from_utf8).ok_or(1)
-  h.exit!(U8.wrap(add(List.range(x).map(|i| {item}), 0)))
+  h.exit!(U8.wrap(add(List.range(h.args!().size()).map(|i| {item}), 0)))
 )"
         );
         let program = build("main.fn", &text).unwrap();
@@ -2136,6 +2136,44 @@ main!(h) -> (
         assert!(
             !reads.is_empty() && reads.iter().all(|&s| s == small),
             "{item} {reads:?}"
+        );
+    }
+}
+
+#[test]
+fn an_argument_is_a_size_if_the_program_first_makes_a_list_from_it() {
+    for (code, size) in [
+        ("xs = List.range(n)", true),
+        ("xs = List.repeat(7, n)", true),
+        ("xs = List.range(n * n).map(|i| i + n)", true),
+        ("xs = List.range(3 * n + 1)", true),
+        ("xs = made(n)", true),
+        ("xs = List.range(n / 2)", false),
+        ("xs = List.range(n * host.args!().size())", false),
+        ("host.println!(\"${n}\")\n  xs = List.range(n)", false),
+        ("xs = if n > 9 then [n] else List.range(n)", false),
+    ] {
+        let text = format!(
+            "made : Nat -> List(Nat)
+made(n) -> List.range(n).map(|i| i * n)
+total : (List(Nat), Nat) -> Nat
+total(xs, i) -> if i == 0 then 0 else xs.get(i - 1).ok_or(0) + total(xs, i - 1)
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  {code}
+  host.println!(\"${{total(xs, n)}}\")
+  host.exit!(0)
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let reads = |op| {
+            let is = move |c: &&(Val, Inst)| matches!(c.1, Inst::Host(x, _) if x == op);
+            program.functions[&0].code.iter().any(|c| is(&c))
+        };
+        assert_eq!(
+            [reads(Host::ArgSize), reads(Host::ArgNat)],
+            [size, !size],
+            "{code}"
         );
     }
 }

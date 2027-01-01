@@ -370,6 +370,7 @@ impl Lengths {
     fn initial(&mut self, base: usize, ty: Repr, inst: Inst) -> Size {
         match inst {
             Inst::Num(-1) => Header,
+            Inst::Host(Host::ArgSize, _) => Bits(Range::INDEX.bits()),
             Inst::Binary(op @ (Bin::Rem | Bin::Shr), _, b) if ty == Repr::WORD => {
                 match (op, self.sizes[base + b.index()]) {
                     (Bin::Rem, Known(n)) if n > 0 => Bits(32 - (n - 1).leading_zeros()),
@@ -513,6 +514,38 @@ impl Lengths {
     }
 }
 
+impl Body<'_> {
+    /// Whether the result `x` is at least as large as the operands, except for a
+    /// constant factor.
+    fn grows(self, x: Val, op: Bin, a: Val, b: Val) -> bool {
+        let factor = |v: Val| {
+            let is = |c: &&(Val, Inst)| c.0 == v && matches!(c.1, Inst::Num(1..));
+            self.code.iter().any(|c| is(&c))
+        };
+        match (op, self.repr[x.index()]) {
+            (Bin::To, Repr::WORD) | (Bin::Add | Bin::Max, Repr::NAT) => true,
+            (Bin::Mul, Repr::NAT) => a == b || factor(a) || factor(b),
+            _ => false,
+        }
+    }
+}
+
+/// Whether only the code after an instruction can see what it does.
+const fn quiet(inst: Inst) -> bool {
+    matches!(
+        inst,
+        Inst::Num(_)
+            | Inst::Numeral(..)
+            | Inst::Literal(..)
+            | Inst::Binary(..)
+            | Inst::Record(_)
+            | Inst::Field(..)
+            | Inst::Result(_)
+            | Inst::Store(..)
+            | Inst::Host(Host::Array | Host::ArgNat, _)
+    )
+}
+
 /// Follow the tests on the way into this arm. Stop at a join.
 fn upper(f: Body<'_>, at: usize, x: Val, accept: impl Fn(Bin, Val) -> bool) -> Option<Val> {
     let mut block = f.blocks.partition_point(|b| b.range().end <= at);
@@ -594,9 +627,59 @@ impl Functions {
         Source::Value(f.args(args)[index] + self.all.start(body)[0])
     }
 
+    /// Find the arguments of the program that it uses as the size of a list. If
+    /// one is too large, the program can then end as soon as it reads it.
+    fn arguments(&mut self) {
+        let body = wide(self.table[0].body);
+        let code = self.all.start(body)[2];
+        for i in 0..self.all.get(body).code.len() {
+            if let (v, Inst::Host(Host::ArgNat, args)) = self.all.all.code[code + i]
+                && self.is_size(self.all.get(body), i + 1, v, 3)
+            {
+                self.all.all.code[code + i].1 = Inst::Host(Host::ArgSize, args);
+            }
+        }
+    }
+
+    /// Whether the code from `at` on makes a list of at least `v` items before it
+    /// does anything that others can see. A function can do so for its caller.
+    fn is_size(&self, f: Body<'_>, at: usize, v: Val, depth: u32) -> bool {
+        let Some(block) = f.blocks.iter().find(|b| b.range().end > at) else {
+            return false;
+        };
+        // No less than `v`.
+        let mut more = v;
+        for &(x, inst) in &f.code[at..block.range().end] {
+            let is = |y: Val| y == v || y == more;
+            match inst {
+                Inst::Binary(op, a, b) => {
+                    if (is(a) || is(b)) && f.grows(x, op, a, b) {
+                        more = x;
+                    }
+                }
+                Inst::Host(Host::Array, args) if is(f.args(args)[0]) => return true,
+                Inst::Host(Host::RepeatWord, args) if is(f.args(args)[1]) => return true,
+                Inst::Call(to, args) => {
+                    let to = self.all.get(wide(self.table[to.index()].body));
+                    let passes = |(i, &x)| is(x) && self.is_size(to, 0, Val::new(i), depth - 1);
+                    if depth != 0 && f.args(args).iter().enumerate().any(passes) {
+                        return true;
+                    }
+                    if to.blocks.len() != 1 || !to.code.iter().all(|c| quiet(c.1)) {
+                        return false;
+                    }
+                }
+                _ if quiet(inst) => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     pub(super) fn sizes(&mut self, types: &crate::check::Types) {
         let count = self.all.all.repr.len() + 2 * FIELDS + 2;
         crate::ssa::fits(count);
+        self.arguments();
         let mut lengths = Lengths::default();
         lengths.contents.templates.extend(types.templates());
         lengths.sizes.resize(count, Open);
