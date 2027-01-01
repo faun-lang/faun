@@ -44,9 +44,9 @@ impl Writer {
     /// some work, then `xs.set(i, x)`, the update then always happens, so the work
     /// can take the item out of the list.
     fn answered(&mut self) {
-        let f = &self.ssa;
-        let tests = f.blocks.iter().enumerate().filter_map(|(i, block)| {
-            let (op, a, b, ..) = block.test(&f.code)?;
+        let ssa = &self.ssa;
+        let tests = ssa.blocks.iter().enumerate().filter_map(|(i, block)| {
+            let (op, a, b, ..) = block.test(&ssa.code)?;
             (op == Bin::Lt).then_some((a, i, b))
         });
         self.tests.clear();
