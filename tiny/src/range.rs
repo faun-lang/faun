@@ -187,14 +187,7 @@ pub(crate) fn bound(
             {
                 forwarded.extend(passed);
             } else {
-                for (p, v) in passed {
-                    let range = if f.repr[p.index()].number() {
-                        operand(f, &all, v)
-                    } else {
-                        all[v.index()]
-                    };
-                    all[p.index()] = all[p.index()].join(range);
-                }
+                passed.for_each(|(p, v)| pass(f, &mut all, p, v));
             }
         } else if let End::Jump(to, args) = block.end {
             repeated(f, &mut all, to.index(), i, args);
@@ -269,6 +262,16 @@ fn size(f: &Ssa, all: &mut [Range], block: usize, code: &[(Val, Inst)], mut v: V
     if block == 0 && v.index() < f.arity() && large(all, v) {
         all[v.index()] = Range::INDEX;
     }
+}
+
+/// Widen the bounds of a parameter to include those of an argument.
+fn pass(f: &Ssa, all: &mut [Range], p: Val, v: Val) {
+    let range = if f.repr[p.index()].number() {
+        operand(f, all, v)
+    } else {
+        all[v.index()]
+    };
+    all[p.index()] = all[p.index()].join(range);
 }
 
 /// A number that a loop only replaces with small ones is small. The jump back
