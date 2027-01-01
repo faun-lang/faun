@@ -20,12 +20,58 @@ pub(super) enum Size {
 }
 use Size::{AtMost, Bits, Header, Known, Open, Record, Unknown};
 
+/// The bits of a number below 2^57 after any number of steps that each add
+/// less than 2^8. It would take 2^49 steps to need more.
+const COUNT: u32 = 58;
+const STEP: u32 = 8;
+
 impl Size {
     fn literal(n: i64) -> Self {
         if (0..crate::check::SMALL).contains(&n) {
-            Bits(64 - n.leading_zeros())
+            Self::of(64 - n.leading_zeros())
         } else {
             Unknown
+        }
+    }
+
+    /// Any number with this many bits. Only a `COUNT` has exactly as many as one.
+    const fn of(bits: u32) -> Self {
+        match bits {
+            COUNT => Bits(COUNT + 1),
+            0..=61 => Bits(bits),
+            _ => Unknown,
+        }
+    }
+
+    /// Either of two numbers.
+    const fn one(bits: u32) -> Self {
+        if bits == COUNT {
+            Bits(COUNT)
+        } else {
+            Self::of(bits)
+        }
+    }
+
+    /// Whether the sum is a step of a `COUNT`.
+    fn steps(self, b: Self) -> bool {
+        self.bits().min(b.bits()) <= STEP && self.bits().max(b.bits()) <= COUNT
+    }
+
+    fn result(self, op: Bin, b: Self) -> Self {
+        let least = self.bits().min(b.bits());
+        let most = self.bits().max(b.bits());
+        match (op, b) {
+            (Bin::Div | Bin::Shr, _) if self.bits() > 61 => Unknown,
+            (Bin::Div, Known(n @ 2..)) => Self::of(self.bits().saturating_sub(n.ilog2())),
+            (Bin::Shr, Known(n @ 1..)) => Self::of(self.bits().saturating_sub(n)),
+            (Bin::Rem, Known(n @ 1..)) => Self::one(self.bits().min(Known(n - 1).bits())),
+            (Bin::Div | Bin::Shr | Bin::Rem, _) => Self::one(self.bits()),
+            (Bin::And, _) => Self::one(least),
+            (Bin::Max, _) => Self::one(most),
+            (Bin::Xor | Bin::Or, _) => Self::of(most),
+            (Bin::Mul, _) => Self::of(self.bits() + b.bits()),
+            _ if most + 1 >= COUNT && self.steps(b) => Bits(COUNT),
+            _ => Self::of(most + 1),
         }
     }
 
@@ -107,25 +153,16 @@ impl Source {
                 a if a.bits() <= 61 => Bits(a.bits()),
                 _ => Unknown,
             },
-            Self::Width(op, a, b) => {
-                let (a, b) = (get(a), get(b));
-                if a == Open || b == Open {
-                    return Open;
-                }
-                let bits = if op == Bin::And {
-                    a.bits().min(b.bits())
-                } else if matches!(op, Bin::Xor | Bin::Or | Bin::Max) {
-                    a.bits().max(b.bits())
-                } else if op == Bin::Mul {
-                    a.bits() + b.bits()
-                } else {
-                    a.bits().max(b.bits()) + 1
-                };
-                if bits < 61 { Bits(bits) } else { Unknown }
-            }
+            Self::Width(op, a, b) => match (get(a), get(b)) {
+                (Open, _) | (_, Open) => Open,
+                (a, b) => a.result(op, b),
+            },
             Self::Add(a, b) => get(a).combine(get(b), u32::checked_add),
             Self::Sub(a, b) => get(a).combine(get(b), u32::checked_sub),
-            Self::Min(a, b) => get(a).combine(get(b), min),
+            Self::Min(a, b) => match get(a).combine(get(b), min) {
+                Unknown => Size::one(get(a).bits().min(get(b).bits())),
+                size => size,
+            },
             Self::Slice(x, from, n) => get(x)
                 .combine(get(from), |a, b| Some(a.saturating_sub(b)))
                 .combine(get(n), min),
@@ -143,10 +180,10 @@ struct Lengths {
 }
 
 impl Lengths {
-    /// One last slot joins all writes to lists of naturals. This also
+    /// The slot before the last joins all writes to lists of naturals. This also
     /// covers aliases through records, nested lists and recursive calls.
     const fn items(&self) -> Val {
-        Val::new(self.sizes.len() - 1)
+        Val::new(self.sizes.len() - 2)
     }
 
     fn field(&self, repr: Repr, i: usize) -> Val {
@@ -164,13 +201,15 @@ impl Lengths {
             let mut changed = false;
             self.sources.retain(|(v, source)| {
                 let mut size = source.size(&self.sizes);
+                let steps = matches!(*source, Source::Width(Bin::Add, a, b)
+                    if self.sizes[a.index()].steps(self.sizes[b.index()]));
                 let old = &mut self.sizes[v.index()];
                 // Don't count to 61 bits on a growing recurrence.
-                if matches!(source, Source::Width(Bin::Mul | Bin::Add, ..))
+                if let Source::Width(Bin::Mul | Bin::Add, ..) = source
                     && *old != Open
                     && old.bits() < size.bits()
                 {
-                    size = Unknown;
+                    size = if steps { Bits(COUNT) } else { Unknown };
                 }
                 changed |= old.join(size);
                 *old != Unknown
@@ -239,26 +278,48 @@ impl Lengths {
             {
                 Some(Source::Value(self.items()))
             }
-            Inst::Binary(op, a, b) => match (op, ty, f.repr[a.index()]) {
-                (Bin::Sub | Bin::Div | Bin::Rem | Bin::Shr, Repr::NAT, _) => {
-                    Some(Source::Limit(a + base))
-                }
-                (Bin::Mul | Bin::Add | Bin::Xor | Bin::Or | Bin::Max, Repr::NAT, _)
-                | (Bin::And, Repr::WORD, _) => Some(self.width(f, base, at, op, a, b)),
-                (Bin::To, Repr::NAT, Repr::WORD) | (Bin::To, Repr::WORD, Repr::NAT) => {
-                    Some(Source::Value(a + base))
-                }
-                (Bin::Min, Repr::NAT, _) => Some(Source::Min(a + base, b + base)),
-                (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
-                _ => None,
-            },
+            Inst::Binary(op, a, b) => self.binary(f, base, at, op, a, b),
             Inst::Host(host, args) => Source::length(host, f.args(args), base),
             _ => None,
         };
         if let Some(source) = source {
             self.sources.push((v + base, source));
         } else {
-            self.sizes[base + v.index()] = self.initial(base, ty, inst);
+            self.sizes[base + v.index()] = match inst {
+                Inst::Binary(Bin::To, x, _) if ty == Repr::NAT && f.repr[x.index()].wraps() => {
+                    Size::of(Range::of(f.repr[x.index()]).bits())
+                }
+                _ => self.initial(base, ty, inst),
+            };
+        }
+    }
+
+    fn binary(
+        &self,
+        f: Body<'_>,
+        base: usize,
+        at: usize,
+        op: Bin,
+        a: Val,
+        b: Val,
+    ) -> Option<Source> {
+        let ty = f.repr[f.code[at].0.index()];
+        match (op, ty, f.repr[a.index()]) {
+            (Bin::Sub, Repr::NAT, _) => Some(Source::Limit(self.operand(f, base, a))),
+            (Bin::Div | Bin::Rem | Bin::Shr, Repr::NAT, _) => {
+                Some(Source::Width(op, self.operand(f, base, a), b + base))
+            }
+            (Bin::Mul | Bin::Add | Bin::Xor | Bin::Or | Bin::Max, Repr::NAT, _)
+            | (Bin::And, Repr::WORD, _) => Some(self.width(f, base, at, op, a, b)),
+            (Bin::To, Repr::NAT, Repr::WORD) | (Bin::To, Repr::WORD, Repr::NAT) => {
+                Some(Source::Value(a + base))
+            }
+            (Bin::Min, Repr::NAT, _) => Some(Source::Min(
+                self.operand(f, base, a),
+                self.operand(f, base, b),
+            )),
+            (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
+            _ => None,
         }
     }
 
@@ -290,7 +351,20 @@ impl Lengths {
             }
             return Source::Width(op, limit + base, b + base);
         }
-        Source::Width(op, a + base, b + base)
+        let [a, b] = [a, b].map(|v| match op {
+            Bin::And => v + base,
+            _ => self.operand(f, base, v),
+        });
+        Source::Width(op, a, b)
+    }
+
+    /// An operand of exact arithmetic. A word there is a length or an index.
+    fn operand(&self, f: Body<'_>, base: usize, v: Val) -> Val {
+        if f.repr[v.index()] == Repr::WORD {
+            Val::new(self.sizes.len() - 1)
+        } else {
+            v + base
+        }
     }
 
     fn initial(&mut self, base: usize, ty: Repr, inst: Inst) -> Size {
@@ -521,12 +595,13 @@ impl Functions {
     }
 
     pub(super) fn sizes(&mut self, types: &crate::check::Types) {
-        let count = self.all.all.repr.len() + 2 * FIELDS + 1;
+        let count = self.all.all.repr.len() + 2 * FIELDS + 2;
         crate::ssa::fits(count);
         let mut lengths = Lengths::default();
         lengths.contents.templates.extend(types.templates());
         lengths.sizes.resize(count, Open);
-        lengths.sizes[count - FIELDS - 1..].fill(Bits(0));
+        lengths.sizes[count - FIELDS - 2..].fill(Bits(0));
+        lengths.sizes[count - 1] = Bits(Range::INDEX.bits());
         for (id, entry) in self.table.iter().enumerate() {
             lengths.function(self, id, wide(entry.body));
         }
@@ -541,7 +616,7 @@ impl Functions {
                     _ => {}
                 }
             }
-            let fields = &lengths.sizes[count - FIELDS - 1..];
+            let fields = &lengths.sizes[count - FIELDS - 2..count - 1];
             lengths
                 .contents
                 .widths

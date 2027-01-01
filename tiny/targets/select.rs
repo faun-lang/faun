@@ -190,6 +190,9 @@ impl Code {
         self.homes.read(b, other);
         if apart {
             self.homes.release(home);
+            // An operand that the result replaces still needs that home.
+            self.homes.read(a, near);
+            self.homes.read(b, other);
         }
         // Nothing else reads an operand that has just got a slot.
         if super::PASSES_ON && self.homes.frame != frame {

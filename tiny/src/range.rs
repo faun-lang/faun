@@ -175,9 +175,10 @@ pub(crate) fn bound(
                 all[v.index()] = range;
             }
         }
-        if let End::Jump(to, args) = block.end
-            && to.index() > i
-        {
+        let End::Jump(to, args) = block.end else {
+            continue;
+        };
+        if to.index() > i {
             let target = &f.blocks[to.index()];
             let passed = target.params().zip(f.args(args).iter().copied());
             if matches!(target.end, End::Return(_))
@@ -189,8 +190,8 @@ pub(crate) fn bound(
             } else {
                 passed.for_each(|(p, v)| pass(f, &mut all, p, v));
             }
-        } else if let End::Jump(to, args) = block.end {
-            repeated(f, &mut all, to.index(), i, args);
+        } else if repeated(f, &mut all, to.index(), i, args) {
+            again(f, &mut all, to.index()..i + 1, globals, stored);
         }
     }
     if f.constant {
@@ -198,6 +199,26 @@ pub(crate) fn bound(
     }
     f.ranges = all;
     returned(f)
+}
+
+/// The code of a loop came before the bounds of its variables. Use them in its
+/// arithmetic.
+#[cold]
+fn again(
+    f: &Ssa,
+    all: &mut [Range],
+    blocks: std::ops::Range<usize>,
+    globals: &[Range],
+    stored: &Contents,
+) {
+    for &(v, inst) in blocks.flat_map(|i| &f.code[f.blocks[i].range()]) {
+        if matches!(inst, Inst::Binary(..))
+            && !all[v.index()].small()
+            && let Some(range) = computed(f, all, v, inst, None, globals, stored)
+        {
+            all[v.index()] = range;
+        }
+    }
 }
 
 fn returned(f: &Ssa) -> Results {
@@ -275,11 +296,13 @@ fn pass(f: &Ssa, all: &mut [Range], p: Val, v: Val) {
 }
 
 /// A number that a loop only replaces with small ones is small. The jump back
-/// from block `last` to the loop's `header` passes `args`.
-fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) {
+/// from block `last` to the loop's `header` passes `args`. Return whether any
+/// natural has new bounds.
+fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) -> bool {
     let Some(End::Jump(_, init)) = header.checked_sub(1).map(|i| f.blocks[i].end) else {
-        return;
+        return false;
     };
+    let mut found = false;
     for ((p, &x), &first) in f.blocks[header]
         .params()
         .zip(f.args(args))
@@ -291,9 +314,11 @@ fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) 
                 && let Some(next) = replaced(f, all, header..last + 1, p, x, &mut 32)
             {
                 all[p.index()] = first.join(next);
+                found |= f.repr[p.index()] == Repr::NAT;
             }
         }
     }
+    found
 }
 
 /// The bounds of the small numbers that `x` can be, if it's always `p` or one of
@@ -345,6 +370,11 @@ fn operand(f: &Ssa, all: &[Range], v: Val) -> Range {
 }
 
 /// The bounds of a result, unless only its type gives them.
+#[expect(
+    clippy::inline_always,
+    reason = "`bound` calls this for each instruction"
+)]
+#[inline(always)]
 fn computed(
     f: &Ssa,
     all: &[Range],

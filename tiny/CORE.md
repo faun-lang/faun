@@ -1364,7 +1364,8 @@ possible values to those of the base cases.
 
 A loop that only ever replaces a number with small ones, or keeps it, has a small
 number there. The position in `xs.find_index(f)` is one, so the loop has nothing
-to release on each step. If the loop adds to the number, no bound holds.
+to release on each step. The pass then bounds the loop's arithmetic again, because
+it read that before the jump back.
 
 Before inlining, [sizes.rs](src/inline/sizes.rs) bounds the number of bits
 in a natural number. Each argument to a function contributes to the bound
@@ -1373,6 +1374,11 @@ value. Each field takes its bound from every write to that field, by record
 template and position, or by width and position for packed lists. Fields
 that share a slot in the table can only widen one another's bounds. If the
 bounds do not settle, the compiler discards them.
+
+A number that grows in a loop or a recursive function has no such bound. But if
+it starts below `2^57` and each step adds less than `2^8`, it takes `2^49` steps to
+reach `2^58`, so the pass takes that as its bound. Counters and distances in a
+list, as in Edit Distance, are then small.
 
 The emitter also omits the test on
 a sum that is only used as a list index, as in `xs.get(k * n + j)`, because

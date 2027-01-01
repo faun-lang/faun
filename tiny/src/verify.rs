@@ -1569,10 +1569,17 @@ main!(h) -> (
     assert_eq!(walk.ranges[1], crate::range::Range::new(0, 31));
     assert!(!walk.ranges[2].small());
 
-    let growing = text.replace("n - 1, left", "n - 1, left + 1");
-    let program = build("main.fn", &growing).unwrap();
-    let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
-    assert!(!walk.ranges[1].small());
+    // No program runs long enough for small steps to add up to a large number.
+    for (next, small) in [
+        ("left + 1", true),
+        ("left + left", false),
+        ("left + 300", false),
+    ] {
+        let growing = text.replace("n - 1, left", &format!("n - 1, {next}"));
+        let program = build("main.fn", &growing).unwrap();
+        let walk = program.functions.values().find(|f| f.arity() == 3).unwrap();
+        assert_eq!(walk.ranges[1].small(), small);
+    }
 
     let masked = "walk : (Nat, U64, U64) -> Nat
 walk(0, i, _) -> i.to_nat()
@@ -2066,7 +2073,7 @@ fn values_bounded_by_their_index_need_no_release() {
         let text = format!(
             "write : (List(Nat), Nat) -> List(Nat)
 write(xs, i) -> (
-  x = xs.get(i).ok_or(0) + 1
+  x = xs.get(i).ok_or(0) + 300
   if {test} then xs.set(i, x) else xs
 )
 main!(host) -> (
@@ -2079,6 +2086,57 @@ main!(host) -> (
         let main = &program.functions[&0];
         program.function(main).unwrap();
         assert_eq!(replaces(&program), !small);
+    }
+}
+
+#[test]
+fn bound_the_sums_of_a_loop_by_its_variable() {
+    let text = "main!(h) -> h.exit!(U8.wrap(
+  h.args!().fold(42, |seed, _| (seed * 3877 + 29573) % 139968)
+))";
+    for (text, small) in [(text.to_owned(), true), (text.replace("% 1", "+ 1"), false)] {
+        let program = build("main.fn", &text).unwrap();
+        let main = &program.functions[&0];
+        let sums = main
+            .code
+            .iter()
+            .filter(|(_, inst)| matches!(inst, Inst::Binary(Bin::Mul, ..)));
+        let sums: Vec<_> = sums.map(|(v, _)| main.ranges[v.index()].small()).collect();
+        assert!(!sums.is_empty() && sums.iter().all(|&s| s == small));
+    }
+}
+
+#[test]
+fn bound_parts_of_numbers_in_a_list() {
+    for (item, small) in [
+        ("x % 7", true),
+        ("x.min(9)", true),
+        ("i / 3 * 5", true),
+        ("x / 3", false),
+        ("x", false),
+    ] {
+        let text = format!(
+            "add : (List(Nat), Nat) -> Nat
+add(xs, i) -> if i < xs.size() then xs.get(i).ok_or(0) + add(xs, i + 1) else 0
+main!(h) -> (
+  x = h.args!().get(0).try_map(Nat.from_utf8).ok_or(1)
+  h.exit!(U8.wrap(add(List.range(x).map(|i| {item}), 0)))
+)"
+        );
+        let program = build("main.fn", &text).unwrap();
+        let reads: Vec<_> = program
+            .functions
+            .values()
+            .flat_map(|f| f.code.iter().map(move |&(v, inst)| (f, v, inst)))
+            .filter(|(f, v, inst)| {
+                matches!(inst, Inst::Read(..)) && f.repr[v.index()].unborrowed() == Repr::NAT
+            })
+            .map(|(f, v, _)| f.ranges[v.index()].small())
+            .collect();
+        assert!(
+            !reads.is_empty() && reads.iter().all(|&s| s == small),
+            "{item} {reads:?}"
+        );
     }
 }
 
@@ -2676,6 +2734,6 @@ main!(host) -> host.exit!(U8.wrap(walk(0, host.args!().size())))";
     for (guard, small) in [("i < 80", true), ("80 > i", true), ("i > 80", false)] {
         let program = build("main.fn", &text.replace("i < 80", guard)).unwrap();
         let walk = &program.functions[&1];
-        assert_eq!(walk.ranges[0].small(), small);
+        assert_eq!(walk.ranges[0].bits() <= 7, small);
     }
 }
