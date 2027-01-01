@@ -1649,6 +1649,10 @@ an unchanged argument can stay in its register when no other argument
 needs it. For example, a tree insertion can leave the new key and value in
 place all the way down the tree.
 
+A tail call to the same function passes each argument straight to the
+home of the parameter. A new value is also computed there if nothing
+reads the old one any more. In `f(n - 1, b * 3)`, neither needs a move.
+
 Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the
 registers that the callee can change if the path after the call reads them. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.

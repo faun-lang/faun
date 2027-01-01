@@ -95,6 +95,8 @@ pub(crate) struct Code {
     moves: Vec<(Loc, Loc)>,
     /// Where jumps back to an open loop put each parameter.
     arrivals: Vec<Loc>,
+    /// Where tail calls to this function put its arguments, if there are any.
+    steps: Vec<Loc>,
     loops: Vec<Loop>,
     data: Vec<u8>,
     literals: Vec<u32>,

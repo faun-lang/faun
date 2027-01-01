@@ -113,20 +113,30 @@ impl Code {
     }
 
     fn entry(&mut self, f: &Ssa) {
-        if let Some(registers) = self.incoming(f) {
-            self.functions[self.caller].2 = Some(registers);
-        } else {
-            for (i, p) in f.blocks[0].params().enumerate() {
-                self.queue(self.homes.loc(p), self.parameter(Callee(self.caller), i, p));
-            }
-            self.shuffle();
+        let params = || f.blocks[0].params();
+        let mut places = std::mem::take(&mut self.steps);
+        if places.is_empty() {
+            places.extend(params().map(|p| self.homes.loc(p)));
         }
-        // Tail calls to this function keep its frame. Their jumps follow
-        // the block labels and land just before the argument moves.
+        for (p, &from) in params().zip(&places) {
+            self.queue(self.homes.loc(p), from);
+        }
+        self.shuffle();
+        // Tail calls to this function keep its frame. Their jumps follow the block labels.
         while self.labels.len() > f.blocks.len() {
             let back = self.labels.pop().unwrap();
             self.patch(back, self.position());
         }
+        if let Some(registers) = self.incoming(&places) {
+            self.functions[self.caller].2 = Some(registers);
+        } else {
+            for (i, (p, &to)) in params().zip(&places).enumerate() {
+                self.queue(to, self.parameter(Callee(self.caller), i, p));
+            }
+            self.shuffle();
+        }
+        places.clear();
+        self.steps = places;
         if self.frame {
             self.prologue();
         }
@@ -134,13 +144,13 @@ impl Code {
 
     /// Ask callers to put arguments directly in their homes. A call already
     /// emitted, including a recursive one, has fixed the convention instead.
-    fn incoming(&self, f: &Ssa) -> Option<[u8; ARGS]> {
+    fn incoming(&self, places: &[Loc]) -> Option<[u8; ARGS]> {
         if self.caller == 0 || self.functions[self.caller].2.is_some() {
             return None;
         }
         let mut registers = [0; ARGS];
-        for (r, p) in registers.iter_mut().zip(f.blocks[0].params()) {
-            *r = self.homes.loc(p).register()?;
+        for (r, to) in registers.iter_mut().zip(places) {
+            *r = to.register()?;
         }
         Some(registers)
     }
@@ -165,6 +175,7 @@ impl Code {
         self.dead.clear();
         self.loops.clear();
         self.arrivals.clear();
+        self.steps.clear();
         self.takes = 0;
         self.paired = false;
         self.choice = None;
@@ -355,7 +366,7 @@ impl Code {
             self.end_vectors();
         }
         let code = match block.end {
-            End::Return(args) => self.leave(f, block.range().start, code, f.args(args)),
+            End::Return(args) => self.leave(f, index, code, f.args(args)),
             End::Branch(test, ..) if let Some(choice) = self.choice.take() => {
                 self.choose(f, code, test, choice)
             }
@@ -382,7 +393,7 @@ impl Code {
     ) -> Insts<'a> {
         let target = &f.blocks[to.index()];
         if matches!(target.end, End::Return(_)) && f.forwards(target) {
-            return self.leave(f, f.blocks[index].range().start, code, values);
+            return self.leave(f, index, code, values);
         }
         if to.index() > index
             && let Some((test, yes, no)) = question(f, to.index())
@@ -747,7 +758,7 @@ fn arrive(
 
 // Find how far a loop needs the old value of each parameter. A next value computed
 // after that can replace it.
-fn needed(f: &Ssa, header: usize, last: usize) -> [Val; REGS.len()] {
+pub(super) fn needed(f: &Ssa, header: usize, last: usize) -> [Val; REGS.len()] {
     let start = |i: usize| Val::new(wide(f.blocks[i].params.start));
     let first = start(header);
     let mut next = first + f.blocks[header].params.len();

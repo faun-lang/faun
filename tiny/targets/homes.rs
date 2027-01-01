@@ -488,16 +488,52 @@ impl Homes {
         self.values[v.index()].locates
     }
 
-    /// An unchanged argument of a tail call to this function can stay
-    /// in its incoming register. Reserve it before placing other arguments.
-    pub(super) fn preserve(&mut self, args: &[Val]) {
-        for (i, &v) in args.iter().take(ARGS).enumerate() {
-            let Home { hint, loc, .. } = self.values[i];
-            if v.index() == i && loc == Loc::None && self.free & (1 << hint) != 0 {
-                self.set(v, Loc::from_register(hint));
-                self.free &= !(1 << hint);
-            }
+    /// Choose where a tail call to this function passes `v` for a parameter. That is the
+    /// parameter's home if it has one.
+    pub(super) fn step(&mut self, p: Val, v: Val, taken: &[Loc]) -> Loc {
+        if p == v {
+            return self.read(p, 0);
         }
+        let home = self.loc(p);
+        if home != Loc::None && !taken.contains(&home) {
+            return home;
+        }
+        let hint = self.values[p.index()].hint;
+        let bank = if self.double(p) { DOUBLES } else { WORDS };
+        let open = taken.iter().filter_map(|to| to.register());
+        let open = open.fold(bank, |open, r| open & !(1 << r));
+        let from = self.read(v, hint).register();
+        let r = [
+            from,
+            Some(hint),
+            open.checked_ilog2().and_then(|r| u8::try_from(r).ok()),
+        ];
+        let r = r
+            .into_iter()
+            .flatten()
+            .find(|r| open >> r & 1 != 0)
+            .unwrap();
+        self.values[p.index()].hint = r;
+        Loc::from_register(r)
+    }
+
+    /// Compute `v` in the home of a parameter that it replaces, if values from `until`
+    /// on can replace it. Return whether it can.
+    pub(super) fn settle(&mut self, p: Val, v: Val, until: Val) -> bool {
+        let home = self.loc(p);
+        if v >= until
+            && let Some(r) = home.register()
+            && self.loc(v) == Loc::None
+            && self.double(p) == self.double(v)
+        {
+            self.set(v, home);
+            self.live |= 1 << r;
+            self.kept |= 1 << r;
+            self.idle &= !(1 << r); // The value of another tail call can have left it.
+            self.until.push((1 << r, until, p));
+            return true;
+        }
+        false
     }
 
     fn spill(&mut self, v: Val) -> Loc {
@@ -672,15 +708,7 @@ impl Homes {
         let Home {
             loc: home, hint, ..
         } = self.values[p.index()];
-        if v >= until
-            && let Some(r) = home.register()
-            && self.loc(v) == Loc::None
-            && self.double(p) == self.double(v)
-        {
-            self.set(v, home);
-            self.live |= 1 << r;
-            self.kept |= 1 << r;
-            self.until.push((1 << r, until, p));
+        if self.settle(p, v, until) {
             return home;
         }
         let from = self.read(v, home.register().unwrap_or(hint));

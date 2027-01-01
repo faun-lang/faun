@@ -5,7 +5,7 @@ use super::{
     ARGS, BELOW, BELOW_EQUAL, BITS, Code, DOUBLES, EQUAL, Exact, HEAP, LESS, LESS_EQUAL, Loc, Miss,
     REGS, RESULT, RESULTS, WORDS, argument,
 };
-use super::{Mask, SPARE, Start};
+use super::{Mask, SPARE, Start, flow::needed};
 use crate::runtime::{ARGC, Callee, GLOBALS};
 use faun_tiny::Emitter;
 use faun_tiny::ssa::{
@@ -507,7 +507,46 @@ impl Code {
         self.copy(Loc::Reg(REGS[0]), RESULTS[0]);
     }
 
-    fn tail_call(&mut self, inst: Inst, args: &[Val], constants: Constants) -> bool {
+    /// Pass the arguments of a tail call to this function, in the block `index`. The
+    /// first call that this meets chooses where, if possible the homes of the parameters.
+    fn again(&mut self, f: &Ssa, index: usize, args: &[Val]) {
+        let until = needed(f, 0, index);
+        let params = || (0..args.len()).map(Val::new).zip(args.iter().copied());
+        for ((p, v), &until) in params().zip(&until) {
+            if p != v {
+                self.homes.settle(p, v, until);
+            }
+        }
+        if self.steps.is_empty() {
+            self.steps.resize(args.len(), Loc::None);
+            // Only the last of them can use any register.
+            for (p, v) in params() {
+                if p == v || self.homes.loc(p) != Loc::None {
+                    self.steps[p.index()] = self.homes.step(p, v, &[]);
+                }
+            }
+            for (p, v) in params() {
+                if self.steps[p.index()] == Loc::None {
+                    self.steps[p.index()] = self.homes.step(p, v, &self.steps);
+                }
+            }
+        }
+        for (i, &v) in args.iter().enumerate() {
+            let to = self.steps[i];
+            let from = self.homes.read(v, to.register().unwrap_or(0));
+            self.homes.written |= to.register().map_or(0, |r| 1 << r);
+            self.queue(to, from);
+        }
+        self.shuffle();
+    }
+
+    fn tail_call(
+        &mut self,
+        f: &Ssa,
+        index: usize,
+        (inst, args): (Inst, &[Val]),
+        constants: Constants,
+    ) -> bool {
         let target = match inst {
             Inst::Call(fun, _) => Callee(fun.index()),
             Inst::Host(
@@ -531,11 +570,11 @@ impl Code {
         if target.0 == self.caller {
             let back = self.back(None);
             self.labels.push(back);
-            self.homes.preserve(args);
-        } else {
-            self.go(target, false);
-            self.drop_frame();
+            self.again(f, index, args);
+            return true;
         }
+        self.go(target, false);
+        self.drop_frame();
         self.around(target, args, constants);
         self.arguments(args, target, constants);
         true
@@ -634,7 +673,7 @@ impl Code {
     pub(super) fn leave<'a>(
         &mut self,
         f: &'a Ssa,
-        start: usize,
+        index: usize,
         code: Insts<'a>,
         results: &[Val],
     ) -> Insts<'a> {
@@ -642,7 +681,7 @@ impl Code {
             && let Inst::Call(_, args) | Inst::Host(_, args) = code[i].1
             && args.len() <= f.arity().max(ARGS)
         {
-            self.homes.reach(start + i);
+            self.homes.reach(f.blocks[index].range().start + i);
             // Pass the preceding call's result straight to the argument moves.
             // Stack arguments can use the result register as scratch.
             if args.len() <= ARGS
@@ -652,7 +691,7 @@ impl Code {
             {
                 self.homes.set(v, RESULTS[0]);
             }
-            if self.tail_call(code[i].1, f.args(args), f.constants(code[i])) {
+            if self.tail_call(f, index, (code[i].1, f.args(args)), f.constants(code[i])) {
                 return &code[..i];
             }
         }

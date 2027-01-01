@@ -444,7 +444,9 @@ impl Code {
             self.copy(Loc::Reg(RAX), Loc::Reg(RDX));
         }
         self.shift_by(5, RDX, shift);
+        // The product goes over a dividend in rdx.
         let from = match a {
+            Loc::Reg(RDX) if wide => Loc::Reg(R14),
             Loc::Reg(_) | Loc::Slot(_) if !remainder => a,
             _ => Loc::Reg(R14),
         };
