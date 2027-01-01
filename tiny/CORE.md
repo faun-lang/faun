@@ -1365,7 +1365,7 @@ existing values. An in-place update is safe only when no other
 reference can observe it. These rules keep the graph acyclic.
 
 After 4096 fields or items, `release` can leave the rest of the structure
-until an allocation finds its free list empty. If one structure is already
+until an allocation finds its free list empty. If four structures are already
 waiting, it finishes freeing the other. For example, a loop that builds
 and drops several tables can reuse their rows on its next step. Letting
 many tables wait can keep most of their rows out of the free lists.
