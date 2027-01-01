@@ -582,10 +582,13 @@ those items straight into the result, after inlining. The loop counts the words 
 far, and the result starts with room for the longest row at every step.
 
 A parser skips spaces, looks at the next bytes, and then drops those too. Each step
-would make another list, and a copy if something still needs the text. So a function
-that always returns the rest of its first argument, such as `drop_while`, returns the
-number of items to drop. [rests.rs](src/inline/rests.rs) adds later reads and drops to
-that number, and only makes the list where a path needs it.
+would make another list, and a copy if something still needs the text. So
+[slices.rs](src/inline/slices.rs) passes a list that the program only reads and cuts
+as the list it's from, where it starts there and how long it is. Dropping items then
+adds to the start. This also works for parameters, results and fields, as in
+`{rest: text.drop(n), line}`. If something needs one of them as a list, such as
+`rest.append(x)`, it stays a list, and so does everything that it can come from.
+
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 

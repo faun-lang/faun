@@ -425,6 +425,17 @@ impl Ssa {
         Some(Inst::Host(op, args))
     }
 
+    /// Start another function with the same memory.
+    pub(crate) fn clear(&mut self) {
+        self.repr.clear();
+        self.blocks.clear();
+        self.code.clear();
+        self.operands.clear();
+        self.literals.clear();
+        self.absent.clear();
+        self.vectors = false;
+    }
+
     /// Leave room for this many values, and for fewer of what a function has less of.
     pub(crate) fn reserve(&mut self, values: usize) {
         self.repr.reserve(values);

@@ -543,15 +543,12 @@ fn copy_only_what_escapes() {
         "f([x, *rest], n) -> rest is ([y, *more] then f(more, n + x * y) _ then n)\nf([], n) -> n",
         "f(xs, n) -> if xs.is_empty() then n else f(xs.drop(n), n + xs.size())",
         "f(xs, n) -> g(xs, xs, n)\ng([x, *xs], [y, *ys], n) -> g(xs, ys, n + x * y)\ng(_, _, n) -> n",
+        "f([], n) -> n\nf([x, *rest], n) -> g(rest, n + x)\ng(xs, n) -> f(xs, n)",
     ] {
         assert_eq!(copies(walks), 0, "{walks}");
     }
-    for keeps in [
-        "f([], n) -> n\nf([x, *rest], n) -> g(rest, n + x)\ng(xs, n) -> f(xs, n)",
-        "f([x, *rest], n) -> f(rest, n + x) + rest.append(n).size()\nf([], n) -> n",
-    ] {
-        assert_ne!(copies(keeps), 0, "{keeps}");
-    }
+    let keeps = "f([x, *rest], n) -> f(rest, n + x) + rest.append(n).size()\nf([], n) -> n";
+    assert_ne!(copies(keeps), 0);
 }
 
 #[test]

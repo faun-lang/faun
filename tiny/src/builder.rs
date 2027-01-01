@@ -149,12 +149,7 @@ impl Builder {
     /// Open the entry block. Its parameters follow as calls to `value`.
     pub(crate) fn begin(&mut self, constant: bool) {
         let ssa = &mut self.ssa;
-        ssa.repr.clear();
-        ssa.blocks.clear();
-        ssa.code.clear();
-        ssa.operands.clear();
-        ssa.literals.clear();
-        ssa.absent.clear();
+        ssa.clear();
         ssa.reserve(64);
         ssa.constant = constant;
         ssa.framed = false;
