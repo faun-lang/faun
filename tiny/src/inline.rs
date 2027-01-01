@@ -227,6 +227,8 @@ struct Function {
     spread: u32,
     /// How many of the latter are only repeated because their caller is recursive.
     steps: u32,
+    /// How many calls pass a constant text.
+    literals: u32,
     recursive: bool,
     /// Where `Functions::shapes` has its signature, if it takes or returns the
     /// fields of a record instead.
@@ -258,6 +260,13 @@ pub(crate) struct Functions {
 }
 
 impl Ssa {
+    /// Whether one of these arguments is a constant text.
+    fn passes_text(&self, args: Args) -> bool {
+        self.args(args).iter().any(|&x| {
+            self.repr[x.index()].stride() == 1 && matches!(self.earlier(x), Some(Inst::Literal(..)))
+        })
+    }
+
     /// Whether this splits a text or makes a part of a list that can start after it does.
     fn cuts(&self, inst: Inst) -> bool {
         match inst {
@@ -291,6 +300,7 @@ impl Functions {
                         continue;
                     }
                     self.call(id, to.index(), looping);
+                    self.table[to.index()].literals += u32::from(f.passes_text(args));
                     if let &[tree] = f.args(args)
                         && f.repr[tree.index()].is_record()
                         && f.repr.get(v.index()).is_some_and(|r| r.exact())
@@ -602,6 +612,8 @@ impl Function {
             1 => LARGE,
             0 => SMALL,
             _ if f.straight_line(repeated) => LARGE,
+            // Each copy knows the text, so it compares it without a call.
+            n if 2 * self.literals > n => SMALL.max(2 * COPY_LIMIT / wide(n)),
             n if once == 0 || self.looped() => SMALL.max(COPY_LIMIT / wide(n)),
             _ => SMALL,
         }
