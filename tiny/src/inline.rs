@@ -9,6 +9,7 @@ use crate::{
     ssa::{Args, Bin, Block, BlockId, End, Expressions, Host, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
+mod flat;
 mod guards;
 mod holes;
 mod sizes;
@@ -422,6 +423,7 @@ impl Functions {
     /// Form counted loops and drop the fallback arms of redundant checks.
     fn emit(&mut self, id: usize, body: u32, open: bool, emitter: &mut dyn Emitter) {
         self.out.whole_results(&mut self.spare);
+        flat::flatten(&mut self.out.ssa);
         let f = self.table[id];
         let mut windows = false;
         if f.recursive && !f.framed {

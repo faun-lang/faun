@@ -277,6 +277,59 @@ pub struct Ssa {
 }
 
 impl Ssa {
+    /// The first value from `at` in block `i` on, or the next new one.
+    fn next_value(&self, i: usize, at: usize) -> Val {
+        let own = self.code[at..self.blocks[i].range().end].iter();
+        let x = own.map(|c| c.0).find(|&v| v != Val::NONE);
+        let after = || {
+            self.blocks[i + 1..]
+                .iter()
+                .flat_map(|b| b.params().chain(self.code[b.range()].iter().map(|c| c.0)))
+                .find(|&v| v != Val::NONE)
+        };
+        x.or_else(after)
+            .unwrap_or_else(|| Val::new(self.repr.len()))
+    }
+
+    /// Make room for an instruction at `at` in block `i`. Return the value it defines.
+    /// Later values are numbered after it.
+    pub(crate) fn make_room(&mut self, i: usize, at: usize) -> Val {
+        let x = self.next_value(i, at);
+        let moved = |v: Val| if v != Val::NONE && v >= x { v + 1 } else { v };
+        for v in &mut self.operands {
+            *v = moved(*v);
+        }
+        for (status, field) in &mut self.absent {
+            (*status, *field) = (moved(*status), moved(*field));
+        }
+        for (v, inst) in &mut self.code {
+            *v = moved(*v);
+            inst.rename(moved);
+        }
+        for (b, block) in self.blocks.iter_mut().enumerate() {
+            if let End::Branch(v, ..) = &mut block.end {
+                *v = moved(*v);
+            }
+            if block.params.start >= narrow(x.index()) {
+                block.params.start += 1;
+                block.params.end += 1;
+            }
+            // A loop's header can come from elsewhere in the code.
+            if b == i {
+                block.code.end += 1;
+            } else if block.code.start >= narrow(at) {
+                block.code.start += 1;
+                block.code.end += 1;
+            }
+        }
+        self.code.insert(at, (x, Inst::Argc));
+        self.repr.insert(x.index(), Repr::WORD);
+        if !self.ranges.is_empty() {
+            self.ranges.insert(x.index(), crate::range::Range::ANY);
+        }
+        x
+    }
+
     /// In the current block a value and its definition are the same
     /// distance from the end. Check the name in case of a parameter or gap.
     pub(crate) fn definition(&self, v: Val) -> Option<Inst> {

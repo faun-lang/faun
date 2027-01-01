@@ -6,11 +6,8 @@
 //!
 //! A function that builds a tree also takes the memory for a node before it makes the
 //! nodes under it.
-use crate::{
-    range::Range,
-    ssa::{Args, Block, End, Host, Inst, Repr, Ssa, Val, narrow},
-};
-use std::ops;
+use crate::ssa::{Args, Block, End, Host, Inst, Repr, Ssa, Val};
+use std::ops::Range;
 
 /// The most fields that a mask describes.
 const FIELDS: usize = 16;
@@ -72,7 +69,7 @@ impl Renewal {
         }
         for i in 0..ssa.blocks.len() {
             if let Some((at, words)) = self.place(ssa, i, repr) {
-                let x = make_room(ssa, i, at);
+                let x = ssa.make_room(i, at);
                 ssa.code[at] = (x, Inst::Space(words));
                 ssa.repr[x.index()] = repr;
                 for to in &mut self.records {
@@ -209,50 +206,8 @@ fn given(ssa: &Ssa, &(v, inst): &(Val, Inst)) -> Option<Repr> {
     matches!(inst, Inst::Call(..) | Inst::Result(_)).then(|| ssa.repr[v.index()].owned())
 }
 
-/// Make room for an instruction at `at` in block `i`. Return the value it defines.
-/// Later values are numbered after it.
-fn make_room(ssa: &mut Ssa, i: usize, at: usize) -> Val {
-    let own = ssa.code[at..ssa.blocks[i].range().end].iter();
-    let x = own.map(|c| c.0).find(|&v| v != Val::NONE);
-    let after = || {
-        ssa.blocks[i + 1..]
-            .iter()
-            .flat_map(|b| b.params().chain(ssa.code[b.range()].iter().map(|c| c.0)))
-            .find(|&v| v != Val::NONE)
-    };
-    let x = x.or_else(after).unwrap_or_else(|| Val::new(ssa.repr.len()));
-    let moved = |v: Val| if v != Val::NONE && v >= x { v + 1 } else { v };
-    for v in &mut ssa.operands {
-        *v = moved(*v);
-    }
-    for (v, inst) in &mut ssa.code {
-        *v = moved(*v);
-        inst.rename(moved);
-    }
-    for (b, block) in ssa.blocks.iter_mut().enumerate() {
-        if let End::Branch(v, ..) = &mut block.end {
-            *v = moved(*v);
-        }
-        if block.params.start >= narrow(x.index()) {
-            block.params.start += 1;
-            block.params.end += 1;
-        }
-        // A loop's header can come from elsewhere in the code.
-        if b == i {
-            block.code.end += 1;
-        } else if block.code.start >= narrow(at) {
-            block.code.start += 1;
-            block.code.end += 1;
-        }
-    }
-    ssa.code.insert(at, (x, Inst::Argc));
-    ssa.repr.insert(x.index(), Repr::WORD);
-    ssa.ranges.insert(x.index(), Range::ANY);
-    x
-}
-
 /// The first new record of a type, and its size.
-fn record(ssa: &Ssa, code: ops::Range<usize>, repr: Repr) -> Option<(usize, u8)> {
+fn record(ssa: &Ssa, code: Range<usize>, repr: Repr) -> Option<(usize, u8)> {
     code.into_iter().find_map(|at| match ssa.code[at] {
         (v, Inst::Record(args))
             if ssa.repr[v.index()].owned() == repr.owned()

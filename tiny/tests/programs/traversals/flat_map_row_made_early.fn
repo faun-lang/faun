@@ -1,0 +1,22 @@
+# run: 0, 1, 5, 12
+# A new row that only one arm of a later branch reads.
+rows : (Nat, Str) -> List(Str)
+rows(n, name) -> List.range(n).flat_map(|i| (
+  row = ["${name}${i}", name]
+  other = ["${i}"]
+  (
+    if i % 3 == 0 then []
+    if i % 3 == 1 then row
+    else other
+  )
+))
+
+ones : Nat -> List(Nat)
+ones(n) -> List.range(n).flat_map(|i| if i % 2 == 0 then [1, 1, 2, 3, 3] else [2, 1, 0])
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  names = rows(n, "n${n}").join(",")
+  text = ones(n).map(|x| "${x}").join("")
+  "${names} ${text}"
+))
