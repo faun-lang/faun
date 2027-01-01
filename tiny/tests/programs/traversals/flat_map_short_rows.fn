@@ -1,0 +1,45 @@
+# run: 0, 1, 2, 3, 9, 40
+# The items of each row can go straight into the result.
+Shape : [Dot, Line(Nat, Str), Box(Nat, Nat, Str)]
+
+named : Nat -> List((Nat, Str))
+named(n) -> (
+  text = "n${n}"
+  n % 4 is (
+    0 then []
+    1 then [(n, text)]
+    2 then [(n, text), (n + 1, "fixed"), (n, text)]
+    _ then [(0, "last")]
+  )
+)
+
+shapes : Nat -> List(Shape)
+shapes(n) -> if n % 3 == 0 then [Dot, Line(n, "${n}")] else [Box(n, n * n, "b${n}")]
+
+width : Shape -> Nat
+width(Dot) -> 1
+width(Line(n, text)) -> n + text.size()
+width(Box(a, b, text)) -> a + b + text.size()
+
+large : Int -> List(Int)
+large(n) -> if n % 2 == 0 then [n * 1152921504606846976, n] else []
+
+# Some rows are new and others are not.
+mixed : (List(Nat), Nat) -> List(Nat)
+mixed(others, n) -> if n % 2 == 0 then others else [n, n]
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  numbers = List.range(n)
+  pairs = numbers.flat_map(named)
+  pairs_text = pairs.map(|(k, text)| "${k}${text}").join(",")
+  widths = numbers.flat_map(shapes).map(width).sum()
+  sums = numbers.map(Int.of_nat).flat_map(large)
+  sums_text = sums.map(|x| "${x}").join(",")
+  grown = numbers.flat_map(|i| mixed([n, 7], i)).append(5)
+  nested = numbers.flat_map(|i| List.range(i).flat_map(|j| if j % 2 == 1 then [i, j, i * j] else []))
+  flags = numbers.flat_map(|i| [i % 2 == 0, i % 3 == 0]).keep_if(|b| b).size()
+  halves = numbers.flat_map(|i| [F64.round_of_nat(i) / 2.0, 0.25]).sum()
+  kept = pairs.append((n, "end")).drop(1).size()
+  "${pairs_text};${widths};${sums_text};${grown.sum()};${nested.size()} ${nested.sum()};${flags};${halves};${kept}"
+))

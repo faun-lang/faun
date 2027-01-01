@@ -1837,6 +1837,23 @@ main!(h) -> h.exit!(U8.wrap(make(h.args!().size()).under.size()))";
 }
 
 #[test]
+fn write_short_rows_into_the_result() {
+    let text = "quoted : List(U8) -> List(U8)
+quoted(text) -> text.flat_map(|byte| if byte == 34 then [92, byte] else [byte])
+main!(h) -> h.exit!(U8.wrap(quoted(List.repeat(34, h.args!().size())).size()))";
+    for (rows, joins) in [("[92, byte]", false), ("List.repeat(byte, 2)", true)] {
+        let program = build("main.fn", &text.replace("[92, byte]", rows)).unwrap();
+        let found = program.functions.values().any(|f| {
+            program.function(f).unwrap();
+            code(f)
+                .iter()
+                .any(|i| matches!(i, Inst::Host(Host::Flatten, _)))
+        });
+        assert_eq!(found, joins);
+    }
+}
+
+#[test]
 fn read_a_pattern_field_after_its_guard() {
     let text = "Tree : [Leaf, Node(Tree, Nat)]
 find : (Tree, Nat) -> Nat

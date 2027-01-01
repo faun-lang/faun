@@ -571,6 +571,11 @@ If a `flat_map` returns a fresh map of constant length, each inner loop
 fills its own slice of one array. The row allocation becomes the offset
 of that slice. On both little-endian targets a row that simply writes
 the eight bytes of a word from low to high takes one store.
+
+Other rows are often new lists of a few items, maybe from either arm of a branch or
+from a helper, as in `slots.flat_map(filled)`. [flat.rs](src/inline/flat.rs) puts
+those items straight into the result, after inlining. The loop counts the words so
+far, and the result starts with room for the longest row at every step.
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
