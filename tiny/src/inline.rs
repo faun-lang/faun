@@ -688,7 +688,7 @@ impl Functions {
             signature,
             shapes: &self.shapes,
         });
-        // A field carried around the loop may itself be a fresh record.
+        // A field passed to a join may itself be a fresh record.
         // Only split block parameters now. The calling convention is fixed.
         if nested && let Some(signature) = self.shapes.find(Body::of(&out.ssa), id, false, None) {
             std::mem::swap(&mut out.ssa, &mut self.spare);

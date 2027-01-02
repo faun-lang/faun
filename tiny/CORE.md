@@ -1384,6 +1384,14 @@ zeros and empty lists for the fields, and the caller releases none of them after
 testing the status. If a caller needs the whole result, such as to store it in a
 list, it puts the parts back together on the path where the call succeeded.
 
+When a function returns a record of the same type as an argument,
+it can often overwrite that argument. The compiler therefore favors
+returning the fields only if they fit in registers. When the function
+already takes the fields separately, it has no record to overwrite.
+It can then return up to eight values. At a join, splitting a pair such as
+`(state, next)` can reveal another fresh record in `state`. The compiler
+can pass its fields on through the join too.
+
 The caller reads just the fields the function uses, even if a branch would have
 skipped some. That's only possible for a type with one constructor, since another
 variant may not have the field.
