@@ -1724,10 +1724,14 @@ result is exact for any small number. A `U64` can use all 64 bits, and then some
 constants need a factor of 65 bits, so the program adds the dividend. A division instruction and the routine for
 large integers each give both the quotient and the remainder.
 
-A remainder by a variable is often a position that wraps around, as in
-`(x + 1) % width`. If the dividend is less than the divisor, or less than twice as
-much, the program finds the remainder with comparisons and at most one subtraction,
-and skips the division.
+A remainder of a sum is often a position that wraps around, as in `(x + 1) % width`. If
+the sum is less than the divisor, or less than twice as much, the program finds the
+remainder with comparisons and at most one subtraction, and skips the division. In
+`gcd(b, a % b)` the processor would often guess those comparisons wrong, so only a sum
+gets them.
+
+Dividing an `F64` by a constant power of two, as in `x / 8.0`, multiplies by its
+inverse, which is exact. `n.abs()` is the larger of `n` and `-n`, which takes no branch.
 
 When the arms of an `if` only return the two integers that its test compared, as in
 `if a < b then a else b`, the program computes the smaller or larger one with a

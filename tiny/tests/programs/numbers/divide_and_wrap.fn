@@ -1,0 +1,40 @@
+# Division by a power of two, remainders of sums and of other numbers, and sizes of integers.
+
+halves : F64 -> List(F64)
+halves(x) -> [x / 2.0, x / 8.0, x / -4.0, x / 0.5, x / 1.0, x / 3.0, x / 0.0]
+
+gcd : (Nat, Nat) -> Nat
+gcd(a, 0) -> a
+gcd(a, b) -> gcd(b, a % b)
+
+around : (Nat, Nat, Nat) -> List(Nat)
+around(i, step, n) -> [(i + step) % n, (i - step) % n, i * step % n, i % n, (i + 2 * n) % n]
+
+words : (U64, U64) -> List(U64)
+words(a, b) -> [(a + b) % b, (a - b) % b, a * b % (b + 1), a % b]
+
+signed : (Int, Int) -> List(Int)
+signed(a, b) -> [(a + b) % b, (a - b) % b, a * b % (b + 1), a % b]
+
+sizes : Int -> List(Nat)
+sizes(n) -> [n.abs(), (-n).abs(), (n - 1).abs(), (n * n * n).abs()]
+
+main!(host) -> host.run!(|{args}| (
+  one = F64.round_of_nat(args.size() + 1)
+  n = args.size() + 7
+  large = 1152921504606846976
+  numbers = [0, 1, n, 2 * n, 3 * n - 1, large - 1, large, large * large + n]
+  tiny = List.range(1070).fold(one, |x, _| x / 2.0)
+  huge = List.range(1020).fold(one, |x, _| x / 0.5)
+  doubles = [one, 0.0, -0.0, -5.0 * one, tiny, tiny / 8.0, huge, huge / 0.25]
+  integers = numbers.flat_map(|x| [x.to_int(), -x.to_int()])
+  lines = [
+    "${doubles.map(halves)}",
+    "${numbers.map(|a| numbers.map(|b| gcd(a, b)))}",
+    "${numbers.map(|i| numbers.map(|b| around(i, 3, b)))}",
+    "${[0, 1, 9, 1 << 63].map(|a| [0, 1, 7, 1 << 63].map(|b| words(a, b)))}",
+    "${integers.map(|a| [0, 1, -3, 7, large.to_int()].map(|b| signed(a, b)))}",
+    "${integers.map(sizes)}",
+  ]
+  lines.join("\n")
+))

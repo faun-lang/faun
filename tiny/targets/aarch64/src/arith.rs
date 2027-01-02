@@ -148,7 +148,14 @@ impl Code {
     /// The machine divides by zero as Faun does: the quotient is zero and the
     /// remainder is the dividend.
     #[expect(clippy::many_single_char_names, reason = "these are operands")]
-    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, routine: Option<Own>) {
+    pub(super) fn divide(
+        &mut self,
+        op: Bin,
+        [a, b]: [Val; 2],
+        v: Val,
+        routine: Option<Own>,
+        _: bool,
+    ) {
         let quotient = op == Bin::Div;
         let Some(routine) = routine else {
             return;
