@@ -6,7 +6,7 @@
 use crate::{
     loans::Loans,
     share::{mode, owns},
-    ssa::{Block, End, Host, Inst, Ssa, Val, wide},
+    ssa::{Args, Block, End, Host, Inst, Ssa, Val, wide},
 };
 
 /// How many blocks after a new list to look at for an old one.
@@ -17,6 +17,8 @@ type Place = (usize, usize);
 
 #[derive(Default)]
 pub(crate) struct Overwrites {
+    /// Tentative overwrites and their original allocation arguments.
+    pending: Vec<(usize, Args)>,
     /// The last block that uses each value.
     last: Vec<usize>,
     /// The lists that the code after the new one reads, and the index of each read.
@@ -27,38 +29,29 @@ pub(crate) struct Overwrites {
 }
 
 impl Overwrites {
-    /// Give each new list an old one to write over, if there is one. Return whether any is.
-    pub(crate) fn find(&mut self, ssa: &mut Ssa) -> bool {
-        self.last.clear();
-        let mut found = false;
-        for b in 0..ssa.blocks.len() {
-            for at in ssa.blocks[b].range() {
-                if let (new, Inst::Host(Host::Array, args)) = ssa.code[at]
-                    && let Some(size) = plain(ssa, new)
-                    && let Some(old) = self.old(ssa, (b, at), new, size)
-                {
-                    let n = ssa.args(args)[0];
-                    ssa.code[at].1 = Inst::Host(Host::ArrayOver, ssa.arguments([n, old]));
-                    found = true;
-                }
-            }
+    /// Propose writing over an old list before deciding what to borrow.
+    pub(crate) fn offer(&mut self, ssa: &mut Ssa, at: Place, new: Val, args: Args) {
+        if let Some(size) = plain(ssa, new)
+            && let Some(old) = self.old(ssa, at, new, size)
+        {
+            let n = ssa.args(args)[0];
+            self.pending.push((at.1, args));
+            ssa.code[at.1].1 = Inst::Host(Host::ArrayOver, ssa.arguments([n, old]));
         }
-        found
     }
 
     /// Go back to a new list if this function only borrows the old one, or if another
     /// name for the old one could read it at any index.
-    pub(crate) fn check(ssa: &mut Ssa, loans: &Loans) {
-        for at in 0..ssa.code.len() {
+    pub(crate) fn check(&mut self, ssa: &mut Ssa, loans: &Loans) {
+        self.last.clear();
+        for (at, original) in self.pending.drain(..) {
             let Inst::Host(Host::ArrayOver, args) = ssa.code[at].1 else {
-                continue;
+                continue; // A prepend needs room at the front instead.
             };
-            let &[n, old] = ssa.args(args) else {
-                unreachable!()
-            };
+            let old = ssa.args(args)[1];
             let borrows = |v: Val| loans.owner(v).is_some_and(|owner| owner.value == old);
             if !owns(ssa, old) || ssa.blocks.iter().flat_map(Block::params).any(borrows) {
-                ssa.code[at].1 = Inst::Host(Host::Array, ssa.arguments([n]));
+                ssa.code[at].1 = Inst::Host(Host::Array, original);
             }
         }
     }

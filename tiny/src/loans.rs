@@ -111,11 +111,17 @@ impl Loans {
         id: usize,
         ssa: &mut Ssa,
         borrowed: &[Option<u64>],
+        candidates: &Candidates,
     ) -> (bool, u64) {
-        self.own = (id, descends(ssa, id));
+        self.own = (id, candidates.mask(ssa));
         let saved = (self.own.1 != 0).then(|| ssa.repr.clone());
         loop {
-            let found = self.attempt(id, ssa, borrowed);
+            self.uses.clear();
+            self.given = false;
+            if candidates.projects {
+                self.prepare(ssa, borrowed);
+            }
+            let found = self.attempt(ssa, borrowed);
             let kept = self.own.1 & found.1;
             let Some(saved) = saved.as_ref().filter(|_| !found.0 && kept != self.own.1) else {
                 return found;
@@ -126,8 +132,7 @@ impl Loans {
     }
 
     /// Do that for one guess, and return the arguments that it holds for.
-    fn attempt(&mut self, id: usize, ssa: &mut Ssa, borrowed: &[Option<u64>]) -> (bool, u64) {
-        self.prepare(ssa, borrowed);
+    fn attempt(&mut self, ssa: &mut Ssa, borrowed: &[Option<u64>]) -> (bool, u64) {
         self.needs.clear();
         let mut reads = Reads {
             reader: !self.given,
@@ -144,7 +149,7 @@ impl Loans {
                 let (v, inst) = ssa.code[j];
                 self.borrow(ssa, v, inst);
                 self.descend(ssa, inst);
-                reads.instruction(ssa, id, borrowed, end, v, inst);
+                reads.instruction(ssa, self.own.0, borrowed, end, v, inst);
             }
             if let End::Return(args) | End::Jump(_, args) = end {
                 for &x in ssa.args(args) {
@@ -221,14 +226,6 @@ impl Loans {
     }
 
     fn prepare(&mut self, ssa: &Ssa, borrowed: &[Option<u64>]) {
-        self.uses.clear();
-        self.given = false;
-        let source = |&(v, inst): &(Val, Inst)| {
-            matches!(inst, Inst::Read(..) | Inst::Field(..)) && counts(ssa, v)
-        };
-        if !ssa.code.iter().any(source) {
-            return;
-        }
         let unused = Uses {
             taken: usize::MAX,
             next: usize::MAX,
@@ -604,34 +601,39 @@ impl Reads {
     }
 }
 
-/// The parameters to guess that a function can borrow when it calls itself. They get
-/// values that it only reads, and it makes no record that could be part of one.
-fn descends(ssa: &Ssa, id: usize) -> u64 {
-    let (mut made, mut changed, mut fresh) = (0, 0, 0);
-    for &(v, inst) in &ssa.code {
-        match inst {
-            Inst::Record(_) => made |= family(ssa.repr[v.index()]),
-            Inst::Call(f, args) if f.index() == id => {
-                for (p, &x) in ssa.blocks[0].params().zip(ssa.args(args)) {
-                    if p != x && owns(ssa, p) {
-                        changed |= p.parameter();
-                        if !reads(ssa, x) {
-                            fresh |= p.parameter();
-                        }
-                    }
+/// Possible loans found while choosing list storage.
+#[derive(Default)]
+pub(crate) struct Candidates {
+    pub(crate) projects: bool,
+    pub(crate) made: u64,
+    changed: u64,
+    fresh: u64,
+}
+
+impl Candidates {
+    pub(crate) fn recur(&mut self, ssa: &Ssa, args: &[Val]) {
+        for (p, &x) in ssa.blocks[0].params().zip(args) {
+            if p != x && owns(ssa, p) {
+                self.changed |= p.parameter();
+                if !reads(ssa, x) {
+                    self.fresh |= p.parameter();
                 }
             }
-            _ => {}
         }
     }
-    if changed & !fresh == 0 {
-        return 0;
+
+    /// The arguments to try borrowing in calls to this function. They get values
+    /// it only reads, and it creates no record that could be part of one.
+    fn mask(&self, ssa: &Ssa) -> u64 {
+        if self.changed & !self.fresh == 0 {
+            return 0;
+        }
+        let keeps = |p: &Val| owns(ssa, *p) && self.made & family(ssa.repr[p.index()]) == 0;
+        let params = ssa.blocks[0].params().filter(keeps);
+        let mask = params.fold(0, |all, p| all | p.parameter()) & !self.fresh;
+        // One argument has to keep what comes out of it alive for another.
+        if mask.count_ones() > 1 { mask } else { 0 }
     }
-    let keeps = |p: &Val| owns(ssa, *p) && made & family(ssa.repr[p.index()]) == 0;
-    let params = ssa.blocks[0].params().filter(keeps);
-    let mask = params.fold(0, |all, p| all | p.parameter()) & !fresh;
-    // One argument has to keep what comes out of it alive for another.
-    if mask.count_ones() > 1 { mask } else { 0 }
 }
 
 /// Whether `x` comes out of a list or record, or from before its block.

@@ -5,7 +5,7 @@ use crate::{
     Emitter,
     check::item,
     check::{BYTES, EMPTY, END_PACKED, INT, NAT, RECORD, TEXT, TRY, Ty, payload},
-    loans::{Loans, Owner, takes},
+    loans::{Candidates, Loans, Owner, takes},
     overwrite::Overwrites,
     range::{Range, Results, bound},
     ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
@@ -322,27 +322,6 @@ fn local_places(f: &Ssa, list: Val, args: Args) -> bool {
     })
 }
 
-/// Choose storage for new lists. `result` says whether callers put an item in front.
-fn list_storage(ssa: &mut Ssa, result: bool) {
-    for b in 0..ssa.blocks.len() {
-        for at in ssa.blocks[b].range() {
-            match ssa.code[at] {
-                (_, Inst::Host(Host::Cons, args)) => room_before(ssa, ssa.args(args)[0]),
-                (v, Inst::Host(Host::SplitPlaces, args)) if local_places(ssa, v, args) => {
-                    ssa.code[at].1 = Inst::Host(Host::SplitPrefix, args);
-                    ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
-                }
-                _ => (),
-            }
-        }
-        if let End::Return(args) = ssa.blocks[b].end
-            && let (true, &[list]) = (result, ssa.args(args))
-        {
-            room_before(ssa, list);
-        }
-    }
-}
-
 /// Leave room before `list` if it's new, or before the new lists that a call fills.
 /// A list of bytes is usually short enough to move in a few steps, and then it can
 /// still grow in place.
@@ -381,14 +360,10 @@ impl Program {
         self.bound(id, ssa);
         let counted = ssa.repr.iter().copied().any(Repr::counted);
         if counted {
-            let overwrites = self.overwrites.find(ssa);
-            list_storage(ssa, self.prepended.contains(&FunId::new(id)));
             self.borrow_parameters(id, ssa);
-            if overwrites {
-                Overwrites::check(ssa, &self.loans);
-            }
+            self.overwrites.check(ssa, &self.loans);
         }
-        let owned = counted && self.loans.given || ssa.repr.iter().copied().any(Repr::counted);
+        let owned = counted && (self.loans.given || ssa.repr.iter().copied().any(Repr::counted));
         if owned {
             self.plan.clear();
             self.plan.resize_with(ssa.blocks.len(), Plan::default);
@@ -449,10 +424,41 @@ impl Program {
         &mut self.borrowed[id]
     }
 
+    /// Choose storage for new lists and note what this function might borrow.
+    fn storage(&mut self, id: usize, ssa: &mut Ssa) -> Candidates {
+        let result = self.prepended.contains(&FunId::new(id));
+        let mut loans = Candidates::default();
+        for b in 0..ssa.blocks.len() {
+            for at in ssa.blocks[b].range() {
+                match ssa.code[at] {
+                    (v, Inst::Read(..) | Inst::Field(..)) => loans.projects |= counts(ssa, v),
+                    (v, Inst::Record(_)) => loans.made |= family(ssa.repr[v.index()]),
+                    (_, Inst::Call(f, args)) if f.index() == id => loans.recur(ssa, ssa.args(args)),
+                    (v, Inst::Host(Host::Array, args)) => {
+                        self.overwrites.offer(ssa, (b, at), v, args);
+                    }
+                    (_, Inst::Host(Host::Cons, args)) => room_before(ssa, ssa.args(args)[0]),
+                    (v, Inst::Host(Host::SplitPlaces, args)) if local_places(ssa, v, args) => {
+                        ssa.code[at].1 = Inst::Host(Host::SplitPrefix, args);
+                        ssa.repr[v.index()] = ssa.repr[v.index()].borrowed();
+                    }
+                    _ => (),
+                }
+            }
+            if let End::Return(args) = ssa.blocks[b].end
+                && let (true, &[list]) = (result, ssa.args(args))
+            {
+                room_before(ssa, list);
+            }
+        }
+        loans
+    }
+
     /// Choose the parameters that this function borrows, unless a caller has
     /// already transferred its arguments.
     fn borrow_parameters(&mut self, id: usize, ssa: &mut Ssa) {
-        let (reader, mut mask) = self.loans.find(id, ssa, &self.borrowed);
+        let candidates = self.storage(id, ssa);
+        let (reader, mut mask) = self.loans.find(id, ssa, &self.borrowed, &candidates);
         if self.mask(id).is_some() || ssa.arity() > 64 {
             return;
         }
