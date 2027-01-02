@@ -304,8 +304,14 @@ impl Builder {
     pub(super) fn add_parameters(&mut self, arity: usize, more: &[usize]) {
         let ssa = &mut self.ssa;
         let mut order: Vec<usize> = (0..arity).chain(more.iter().copied()).collect();
+        // Both walk and collect wrote their new blocks after the original
+        // instructions. Discard the old calls before the inliner sees them.
+        let old = ssa.blocks[0].code.start;
+        ssa.code.drain(..wide(old));
         ssa.blocks[0].params = 0..narrow(order.len());
         for (i, block) in ssa.blocks.iter_mut().enumerate() {
+            block.code.start -= old;
+            block.code.end -= old;
             if i != 0 {
                 let params = block.params.clone().map(wide);
                 block.params.start = narrow(order.len());
