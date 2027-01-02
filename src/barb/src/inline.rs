@@ -131,7 +131,8 @@ impl Inlining {
     }
 
     /// Returns the definitions to inline into again: loops that call a small
-    /// helper, and callers whose helper is called from nowhere else.
+    /// helper, and callers whose helper is called from nowhere else. Inlining
+    /// can leave a helper with one call that had several at first.
     ///
     /// The first pass counts code that later folds away. A float literal still
     /// counts as the conversion of its digits, for example. A loop can use up
@@ -156,9 +157,10 @@ impl Inlining {
                 && program.function(*called).body().is_some()
                 && self.costs[called.index()] <= self.limits.max_callee
         };
-        let moved = |called: &FnId| {
-            matches!(self.moved[called.index()], Move::IntoLoop)
-                && self.costs[called.index()] <= self.limits.per_function
+        let moved = |called: &FnId| match self.moved[called.index()] {
+            Move::IntoLoop => self.costs[called.index()] <= self.limits.per_function,
+            Move::Cycle => true,
+            Move::No => false,
         };
         program
             .graph()
