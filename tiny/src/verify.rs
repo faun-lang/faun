@@ -936,6 +936,29 @@ main!(h) -> h.exit!(U8.wrap(walk(Vec({x: 1, y: 2}), h.args!().size()).y))";
 }
 
 #[test]
+fn copy_a_helper_whose_checks_just_pass_errors_on() {
+    let text = "Item = {count: Nat, total: Nat}
+item : Nat -> Result(Item, [Empty])
+item(n) -> (
+  n > 0 else return Error(Empty)
+  n < 17 else return Error(Empty)
+  n % 3 == 1 else return Error(Empty)
+  Ok({count: n + 1, total: n + 3})
+)
+main!(h) -> (
+  n = h.args!().size()
+  item(n) is Ok(a) else return h.exit!(1)
+  item(n + 3) is Ok(b) else return h.exit!(2)
+  h.exit!(U8.wrap(a.count + b.total))
+)";
+    let program = build("main.fn", text).unwrap();
+    assert_eq!(program.functions.len(), 1);
+    let main = &program.functions[&0];
+    program.function(main).unwrap();
+    assert!(!code(main).iter().any(|i| matches!(i, Inst::Call(..))));
+}
+
+#[test]
 fn return_the_record_in_a_result_as_fields() {
     let text = "Word = {size: Nat, rest: List(U8)}
 word : List(U8) -> Result(Word, [Empty])
@@ -1403,6 +1426,55 @@ fn makes_records(text: &str) -> bool {
             .iter()
             .any(|i| matches!(i, Inst::Record(_) | Inst::Refill(..)))
     })
+}
+
+#[test]
+fn keep_the_fields_of_a_recursive_result_after_a_local_check() {
+    no_record_pointer(
+        "pair : Nat -> Result((Nat, Nat), [Missing])
+pair(n) -> next(n)
+
+next : Nat -> Result((Nat, Nat), [Missing])
+next(0) -> Ok((1, 2))
+next(n) -> (
+  (a, b) = checked(pair(n - 1), n)?
+  Ok((b, a + b))
+)
+
+checked : (Result((Nat, Nat), [Missing]), Nat) -> Result((Nat, Nat), [Missing])
+checked(value, n) -> if n > 6 then Error(Missing) else value
+
+main!(h) -> (
+  n = pair(h.args!().size()) is (Ok((a, b)) then a + b Error(_) then 0)
+  h.exit!(U8.wrap(n))
+)",
+    );
+}
+
+#[test]
+fn join_positive_and_negative_parses_without_boxing() {
+    no_record_pointer(
+        r#"main!(host) -> host.run!(|{args}| (
+  text = args.get(1).ok_or("42".to_utf8())
+  n = Int.from_utf8(text).ok_or(17)
+  "${n}"
+))"#,
+    );
+}
+
+#[test]
+fn take_apart_nested_pairs_after_checking_success() {
+    no_record_pointer(
+        "main!(h) -> (
+  n = h.args!().size()
+  pair = if n == 1 then Error(Missing) else Ok(((n, n + 1), n + 2))
+  total = pair is (
+    Ok(((a, b), c)) then a + b + c
+    Error(_) then 0
+  )
+  h.exit!(U8.wrap(total))
+)",
+    );
 }
 
 #[test]
