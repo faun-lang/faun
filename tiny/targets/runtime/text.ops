@@ -513,8 +513,14 @@ fn valid_utf8(at, end) {
         if at == end { return 1; }
         first = load8(at);
         at = at + 1;
-        if (first < 0xc2) | (first > 0xf4) { return 0; }
-        limit = at + 1 + (first >= 0xe0) + (first >= 0xf0);
+        if first < 0xe0 {
+            if (first < 0xc2) | (at == end) { return 0; }
+            if load8(at) >> 6 != 2 { return 0; }
+            at = at + 1;
+            continue;
+        }
+        if first > 0xf4 { return 0; }
+        limit = at + 2 + (first >= 0xf0);
         if limit > end { return 0; }
         second = load8(at);
         if first == 0xe0 && second < 0xa0 { return 0; }
