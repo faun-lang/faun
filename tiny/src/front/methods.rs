@@ -491,9 +491,8 @@ impl Front<'_, '_> {
 
             Op::Abs => {
                 let zero = self.ssa.int(0);
-                let neg = self.ssa.binary(Bin::Lt, v, zero, BOOL);
                 let opposite = self.ssa.binary(Bin::Sub, zero, v, INT);
-                (self.ssa.select(neg, opposite, v, NAT), NAT)
+                (self.ssa.binary(Bin::Max, v, opposite, NAT), NAT)
             }
             Op::IntegerPart => self.integer_part(v, next)?,
             Op::Decimal => {

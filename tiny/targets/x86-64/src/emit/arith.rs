@@ -90,7 +90,7 @@ impl Code {
             Inst::Read(list, index, i) => (list, Some(index), self.part(list, i).1),
             _ => return None,
         };
-        let number = self.compares_with(loaded, size, a, b)?;
+        let number = self.compares_with(loaded, size, a, b, index.is_none())?;
         self.homes.read(base, 0);
         self.homes.locate(index.into_iter().chain([base]));
         if let Some(index) = index {
@@ -105,7 +105,9 @@ impl Code {
             Loc::Num(n) => self.compare_memory(size, from, n),
             loc => {
                 let opcode = if loaded == a { 0x39 } else { 0x3b };
-                self.op(opcode, Self::source(loc, RAX), from);
+                let r = Self::source(loc, R14);
+                self.op(opcode, r, from);
+                self.copy(Loc::Reg(r), loc);
             }
         }
         match index {
@@ -116,8 +118,9 @@ impl Code {
     }
 
     /// The small number or the register that `loaded` can be compared with while
-    /// it's still in memory, where it takes `size` bytes.
-    fn compares_with(&mut self, loaded: Val, size: u8, a: Val, b: Val) -> Option<Loc> {
+    /// it's still in memory, where it takes `size` bytes. A number in the frame needs
+    /// `spare`, a register that the address of `loaded` doesn't take.
+    fn compares_with(&mut self, loaded: Val, size: u8, a: Val, b: Val, spare: bool) -> Option<Loc> {
         let other = if loaded == a { b } else { a };
         if loaded != a && loaded != b
             || a == b
@@ -136,7 +139,8 @@ impl Code {
             Loc::Num(n) if loaded == a && (size == 8 || (0..128).contains(&n)) => Some(Loc::Num(n)),
             Loc::Num(_) | Loc::Wide(_) => None,
             _ if size != 8 => None,
-            _ => Some(self.homes.read(other, 0)).filter(|loc| matches!(loc, Loc::Reg(_))),
+            _ => Some(self.homes.read(other, 0))
+                .filter(|loc| matches!(loc, Loc::Reg(_)) || spare && matches!(loc, Loc::Slot(_))),
         }
     }
 
@@ -305,7 +309,14 @@ impl Code {
     /// Without a routine, the instruction before gives this result too. It then
     /// leaves the quotient in rax and the remainder in r14.
     #[expect(clippy::too_many_lines, reason = "most of it shares the registers")]
-    pub(super) fn divide(&mut self, op: Bin, a: Val, b: Val, v: Val, routine: Option<Exact>) {
+    pub(super) fn divide(
+        &mut self,
+        op: Bin,
+        [a, b]: [Val; 2],
+        v: Val,
+        routine: Option<Exact>,
+        sum: bool,
+    ) {
         let quotient = op == Bin::Div;
         let small = self.homes.small(a);
         // A word that isn't a number can use all its bits.
@@ -350,7 +361,7 @@ impl Code {
                 self.copy(Loc::Reg(R14), Loc::Reg(RDX));
             }
             let dividend = if word { a } else { Loc::Reg(RAX) };
-            self.divide_words(dividend, b, [zero, !quotient && !pair]);
+            self.divide_words(dividend, b, [zero, sum && !quotient && !pair]);
             self.save(saved);
             if !word {
                 tests[0] = self.check_naturals(b);
@@ -371,10 +382,10 @@ impl Code {
         test
     }
 
-    /// Divide `a` by `b`. Leave the quotient in rax and the remainder in rdx. A
-    /// dividend that wraps past `b` at most once needs no division, but
-    /// then rax doesn't get the quotient.
-    fn divide_words(&mut self, a: Loc, b: Loc, [zero, remainder]: [bool; 2]) {
+    /// Divide `a` by `b`. Leave the quotient in rax and the remainder in rdx. If
+    /// the dividend probably `wraps` past `b` at most once, first try to do without the
+    /// division. Then rax doesn't get the quotient.
+    fn divide_words(&mut self, a: Loc, b: Loc, [zero, wraps]: [bool; 2]) {
         let by = match b {
             Loc::Reg(r) if r != RDX => r,
             _ => R14,
@@ -388,11 +399,11 @@ impl Code {
         }
         self.put([0x31, 0xd2]); // xor edx,edx
         // Load rax last, but before the subtraction changes `a`.
-        let changes = remainder && a == Loc::Reg(RDX);
+        let changes = wraps && a == Loc::Reg(RDX);
         if !changes {
             self.copy(Loc::Reg(RAX), a);
         }
-        if remainder {
+        if wraps {
             self.below(by, end);
             self.op(0x2b, RDX, Rm::Reg(by));
             if changes {

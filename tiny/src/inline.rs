@@ -1510,6 +1510,9 @@ impl Writer {
                 .fold_word(op, a, b)
                 .map_or_else(|| self.combine(op, a, b).unwrap_or(inst), Inst::Num);
         }
+        if ty == Repr::DOUBLE {
+            return self.double(op, a, b).unwrap_or(inst);
+        }
         let Some((a, b)) = self.numbers(a, b) else {
             return self.inequality(op, a, b).unwrap_or(inst);
         };
@@ -1529,6 +1532,28 @@ impl Writer {
             _ => return inst,
         };
         Inst::Num(i64::from(test))
+    }
+
+    /// Convert a constant to a double, or divide by a power of two by multiplying.
+    fn double(&mut self, op: Bin, a: Val, b: Val) -> Option<Inst> {
+        const FRACTION: u64 = (1 << 52) - 1;
+        match op {
+            Bin::To => {
+                let n = u32::try_from(self.number(a)?).ok()?;
+                Some(Inst::Num(f64::from(n).to_bits().cast_signed()))
+            }
+            Bin::Div => {
+                let Inst::Num(by) = self.ssa.definition(b)? else {
+                    return None;
+                };
+                let inverse = f64::from_bits(by.cast_unsigned()).recip();
+                let exact = by.cast_unsigned() & FRACTION == 0 && inverse.is_normal();
+                let bits = Inst::Num(exact.then(|| inverse.to_bits().cast_signed())?);
+                let inverse = self.push(bits, Repr::DOUBLE);
+                Some(Inst::Binary(Bin::Mul, a, inverse))
+            }
+            _ => None,
+        }
     }
 
     /// The fields of a record made here or received in parts.

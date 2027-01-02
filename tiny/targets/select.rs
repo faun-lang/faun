@@ -31,6 +31,12 @@ pub(super) struct Slow {
     live: Mask,
 }
 
+/// Whether a value is a sum or a difference, as an index that wraps around usually is.
+fn is_sum(f: &Ssa, v: Val) -> bool {
+    let sum = |inst| matches!(inst, Inst::Binary(Bin::Add | Bin::Sub, ..));
+    f.code.iter().any(|&(x, inst)| x == v && sum(inst))
+}
+
 impl Emitter for Code {
     fn function(&mut self, id: FunId, f: &Ssa) {
         let id = id.index();
@@ -283,7 +289,7 @@ impl Code {
                     && matches!(before.last(), Some(&(value, Inst::Binary(prev, x, y)))
                         if (prev, x, y) == (other, a, b) && self.homes.loc(value) != Loc::None);
                 let routine = self.division(op, ready);
-                self.divide(op, a, b, result, routine);
+                self.divide(op, [a, b], result, routine, is_sum(ssa, a));
             }
             // An unchecked index still needs a test for overflow.
             Bin::Mul
