@@ -1,0 +1,59 @@
+# A natural stops at zero unless an earlier test shows that it can't get there.
+down : (Nat, List(Nat)) -> List(Nat)
+down(n, seen) -> if n == 0 then seen else down(n - 1, seen.append(n - 1))
+
+# The step can be longer than what is left.
+by : (Nat, Nat, List(Nat)) -> List(Nat)
+by(0, _, seen) -> seen
+by(n, step, seen) -> by(n - step, step, seen.append(n - step))
+
+apart : (Nat, Nat) -> Nat
+apart(a, b) -> if a < b then b - a else a - b
+
+backwards : (Nat, Nat) -> Nat
+backwards(a, b) -> if a < b then a - b else b - a
+
+above : Nat -> (Nat, Nat)
+above(n) -> if 3 < n then (n - 4, n - 5) else (n - 3, 3 - n)
+
+up_to : Nat -> (Nat, Nat)
+up_to(n) -> if n <= 3 then (n - 1, 3 - n) else (n - 4, 4 - n)
+
+same : Nat -> (Nat, Nat)
+same(n) -> if n != 3 then (n - 1, n - 3) else (n - 3, n - 4)
+
+# The test is about the first number, and the loop changes it.
+chase : (Nat, Nat) -> Nat
+chase(n, steps) -> (
+  if n < 2 return 100 + n
+  List.range(steps).fold(n, |left, _| left - 2)
+)
+
+inner : (Nat, Nat) -> Nat
+inner(n, m) -> (
+  if n == 0 return 0
+  List.range(m).fold(0, |sum, i| if i % 2 == 0 then sum + (n - 1) else sum + (i - 2))
+)
+
+padding : Nat -> Nat
+padding(size) -> 64 - size % 64
+
+# These start above zero and then reach it.
+shrink : (Nat, Nat) -> (Nat, Nat)
+shrink(start, steps) -> List.range(steps).fold((3, start), |(n, sum), i| (
+  (n - 1, sum + (100 + i) / n + (7 + i) % n)
+))
+
+main!(host) -> (
+  one = host.args!().size()
+  numbers = List.range(7).map(|i| i * one)
+  host.println!("${down(4 * one, []).inspect()} ${by(7 * one, 3 * one, []).inspect()}")
+  host.println!(numbers.map(|n| (apart(n, 3 * one), backwards(n, 3 * one))).inspect())
+  host.println!(numbers.map(above).inspect())
+  host.println!(numbers.map(up_to).inspect())
+  host.println!(numbers.map(same).inspect())
+  host.println!(numbers.map(|n| (chase(n, 2 * one), inner(n, 4 * one))).inspect())
+  host.println!(numbers.map(|n| padding(21 * n)).inspect())
+  host.println!("${shrink(one, 5 * one).inspect()} ${shrink(one, 2 * one).inspect()}")
+  host.exit!(0)
+)

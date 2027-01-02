@@ -214,8 +214,11 @@ impl<'a> Rewriter<'a> {
     /// The place `n` items after the start of `v`, in the list it's from.
     fn after(&mut self, v: Val, n: Val) -> Val {
         let start = self.names[v.index()][1];
-        if start == Val::NONE {
+        let zero = |v| matches!(self.ssa.earlier(v), Some(Inst::Num(0)));
+        if start == Val::NONE || zero(start) {
             n
+        } else if zero(n) {
+            start
         } else {
             self.word(Bin::Add, start, n)
         }

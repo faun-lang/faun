@@ -1058,6 +1058,12 @@ next index fits in as many bits as the mask. If the mask is
 `U64.wrap(xs.size() - 1)`, the index fits in a small natural even when
 the length of `xs` is unknown.
 
+A natural `n - 1` stops at zero, which takes a branch. It's a plain subtraction if an
+earlier test rules out a smaller `n`, as in `if n == 0 then xs else drop(n - 1, xs)`. The
+test can also compare the two numbers themselves, as in `if a < b then b - a else a - b`.
+[`covers`](src/range.rs) looks for it in the blocks that lead to the subtraction. No test
+is needed if the bounds of both numbers are far enough apart, as in `64 - n % 64`.
+
 When every call passes a record made in the same place, the compiler can
 look up the values of its fields there. A field can be constant even if
 the record changes on every call. For example, two lists of different

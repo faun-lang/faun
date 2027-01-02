@@ -1541,7 +1541,9 @@ impl Writer {
         {
             match (op, self.number(b)) {
                 (Bin::And, Some(mask)) if mask.trailing_ones() >= self.bits(a) => return Some(a),
-                (Bin::Add | Bin::Sub, Some(0)) => return Some(a),
+                (Bin::Add | Bin::Sub | Bin::Shl | Bin::Shr | Bin::Or | Bin::Xor, Some(0)) => {
+                    return Some(a);
+                }
                 (Bin::Mul, _)
                     if self.number(a) == Some(1) && self.ssa.repr[b.index()] == Repr::WORD =>
                 {
