@@ -31,7 +31,7 @@ impl Repr {
     /// Whether this value owns a reference that needs a release.
     #[must_use]
     pub fn counted(self) -> bool {
-        !self.is_borrowed() && (managed(self.ty()) || self.number())
+        !self.is_borrowed() && (self.pointer() || self.number())
     }
 
     /// Whether this is a list or a record.

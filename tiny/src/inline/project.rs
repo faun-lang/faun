@@ -99,19 +99,16 @@ impl Reads {
     }
 
     fn call(&mut self, fs: &Functions, body: usize, base: usize, v: Val, args: &[Val]) {
-        let f = fs.all.get(body);
-        let start = fs.all.start(body)[0];
+        let (start, results) = fs.all.results(body);
         for (n, x) in args.iter().enumerate() {
             self.pass(&fs.all.all, start + n, base + x.index());
         }
-        let End::Return(out) = f.blocks.last().unwrap().end else {
-            unreachable!()
-        };
-        if let &[x] = f.args(out)
-            && v != Val::NONE
-        {
+        if v == Val::NONE {
+            return;
+        }
+        if let &[x] = results {
             self.pass(&fs.all.all, start + x.index(), base + v.index());
-        } else if v != Val::NONE {
+        } else {
             self.require(base + v.index(), WHOLE);
         }
     }
@@ -136,15 +133,10 @@ impl Reads {
             self.require(id(x), 1u64.checked_shl(n).unwrap_or(WHOLE));
             self.sites.push((at, operands, id(x)));
         } else {
-            inst.inputs(f.operands, |x| {
-                if f.repr[x.index()].is_record() || matches!(f.repr[x.index()].ty(), TEXT | TEXTS) {
-                    self.require(id(x), WHOLE);
-                }
-            });
+            // This says nothing about a number, so don't check the type.
+            inst.inputs(f.operands, |x| self.require(id(x), WHOLE));
         }
-        if v != Val::NONE
-            && (f.repr[v.index()].is_record() || matches!(f.repr[v.index()].ty(), TEXT | TEXTS))
-        {
+        if v != Val::NONE {
             if let Inst::Record(args) = inst
                 && record(v)
                 && args.len() <= 64

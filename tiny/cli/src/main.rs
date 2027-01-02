@@ -3,6 +3,9 @@ use faun_tiny_aarch64::{Aarch64Linux, Aarch64Macos};
 use faun_tiny_x86_64::X86_64Linux;
 use std::process::ExitCode;
 
+#[cfg(target_os = "linux")]
+mod heap;
+
 const LINUX: X86_64Linux = {
     use faun_tiny_x86_64::Helper;
     X86_64Linux(include!(concat!(env!("OUT_DIR"), "/x86_64-linux.rs")))
@@ -20,7 +23,7 @@ const ARM: (Aarch64Macos, Aarch64Linux) = {
 /// small program. This one asks for a few larger pieces and reuses them.
 #[cfg(target_os = "linux")]
 #[global_allocator]
-static HEAP: dlmalloc::GlobalDlmalloc = dlmalloc::GlobalDlmalloc;
+static HEAP: heap::Heap = heap::Heap;
 
 fn main() -> ExitCode {
     faun_tiny::cli::main(&[&LINUX, &ARM.0, &ARM.1])
