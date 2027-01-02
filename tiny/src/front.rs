@@ -244,7 +244,7 @@ struct Front<'a, 's> {
     depth: usize,
     constants: u16,
     /// A reader, its slot argument and the initializer that will decide the slot.
-    demands: Vec<(usize, Val, usize)>,
+    demands: Vec<(usize, usize)>,
     /// The type of the value that the parser reads, if it is a part of another one.
     held: Option<Ty>,
     /// The functions being read, outermost first, and how many of them were before the
@@ -544,13 +544,13 @@ impl<'a, 's> Front<'a, 's> {
                 self.functions.add(id, ssa);
             }
         }
-        for &(reader, arg, id) in &self.demands {
+        for (i, &(reader, id)) in self.demands.iter().enumerate() {
             let slot = self.instances[id].state & !STARTED;
-            self.functions.set_slot(reader, arg, slot)?;
+            self.functions.set_slot(reader, i, slot)?;
         }
         let tagged = self.tagged_types();
         self.functions
-            .finish(self.emitter.take()?, &self.types, tagged);
+            .finish(self.emitter.take()?, &self.types, &tagged);
         self.unused()
     }
 
@@ -584,6 +584,9 @@ impl<'a, 's> Front<'a, 's> {
             for c in self.files.iter().flat_map(|f| &f.constructors) {
                 if c.index == index && c.variants != 1 && self.types.stored(c.ty) == c.ty {
                     tagged.set(c.ty, index == 0);
+                    if index != 0 {
+                        tagged.leave_out();
+                    }
                 }
             }
         }

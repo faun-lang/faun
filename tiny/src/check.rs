@@ -1,6 +1,7 @@
 //! Scalar and recursive type constraints for a compilation.
 
 use super::ssa::{Bin, narrow, wide};
+use std::rc::Rc;
 
 pub(crate) type Ty = u32;
 
@@ -303,15 +304,40 @@ impl Flat {
     pub(super) fn add(&mut self, words: impl Iterator<Item = Option<Word>>) {
         let mut n = 0;
         for word in words {
-            let shared = word.and_then(|w| self.words.get(usize::from(n))?.shared(w));
-            let Some(word) = shared else {
+            let Some(slot) = self.words.get_mut(usize::from(n)) else {
                 self.mixed = true;
                 return;
             };
-            self.words[usize::from(n)] = word;
+            let shared = word.and_then(|w| slot.shared(w));
+            self.mixed |= shared.is_none();
+            *slot = shared.unwrap_or(Word::Pointer);
             n += 1;
         }
         self.width = self.width.max(n);
+    }
+}
+
+/// A record, or an item of a list, that holds the members of tuples in place of pointers
+/// to them. Each of its words has the types of the members if it is such a tuple.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Holder(Vec<Option<Rc<[Ty]>>>);
+
+impl Holder {
+    /// The members of the tuple in a word.
+    pub(super) fn members(&self, i: usize) -> Option<&Rc<[Ty]>> {
+        self.0.get(i)?.as_ref()
+    }
+
+    /// Where word `i` is now.
+    pub(super) fn place(&self, i: usize) -> usize {
+        let before = self.0.iter().take(i).flatten();
+        before.fold(i, |at, members| at + members.len() - 1)
+    }
+
+    /// How many words an item had, or how many go as far as the last tuple if no list has
+    /// the items side by side.
+    pub(super) const fn width(&self) -> usize {
+        self.0.len()
     }
 }
 
@@ -332,6 +358,8 @@ struct Generics {
     /// module can declare more types after the first application.
     first: Ty,
     applied: Vec<(Ty, Vec<Ty>)>,
+    /// What each of those holds, as far as the last one that holds a tuple.
+    holders: Vec<Option<Rc<Holder>>>,
 }
 
 #[derive(Default)]
@@ -484,15 +512,24 @@ impl Types {
         } else {
             self.item(root)?
         };
-        let mut pointers = 0;
+        let holder = self.holder(rows - STRIDE).cloned();
+        let (mut pointers, mut width) = (0, 0);
         for (i, &word) in flat.words[..flat.width.into()].iter().enumerate() {
-            pointers |= Ty::from(self.points(word, item, last)?) << i;
+            if let Some(members) = holder.as_ref().and_then(|h| h.members(i)) {
+                for &t in &**members {
+                    pointers |= Ty::from(Word::of(t).is_some_and(Word::pointer)) << width;
+                    width += 1;
+                }
+                continue;
+            }
+            pointers |= Ty::from(self.points(word, item, last)?) << width;
+            width += 1;
         }
         let start = match pointers {
             0 => PLAIN + rows % narrow(KINDS) * 8,
             _ => PACKED + (pointers << 3),
         };
-        Some(start + Ty::from(flat.width))
+        Some(start + width)
     }
     /// Whether a word of an item has pointers.
     fn points(&mut self, word: Word, item: Ty, last: bool) -> Option<bool> {
@@ -718,6 +755,7 @@ impl Types {
                 declared,
                 first,
                 applied,
+                holders: vec![],
             },
             ..Self::default()
         }
@@ -784,13 +822,84 @@ impl Types {
         result(args[0]).or_else(|| result(self.instance((TUPLES + 1, args))?))
     }
     fn instance(&mut self, key: (Ty, Vec<Ty>)) -> Option<Ty> {
-        let all = &mut self.generics.applied;
-        let at = all.iter().position(|a| *a == key).unwrap_or_else(|| {
-            all.push(key);
-            all.len() - 1
+        let all = &self.generics.applied;
+        let found = all.iter().position(|a| *a == key);
+        let at = found.unwrap_or_else(|| {
+            self.generics.applied.push(key);
+            let at = self.generics.applied.len() - 1;
+            self.find_holder(at);
+            at
         });
         let t = (ERRORS - 1).checked_sub(narrow(at))?;
         (t >= self.generics.first).then_some(t)
+    }
+    /// Find the tuples that the types hold which had arguments before the words of each
+    /// declared type were known.
+    pub(super) fn find_holders(&mut self) {
+        (0..self.generics.applied.len()).for_each(|i| self.find_holder(i));
+    }
+    fn find_holder(&mut self, i: usize) {
+        let holder = self.hold_members(&self.generics.applied[i]);
+        if holder.is_some() {
+            self.generics.holders.resize(i, None);
+            self.generics.holders.push(holder);
+        }
+    }
+    /// The members of tuples that a type with these arguments holds.
+    fn hold_members(&self, (template, args): &(Ty, Vec<Ty>)) -> Option<Rc<Holder>> {
+        if *template >= ERRORS && *template < NAMED || *template == RESULT {
+            return None;
+        }
+        let flat = self.flats.get(Flat::place(*template)?)?;
+        let members = flat.words.map(|word| match word {
+            Word::Argument(n) => self.tuple_members(*args.get(usize::from(n))?),
+            _ => None,
+        });
+        let last = members.iter().rposition(Option::is_some)?;
+        let side = usize::from(flat.width);
+        let holder = Holder(members[..side.max(last + 1)].to_vec());
+        let most = if side == 0 { 12 } else { MOST_WORDS };
+        (1..=most)
+            .contains(&holder.place(holder.width()))
+            .then(|| Rc::new(holder))
+    }
+    fn tuple_members(&self, t: Ty) -> Option<Rc<[Ty]>> {
+        if t == TUPLES {
+            return Some([].into());
+        }
+        let (template, args) = self
+            .generics
+            .applied
+            .get(wide((ERRORS - 1).wrapping_sub(t)))?;
+        let tuple = (TUPLES + 2..PAIR).contains(template);
+        let named = (NAMED..RESULT).contains(template) && self.holder(t).is_none();
+        (tuple || named).then_some(())?;
+        Some(args.iter().map(|&t| self.stored(t)).collect())
+    }
+    /// What a type with known arguments holds in place of tuples.
+    pub(super) fn holder(&self, t: Ty) -> Option<&Rc<Holder>> {
+        let i = wide((ERRORS - 1).wrapping_sub(t));
+        self.generics.holders.get(i)?.as_ref()
+    }
+    pub(super) const fn holds(&self) -> bool {
+        !self.generics.holders.is_empty()
+    }
+    /// For each type with known arguments, one that has its fields in the same places.
+    pub(crate) fn layouts(&self) -> impl Iterator<Item = Ty> + '_ {
+        let Generics {
+            applied, holders, ..
+        } = &self.generics;
+        let places = |h: &Holder| (0..=h.width()).map(|i| h.place(i)).collect::<Vec<_>>();
+        applied.iter().enumerate().map(move |(i, (template, _))| {
+            let Some(Some(holder)) = holders.get(i) else {
+                return *template;
+            };
+            let same = holders.iter().zip(applied).position(|(h, a)| {
+                let h = h.as_ref().filter(|_| a.0 == *template);
+                h.is_some_and(|h| places(h) == places(holder))
+            });
+            ERRORS - 1 - narrow(same.unwrap())
+        })
     }
     pub(super) fn reserve_records(&mut self, end: Ty) -> Option<()> {
         (end + narrow(self.generics.applied.len()) <= ERRORS).then_some(())?;

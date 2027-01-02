@@ -123,6 +123,7 @@ pub(super) struct Shapes {
     /// The parameters and results of every function that takes or returns
     /// fields, as `Function` says.
     signatures: Vec<Shape>,
+    pub(super) tagged: crate::ssa::Tagged,
 }
 
 impl Shapes {
@@ -492,7 +493,7 @@ impl Shapes {
     fn read(&mut self, p: Val, i: u32, repr: Repr, record: Ty) {
         let known = self.reads.iter().find(|r| (r.0, r.1) == (p, i));
         // Another variant may not have the fields that this reads.
-        let tag = i == 0 && repr == Repr::HALF;
+        let tag = i == 0 && repr == Repr::HALF && self.tagged.may_have(Repr::of(record));
         if tag || repr.ty() == record || known.is_some_and(|r| r.2 != repr) {
             self.values[p.index()] = Shape::Whole;
         } else if known.is_none() {

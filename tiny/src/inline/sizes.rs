@@ -775,7 +775,7 @@ impl Functions {
         crate::ssa::fits(count);
         self.arguments();
         let mut lengths = Lengths::default();
-        lengths.contents.templates.extend(types.templates());
+        lengths.contents.templates.extend(types.layouts());
         lengths.sizes.resize(count, Open);
         lengths.sizes[count - FIELDS - 2..].fill(Most(0));
         lengths.sizes[count - 1] = INDEX;
