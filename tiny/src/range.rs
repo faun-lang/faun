@@ -269,17 +269,24 @@ impl Tests {
         let most = operand(f, all, by);
         let natural = f.repr[v.index()].unborrowed() == Repr::NAT;
         if most.small() && (natural || limits(f, all, v, by)) {
-            self.narrow(f, all, block, v, Range::new(0, most.max.max(0)));
+            let strict = matches!(op, Bin::Lt | Bin::Gt) == taken;
+            let end = most.max - i64::from(strict);
+            self.narrow(f, all, block, v, Range::new(0, end));
         }
     }
 
     /// Use the bounds of `v` from a test at the start of this block on.
     fn narrow(&mut self, f: &mut Ssa, all: &mut [Range], block: usize, v: Val, range: Range) {
         let repr = f.repr[v.index()];
-        if !(repr.number() || repr == Repr::WORD) || all[v.index()].small() || !range.small() {
+        if !(repr.number() || repr == Repr::WORD) || !range.small() {
             return;
         }
-        self.open.push((f.tested.len(), all[v.index()]));
+        let old = all[v.index()];
+        let range = Range::new(range.min.max(old.min), range.max.min(old.max));
+        if range == old || range.min > range.max {
+            return;
+        }
+        self.open.push((f.tested.len(), old));
         all[v.index()] = range;
         f.tested.push(Tested {
             v,
@@ -815,6 +822,10 @@ fn parameters(ssa: &mut Ssa) -> Vec<Range> {
                 continue;
             };
             for (p, x) in ssa.blocks[to.index()].params().zip(args.range()) {
+                // Passing a number unchanged around a loop adds no possibilities.
+                if p == ssa.operands[x] && !ssa.repr[p.index()].pointer() {
+                    continue;
+                }
                 ranges[p.index()] = if to.index() > i {
                     Range::NONE
                 } else {
@@ -912,5 +923,22 @@ fn shared_edges() {
             let edges = f.path(to).fold(0, |mask, (a, b)| mask | bit(a, b));
             assert_eq!(edges, common[to].unwrap_or(0));
         }
+    }
+}
+
+#[test]
+fn return_after_a_strict_test() {
+    let text = "small : Nat -> Nat
+small(n) -> if n < 8 then n else small(n - 8)
+main!(h) -> h.exit!(U8.wrap(small(h.args!().size())))";
+    for (check, last) in [("n < 8", 7), ("n <= 8", 8), ("8 > n", 7)] {
+        let program = crate::verify::build("main.fn", &text.replace("n < 8", check)).unwrap();
+        let main = &program.functions[&0];
+        let (v, _) = main
+            .code
+            .iter()
+            .find(|(_, i)| matches!(i, Inst::Call(..)))
+            .unwrap();
+        assert_eq!(main.ranges[v.index()], Range::new(0, last), "{check}");
     }
 }
