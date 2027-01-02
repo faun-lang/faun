@@ -1929,6 +1929,14 @@ each function writes, and assumes an unknown function writes them all.
 In `f(x) + x` the caller needs `x` after the call. If `f` leaves its
 argument in place, the caller prefers that register for `x`. Other values
 must leave it free or be saved while the call uses it.
+When a jump passes a known tag, it can skip the test at the join. Only
+the arm it takes decides which registers a call before the jump must save.
+
+If a loop passes a number to the code after it, a call in the loop can
+force a save and a restore every time round. When the call leaves no
+register for the number and no innermost loop reads it, the number can
+keep a slot in the frame instead.
+
 Each helper has its own list of registers too. The build
 finds it, along with the helpers that it calls.
 A tail jump shuffles arguments into the registers and slots that the callee

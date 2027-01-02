@@ -55,7 +55,8 @@ struct Home {
     locates: bool,
     /// How often innermost loops read it.
     inner: u8,
-    /// The end of the first of those loops.
+    /// The end of the first such loop. With no inner reads, the end
+    /// of the loop that carries this parameter to a later use.
     reader: u32,
 }
 
@@ -311,6 +312,14 @@ impl Homes {
                 && open.last().is_none_or(|l| l.0 != header)
             {
                 open.push((header, self.loops.len()));
+                // Before visiting the body, the reads seen so far are after
+                // the loop. A read in an inner loop takes priority in meet.
+                for p in f.blocks[header].params() {
+                    let home = &mut self.values[p.index()];
+                    if home.read && home.inner == 0 {
+                        home.reader = block.code.end;
+                    }
+                }
                 self.loops.push(Loop {
                     end: wide(block.code.end),
                     first,
@@ -648,7 +657,13 @@ impl Homes {
     }
 
     fn take(&mut self, v: Val, near: u8) -> Loc {
-        let Home { hint, ty, .. } = self.values[v.index()];
+        let Home {
+            hint,
+            ty,
+            inner,
+            reader,
+            ..
+        } = self.values[v.index()];
         let mut open = self.open(v, ty);
         let mut near_only = LOCAL;
         let mut fixed = false;
@@ -667,6 +682,11 @@ impl Homes {
                     safe |= r;
                     prefer |= r;
                 }
+            }
+            // A parameter needed beyond the loop needn't be saved and
+            // restored each time round if no inner loop reads it.
+            if inner == 0 && call.at < wide(reader) && !ty.float() && safe & WORDS == 0 {
+                return self.spill(v);
             }
             if open & safe != 0 {
                 open &= safe;
@@ -763,4 +783,32 @@ fn keep_an_argument_across_a_call() {
         ..Homes::default()
     };
     assert_eq!(homes.read(x, REGS[1]), Loc::Reg(register));
+}
+
+#[test]
+fn a_loop_result_can_stay_in_its_slot_across_a_call() {
+    let home = |at, inner, changes| {
+        let mut homes = Homes {
+            values: vec![Home {
+                ty: Repr::WORD,
+                reader: 4,
+                inner,
+                ..Home::default()
+            }],
+            free: WORDS,
+            calls: vec![Call {
+                at,
+                next: Val::new(1),
+                changes,
+                args: Args::default(),
+            }],
+            ..Homes::default()
+        };
+        homes.read(Val::new(0), REGS[0])
+    };
+    assert!(matches!(home(3, 0, WORDS), Loc::Slot(_)));
+    // An inner read, a call after the loop, or a surviving register.
+    assert!(home(3, 1, WORDS).register().is_some());
+    assert!(home(4, 0, WORDS).register().is_some());
+    assert_eq!(home(3, 0, WORDS ^ (1 << REGS[1])), Loc::Reg(REGS[1]));
 }
