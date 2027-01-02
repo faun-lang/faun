@@ -326,22 +326,17 @@ fn local_places(f: &Ssa, list: Val, args: Args) -> bool {
 /// A list of bytes is usually short enough to move in a few steps, and then it can
 /// still grow in place.
 fn room_before(ssa: &mut Ssa, list: Val) {
-    let array = |ssa: &Ssa, v: Val| {
-        let at = ssa.code.binary_search_by_key(&v, |c| c.0).ok()?;
-        let Inst::Host(Host::Array | Host::ArrayOver, args) = ssa.code[at].1 else {
-            return None;
-        };
-        Some((at, ssa.args(args)[0]))
-    };
     let lists = match ssa.earlier(list) {
-        Some(Inst::Call(_, args)) => ssa.args(args).to_vec(),
-        _ => vec![list],
+        Some(Inst::Call(_, args)) => &ssa.operands[args.range()],
+        _ => std::slice::from_ref(&list),
     };
-    for v in lists {
+    for &v in lists {
         if ssa.repr[v.index()].stride() > 1
-            && let Some((at, n)) = array(ssa, v)
+            && let Ok(at) = ssa.code.binary_search_by_key(&v, |c| c.0)
+            && let Inst::Host(Host::Array | Host::ArrayOver, args) = ssa.code[at].1
         {
-            ssa.code[at].1 = Inst::Host(Host::RoomyArray, ssa.arguments([n]));
+            let n = args.range().start;
+            ssa.code[at].1 = Inst::Host(Host::RoomyArray, Args::new(n..n + 1));
         }
     }
 }
@@ -359,10 +354,7 @@ impl Program {
         }
         self.bound(id, ssa);
         let counted = ssa.repr.iter().copied().any(Repr::counted);
-        if counted {
-            self.borrow_parameters(id, ssa);
-            self.overwrites.check(ssa, &self.loans);
-        }
+        let records = counted && self.plan_storage(id, ssa);
         let owned = counted && (self.loans.given || ssa.repr.iter().copied().any(Repr::counted));
         if owned {
             self.plan.clear();
@@ -375,10 +367,10 @@ impl Program {
             }
             self.reuse(ssa);
             self.rebuild(ssa);
-            self.renewal.run(ssa);
+            self.renewal.run(ssa, records);
         }
         self.renewal.destinations(ssa);
-        if owned {
+        if owned && records {
             if storage {
                 self.renewal.offer(id, ssa);
             }
@@ -424,8 +416,8 @@ impl Program {
         &mut self.borrowed[id]
     }
 
-    /// Choose storage for new lists and note what this function might borrow.
-    fn storage(&mut self, id: usize, ssa: &mut Ssa) -> Candidates {
+    /// Choose list storage and loans. Return whether any instruction builds a record.
+    fn plan_storage(&mut self, id: usize, ssa: &mut Ssa) -> bool {
         let result = self.prepended.contains(&FunId::new(id));
         let mut loans = Candidates::default();
         for b in 0..ssa.blocks.len() {
@@ -451,14 +443,15 @@ impl Program {
                 room_before(ssa, list);
             }
         }
-        loans
+        self.borrow_parameters(id, ssa, &loans);
+        self.overwrites.check(ssa, &self.loans);
+        loans.made != 0
     }
 
     /// Choose the parameters that this function borrows, unless a caller has
     /// already transferred its arguments.
-    fn borrow_parameters(&mut self, id: usize, ssa: &mut Ssa) {
-        let candidates = self.storage(id, ssa);
-        let (reader, mut mask) = self.loans.find(id, ssa, &self.borrowed, &candidates);
+    fn borrow_parameters(&mut self, id: usize, ssa: &mut Ssa, candidates: &Candidates) {
+        let (reader, mut mask) = self.loans.find(id, ssa, &self.borrowed, candidates);
         if self.mask(id).is_some() || ssa.arity() > 64 {
             return;
         }

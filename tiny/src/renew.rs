@@ -118,7 +118,11 @@ impl Renewal {
         }
     }
 
-    pub(crate) fn run(&mut self, ssa: &mut Ssa) {
+    pub(crate) fn run(&mut self, ssa: &mut Ssa, records: bool) {
+        // Either this function or one it calls has to fill the memory.
+        if !records && self.accepts.is_empty() {
+            return;
+        }
         self.loads.clear();
         for i in 0..ssa.blocks.len() {
             for at in ssa.blocks[i].range() {
