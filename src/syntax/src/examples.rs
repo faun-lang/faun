@@ -152,7 +152,7 @@ mod tests {
     /// The name of the definition that each example belongs to, as a caller
     /// writes it.
     fn named(source: &str) -> Vec<String> {
-        let module = crate::parse(source).unwrap_or_else(|error| panic!("{error}"));
+        let module = crate::parse(source).unwrap_or_else(|error| panic!("{error:?}"));
         let examples = examples(&module.items, &module.tree, source);
         examples
             .iter()

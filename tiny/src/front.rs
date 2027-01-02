@@ -307,16 +307,7 @@ pub(super) fn check(
     files: &[Index<'_>],
     emitter: &mut dyn Emitter,
 ) -> (Result<Vec<u32>, Diagnostic>, Retry) {
-    let file = super::modules::entry(files);
-    let entry = file.names.get("main!");
-    let entry = entry.filter(|id| id.index().wrapping_sub(file.base) < file.defs.len());
-    let start = match (&file.tests, entry) {
-        (None, Some(&entry)) => Some(entry),
-        (None, None) => None,
-        // The last built-in definition stands for the function that runs them.
-        (Some(_), _) => DefId::new(files[0].defs.len() - 1),
-    };
-    let Some(start) = start else {
+    let Some(start) = start(files) else {
         return (Err("missing main!".into()), Retry::default());
     };
     // The process ends soon and frees all of this at once.
@@ -356,6 +347,17 @@ pub(super) fn check(
         errors: p.valued != valued,
     };
     (Ok(heads), retry)
+}
+
+/// The function where the program starts.
+fn start(files: &[Index<'_>]) -> Option<DefId> {
+    let file = super::modules::entry(files);
+    if file.tests.is_some() {
+        // The last built-in definition stands for the function that runs them.
+        return DefId::new(files[0].defs.len() - 1);
+    }
+    let entry = file.names.get("main!").copied();
+    entry.filter(|id| id.index().wrapping_sub(file.base) < file.defs.len())
 }
 
 fn types(files: &[Index<'_>]) -> Types {
@@ -527,11 +529,8 @@ impl<'a, 's> Front<'a, 's> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.pack_records();
-        if self.tests.is_some() {
-            self.register(0, entry, &[])?;
-        } else {
-            self.instance(entry, &mut [Arg::Data(HOST)])?;
-        }
+        let host = &mut [Arg::Data(HOST)][..usize::from(self.tests.is_none())];
+        self.instance(entry, host)?;
         let mut next = 0;
         let mut id = 0;
         while next < self.instances.len() {

@@ -1248,8 +1248,15 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// Export the types of empty values such as `[]`.
-    fn project_empties(&self, file: usize, empties: &[(u32, T)], all: &mut Signatures) {
+    /// Export the types of the literals in a file and those of empty values such as `[]`.
+    fn export_values(
+        &self,
+        file: usize,
+        [literals, empties]: [&[(u32, T)]; 2],
+        variables: &[T],
+        all: &mut Signatures,
+    ) {
+        all.numbers.extend(self.numbers(file, literals, variables));
         for &(at, t) in empties {
             let mut projection = self.projection(file, true);
             let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
@@ -1273,9 +1280,18 @@ impl<'a> Infer<'a> {
         projection.whole(ty, def.name.ends_with('!'), &def.scheme.constraints)
     }
 
+    /// The types of the literals and the empty values in expectations, when requested.
+    fn export_expected(&self, numbers: bool) -> Signatures {
+        let mut all = Signatures::default();
+        for (file, literals, empties) in self.expected.iter().filter(|_| numbers) {
+            self.export_values(*file, [literals, empties], &[], &mut all);
+        }
+        all
+    }
+
     /// Export each scheme and, when requested, the types of its literals.
     fn export(&self, numbers: bool) -> Signatures {
-        let mut all = Signatures::default();
+        let mut all = self.export_expected(numbers);
         for &id in &self.order {
             let (def, (index, at)) = (&self.defs[id], self.indexed(id));
             let key = index.base + at;
@@ -1309,14 +1325,9 @@ impl<'a> Infer<'a> {
                 all.varied.push((def.file, at));
             }
             if numbers {
-                let found = self.numbers(def.file, &def.literals, &projection.variables);
-                all.numbers.extend(found);
-                self.project_empties(def.file, &def.empties, &mut all);
+                let found = [&def.literals[..], &def.empties];
+                self.export_values(def.file, found, &projection.variables, &mut all);
             }
-        }
-        for (file, literals, empties) in self.expected.iter().filter(|_| numbers) {
-            all.numbers.extend(self.numbers(*file, literals, &[]));
-            self.project_empties(*file, empties, &mut all);
         }
         all.types.sort_unstable();
         all.types.dedup();

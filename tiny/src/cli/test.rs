@@ -1,7 +1,11 @@
 //! Runs the expectations of a package, then the false ones again for the values of their
 //! parts.
-use super::{Result, Unwritten, image, print, report, report_error};
-use crate::{Diagnostic, Target, modules::Package};
+use super::{Result, Unwritten, image, print, report, report_error, warn};
+use crate::{
+    Diagnostic, Target,
+    index::Trace,
+    modules::{Package, Tests},
+};
 use faun_diagnostics::{Failure, colors, commands};
 use faun_syntax::highlight::highlight;
 use std::{io, path::Path, process::ExitCode};
@@ -11,10 +15,13 @@ use std::{io, path::Path, process::ExitCode};
 const ALONE: usize = 50;
 
 pub(super) fn run(
-    package: &mut Package<'_>,
+    mut package: Package<'_>,
     target: &dyn Target,
     source: &Path,
 ) -> Result<ExitCode> {
+    package.trace = Trace::Values;
+    package.tests = Some(Tests::All);
+    warn(&package);
     if !package.has_expectations() {
         package.check(|| Unwritten)?;
         return print(format_args!("{}\n", commands::no_expectations()));
@@ -24,7 +31,7 @@ pub(super) fn run(
     let failed = written.iter().enumerate().filter(|r| *r.1 == b'-');
     let failed: Vec<_> = failed.map(|r| r.0).collect();
     if !failed.is_empty() {
-        show(package, target, source, &failed)?;
+        show(&package, target, source, &failed)?;
     }
     if !status.success() {
         let running = package.expectation(written.len());

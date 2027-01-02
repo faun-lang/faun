@@ -15,7 +15,7 @@ impl Front<'_, '_> {
         for &def in self.tests? {
             let (holds, t) = self.invoke_values(def, &[])?;
             self.types.unify(t, BOOL)?;
-            let [yes, no] = [b'+', b'-'].map(|b| self.ssa.literal([i64::from(b)], TEXT));
+            let [yes, no] = (*b"+-").map(|b| self.ssa.literal([i64::from(b)], TEXT));
             let text = self.ssa.select(holds, yes, no, TEXT);
             self.ssa.host(Host::WriteBytes, &[text], U64);
             self.flush();
@@ -36,21 +36,7 @@ impl Front<'_, '_> {
         } else {
             ""
         };
-        // The expression is where the call is, for what depends on its type.
-        let start = self.frame.tokens[self.frame.at].start;
-        if self.place.0 == call {
-            self.place.0 = start;
-        }
-        if let Some(place) = &mut self.place_errors
-            && place.0 == call
-        {
-            place.0 = start;
-        }
-        if let Some(compared) = &mut self.compared
-            && compared.0 == call
-        {
-            compared.0 = start;
-        }
+        self.move_places(call);
         let locals = self.locals.len();
         let value = self.expr(next)?;
         self.locals.truncate(locals);
@@ -70,6 +56,25 @@ impl Front<'_, '_> {
             self.write_part(number, right)?;
         }
         Some(value)
+    }
+
+    /// What depends on the type of an expression looks for it by its place. Here that
+    /// is where `call` was.
+    const fn move_places(&mut self, call: u32) {
+        let start = self.frame.tokens[self.frame.at].start;
+        if self.place.0 == call {
+            self.place.0 = start;
+        }
+        if let Some(place) = &mut self.place_errors
+            && place.0 == call
+        {
+            place.0 = start;
+        }
+        if let Some(compared) = &mut self.compared
+            && compared.0 == call
+        {
+            compared.0 = start;
+        }
     }
 
     fn write_part(&mut self, number: &str, value: Value) -> Option<()> {

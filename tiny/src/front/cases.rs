@@ -1992,17 +1992,19 @@ impl<'a> Front<'a, '_> {
                 && !self.tried_effect(start)
             {
                 self.types.unify(value.1, TUPLES)?;
-            } else if !self.effects() {
+            } else if !self.effects() && !self.calls_dbg(start) {
                 let line = &self.frame.tokens[start..self.frame.at];
-                if line[1].kind == CallParen && line[0].text(self.frame.file.source) == "dbg" {
-                    continue;
-                }
                 let branch = line[0].kind == KwIf || line.iter().any(|t| t.kind == KwIs);
                 if !branch || self.types.root(value.1) != TUPLES {
                     return Some(value);
                 }
             }
         }
+    }
+
+    fn calls_dbg(&self, line: usize) -> bool {
+        let tokens = &self.frame.tokens[line..];
+        tokens[1].kind == CallParen && tokens[0].text(self.frame.file.source) == "dbg"
     }
 
     /// `decided`, without a call for the many expressions that can't fail.

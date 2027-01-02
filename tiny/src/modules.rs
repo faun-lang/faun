@@ -151,6 +151,24 @@ pub(super) fn load<'a>(
     load_from(target, root.into(), text.into(), read)
 }
 
+/// What a name in `scope` means, or a member of the type `ty`.
+fn named(scopes: &[Index<'_>], scope: &Index<'_>, ty: Option<&str>, name: &str) -> Option<Named> {
+    let function = |def: &DefId| scopes.iter().any(|f| f.is_function(*def));
+    if let Some(ty) = ty {
+        let mut types = scopes
+            .iter()
+            .flat_map(|f| &f.methods)
+            .filter(|m| m.name == ty);
+        let constant = types.any(|m| m.names.get(name).is_some_and(|def| !function(def)));
+        let built_in = lookup(ty, name).is_some_and(|entry| entry.arity == 0);
+        return (!constant && !built_in).then_some(Named::Function);
+    }
+    if scope.names.get(name).is_some_and(function) {
+        return Some(Named::Function);
+    }
+    scope.only_constructor(name).then_some(Named::Constructor)
+}
+
 /// Load a program whose other files come from `read`.
 fn load_from<'a>(
     target: &str,
@@ -285,21 +303,7 @@ impl<'a> Package<'a> {
             let (module, clauses) = self.parsed(id);
             let examples = examples(&module.items, &module.tree, source);
             let file = self::source(&self.paths[id], source);
-            let names = |ty: Option<&str>, name: &str| {
-                let function = |def: &DefId| scopes.iter().any(|f| f.is_function(*def));
-                if let Some(ty) = ty {
-                    let mut types = scopes.iter().flat_map(|f| &f.methods);
-                    let constant = types.any(|m| {
-                        m.name == ty && m.names.get(name).is_some_and(|def| !function(def))
-                    });
-                    let built_in = lookup(ty, name).is_some_and(|entry| entry.arity == 0);
-                    return (!constant && !built_in).then_some(Named::Function);
-                }
-                if scope.names.get(name).is_some_and(function) {
-                    return Some(Named::Function);
-                }
-                scope.only_constructor(name).then_some(Named::Constructor)
-            };
+            let names = |ty: Option<&str>, name: &str| named(&scopes, scope, ty, name);
             let mut rewriter = Rewriter::new(source, &module.tree, names, &mut plan);
             for &number in of_file {
                 let start = all[number].1;
@@ -317,26 +321,28 @@ impl<'a> Package<'a> {
             }
             changed.insert(self.paths[id].clone(), rewriter.finish());
         }
-        let text = |path: &Path| {
-            let own = self.paths.iter().position(|p| p == path);
-            let own = own.map(|id| self.files[id].source.to_string());
-            changed
-                .get(path)
-                .cloned()
-                .or(own)
-                .ok_or_else(|| path.display().to_string())
-        };
-        let root = self.paths.last().ok_or("no files")?;
-        let package = load_from(self.target.name, root.clone(), text(root)?.into(), text);
+        let package = self.load_changed(&changed).map(|package| Package {
+            trace: Trace::Parts,
+            tests: Some(Tests::Only(numbers.to_vec())),
+            ..package
+        });
         Ok(Explained {
             failures,
             plan,
-            package: package.map(|package| Package {
-                trace: Trace::Parts,
-                tests: Some(Tests::Only(numbers.to_vec())),
-                ..package
-            }),
+            package,
         })
+    }
+
+    /// Load the package again with other text for some of its files.
+    fn load_changed(&self, changed: &FxHashMap<PathBuf, String>) -> Result<Package<'static>> {
+        let text = |path: &Path| {
+            let own = self.paths.iter().position(|p| p == path);
+            let own = own.map(|id| self.files[id].source.to_string());
+            let changed = changed.get(path).cloned();
+            changed.or(own).ok_or_else(|| path.display().to_string())
+        };
+        let root = self.paths.last().ok_or("no files")?;
+        load_from(self.target.name, root.clone(), text(root)?.into(), text)
     }
 
     /// Refuse a program that needs a part of the library for another target.

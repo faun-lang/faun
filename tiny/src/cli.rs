@@ -6,7 +6,7 @@ mod test;
 use crate::{
     Diagnostic, Emitter, FunId, Ssa, Target,
     index::Trace,
-    modules::{self, Tests},
+    modules::{self, Package},
 };
 use args::{Command, Invocation};
 use faun_diagnostics::colors;
@@ -58,23 +58,17 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
     let (source, text) = read(source)?;
     let read = start.elapsed();
     let mut package = modules::load(target.name(), &source, &text)?;
-    if matches!(command, Command::Run | Command::Test) {
+    if command == Command::Test {
+        return test::run(package, target, &source);
+    }
+    if command == Command::Run {
         package.trace = Trace::Values;
     }
-    if command == Command::Test {
-        package.tests = Some(Tests::All);
-    }
-    for warning in package.debug_warnings() {
-        report_error(&warning);
-        report("\n");
-    }
+    warn(&package);
     let loaded = start.elapsed();
     if command == Command::Check {
         package.check(|| Unwritten)?;
         return print(format_args!("checked {}\n", source.display()));
-    }
-    if command == Command::Test {
-        return test::run(&mut package, target, &source);
     }
     let mut emitter = package.compile(target)?;
     let compiled = start.elapsed();
@@ -89,6 +83,13 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
         report_times([read, loaded, compiled, finished, start.elapsed()]);
     }
     print(format_args!("wrote {}\n", output.display()))
+}
+
+fn warn(package: &Package<'_>) {
+    for warning in package.debug_warnings() {
+        report_error(&warning);
+        report("\n");
+    }
 }
 
 /// Prints how long each stage took, from the times at which they ended.

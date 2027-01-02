@@ -62,18 +62,7 @@ impl Plan {
     /// Adds what the program wrote to the failures.
     pub(crate) fn read(&self, written: &str, failures: &mut [Failure]) {
         let mut ran = vec![false; self.branches.len()];
-        let records = written
-            .split(END)
-            .filter_map(|r| Some(r.rsplit_once(START)?.1));
-        let mut records = records.map(|record| {
-            let end = record.find([':', '!']).unwrap_or(record.len());
-            let (number, text) = record.split_at(end);
-            let seen = text.strip_prefix(':').map_or_else(
-                || Seen::Unshown(text.trim_start_matches('!').to_owned()),
-                |value| Seen::Value(value.to_owned()),
-            );
-            (number.parse::<usize>().ok(), seen)
-        });
+        let mut records = records(written);
         while let Some((number, seen)) = records.next() {
             let Some(mark) = number.and_then(|n| self.marks.get(n)) else {
                 continue;
@@ -110,7 +99,12 @@ impl Plan {
                 Shown::Nothing => {}
             }
         }
-        for (branch, _) in self.branches.iter().zip(&ran).filter(|b| !b.1) {
+        self.skipped(&ran, failures);
+    }
+
+    /// Mark the code that didn't run in a branch that did.
+    fn skipped(&self, ran: &[bool], failures: &mut [Failure]) {
+        for (branch, _) in self.branches.iter().zip(ran).filter(|b| !b.1) {
             if let Some(span) = branch.span
                 && ran[branch.outer]
             {
@@ -118,6 +112,21 @@ impl Plan {
             }
         }
     }
+}
+
+/// The number of each mark that the program wrote, and what came with it.
+fn records(written: &str) -> impl Iterator<Item = (Option<usize>, Seen)> {
+    let records = written.split(END);
+    let records = records.filter_map(|r| Some(r.rsplit_once(START)?.1));
+    records.map(|record| {
+        let end = record.find([':', '!']).unwrap_or(record.len());
+        let (number, text) = record.split_at(end);
+        let seen = text.strip_prefix(':').map_or_else(
+            || Seen::Unshown(text.trim_start_matches('!').to_owned()),
+            |value| Seen::Value(value.to_owned()),
+        );
+        (number.parse().ok(), seen)
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,6 +228,7 @@ impl<'a, F: Fn(Option<&str>, &str) -> Option<Named>> Rewriter<'a, F> {
 
     /// `decides` says whether the value is the expectation's result, or an operand of
     /// `&` or `|` in it.
+    #[expect(clippy::too_many_lines, reason = "Each expression has one arm.")]
     fn value(&mut self, id: ExprId, show: Show, decides: bool) {
         let tree = self.tree;
         let Expr { span, kind } = tree[id];
@@ -389,8 +399,10 @@ impl<'a, F: Fn(Option<&str>, &str) -> Option<Named>> Rewriter<'a, F> {
         let id = self.tree.bare(id);
         let Expr { span, kind } = self.tree[id];
         let data = match kind {
-            ExprKind::List(..) | ExprKind::Tuple(_) => true,
-            ExprKind::Record(_) | ExprKind::Update(..) => true,
+            ExprKind::List(..)
+            | ExprKind::Tuple(_)
+            | ExprKind::Record(_)
+            | ExprKind::Update(..) => true,
             ExprKind::Call(head, _) => self.is_constructor(head),
             ExprKind::Method { receiver, name, .. } => {
                 self.is_type(receiver) && name.is_capitalised(self.source)
@@ -532,8 +544,7 @@ impl<'a, F: Fn(Option<&str>, &str) -> Option<Named>> Rewriter<'a, F> {
 
     fn is_constructor(&self, id: ExprId) -> bool {
         match self.tree[self.tree.bare(id)].kind {
-            ExprKind::Name(name) => name.is_capitalised(self.source),
-            ExprKind::Member(_, name) => name.is_capitalised(self.source),
+            ExprKind::Name(name) | ExprKind::Member(_, name) => name.is_capitalised(self.source),
             _ => false,
         }
     }
