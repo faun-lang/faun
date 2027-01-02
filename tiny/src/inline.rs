@@ -32,8 +32,8 @@ use unpack::{Shape, Shapes, Source};
 const SMALL: usize = 14;
 /// The most work to copy to a single caller that runs it once.
 const LARGE: usize = 100;
-/// The same when the call repeats and the body makes calls of its own. Such a body
-/// saves registers for them each time it runs.
+/// The same when the call repeats, and the body makes calls of its own or several
+/// edits. Each run would save registers for those calls.
 const SINGLE: usize = 220;
 /// The most work in all the copies of a body whose calls repeat.
 const COPY_LIMIT: usize = 2 * LARGE;
@@ -767,6 +767,8 @@ impl Function {
         match once + repeated {
             // A chain of edits can share the caller's check for a private list.
             1 if (repeated == 1 && calls > 1) || edits > 1 => SINGLE,
+            // The body only moves, and loses the call.
+            1 if repeated == 1 => usize::MAX,
             1 => LARGE,
             0 => SMALL,
             _ if f.straight_line(repeated) => LARGE,
@@ -780,7 +782,11 @@ impl Function {
     /// Choose where to copy this body and whether any call still needs it.
     /// A root or a function already called in a cycle must stay.
     fn keep(&mut self, f: Body<'_>, id: usize, fixed: bool, sizes: &[sizes::Size]) -> bool {
-        if self.constant || self.framed || f.code.len() > 2 * SINGLE || f.counts() {
+        if self.constant || self.framed || f.counts() {
+            return true;
+        }
+        // Copies can add up to many instructions even if they cost nothing.
+        if self.sites != [0, 1] && f.code.len() > 2 * SINGLE {
             return true;
         }
         let single = self.sites[0] + self.sites[1] == 1;
