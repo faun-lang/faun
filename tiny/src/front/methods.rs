@@ -2,8 +2,8 @@
 use super::{Arg, DefId, Front, Value, parse::operator};
 use crate::{
     check::{
-        BOOL, BYTES, END_RECORD, F64, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16, U32, U64,
-        integer, scalar,
+        BOOL, BYTES, END_RECORD, F64, FAILED, INT, NAT, NUM, RECORD, TEXT, TRY_NAT, Ty, U8, U16,
+        U32, U64, integer, scalar,
     },
     ssa::{Bin, Host, Inst, Val},
     standard::{Entry, Op, ty},
@@ -207,6 +207,17 @@ impl Front<'_, '_> {
         if op == Op::Hex {
             return Some((self.ssa.host(Host::HexText, &[value], TEXT), TEXT));
         }
+        if matches!(op, Op::DecodeUtf8 | Op::IsUtf8) {
+            let test = self.ssa.host(Host::IsUtf8, &[value], BOOL);
+            if op == Op::IsUtf8 {
+                return Some((test, BOOL));
+            }
+            let yes = self.ssa.start();
+            let found = self.succeed((value, TEXT), FAILED)?;
+            let no = self.ssa.start();
+            let error = self.known_error("NotUtf8");
+            return self.join(test, (yes, found), (no, error));
+        }
         if self.peek_method(ty::RESULT) != Some(Op::OkOr) {
             let def = self.library_def(crate::standard::lookup(ty::STR, "from_ascii")?)?;
             return self.invoke_values(def, &[(value, BYTES)]);
@@ -286,7 +297,7 @@ impl Front<'_, '_> {
 
     fn convert(&mut self, op: Op, tag: &str, (v, t): Value, next: u16) -> Option<Value> {
         Some(match op {
-            Op::Hex | Op::FromAscii => self.decode(op, v, t, next)?,
+            Op::Hex | Op::FromAscii | Op::DecodeUtf8 | Op::IsUtf8 => self.decode(op, v, t, next)?,
             Op::Wrap => self.wrap((v, t), self.frame.file.scalar(tag)?)?,
             Op::Sqrt | Op::ToNat => {
                 let word = self.frame.file.scalar(tag)?;

@@ -989,6 +989,7 @@ routines! {
     Fresh,
     SetWord(LIST, INDEX, ITEM) -> LIST,
     FromAscii(BYTES, TEXT) -> TEXT,
+    IsUtf8(BYTES) -> BOOL,
     NumberText(INT, BOOL) -> TEXT,
     AppendNumber(TEXT, INT, BOOL) -> TEXT,
     FixedText(F64, INDEX) -> TEXT,

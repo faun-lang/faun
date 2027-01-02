@@ -470,6 +470,12 @@ interpolations. Fixed precision takes a literal from 0 through 255.
 `host.run!` appends a newline. Direct host calls can print text and
 write a list of bytes to standard output or standard error.
 
+[Decoding bytes](tests/programs/text/decode_utf8.fn) uses the same UTF-8
+check as reading a line. The compiler recognizes the library clauses for
+`Str.is_utf8` and `Str.from_utf8`, including the bounds on continuation
+bytes. A successful conversion keeps the bytes it checked. The other
+branch gives `Error(NotUtf8)`.
+
 The other fields of `Host`, such as `host.files` and `host.listeners`, have
 their code in the library for [Linux](../library/targets/x86_64-linux) and
 [macOS](../library/targets/aarch64-macos). The build script packs each target's

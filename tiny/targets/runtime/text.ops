@@ -528,6 +528,10 @@ fn valid_utf8(at, end) {
     }
 }
 
+fn is_utf8(text) {
+    return valid_utf8(text + 8, text + 8 + load(text));
+}
+
 fn utf8(text) {
     if valid_utf8(text + 8, text + 8 + load(text)) { return text; }
     discard(text);

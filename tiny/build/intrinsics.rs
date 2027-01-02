@@ -235,6 +235,23 @@ const RULES: &[(&str, &str, Option<&str>, &str)] = &[
     ("U8", "", Some("ShiftLeft"), "f(U8(a),n) if n<8 then r_wrap_byte(a*2.r_pow(n)); f(_,_) -> U8(0)"),
     ("U8", "", Some("ShiftRight"), "f(U8(a),n) if n<8 then U8(a/2.r_pow(n)); f(_,_) -> U8(0)"),
     ("Str", "utf8", Some("ToUtf8"), "f(Str(x)) -> x"),
+    ("List", "drop_while", None, "f([x,*t],p) if p(x) then f(t,p); f(x,_) -> x"),
+    ("str", "between", None, "f(x,l,h) -> x.r_byte()>=l & x.r_byte()<=h"),
+    ("str", "validate", None, "f([],0,_,_) -> True;
+        f([0x00..0x7f,*t],0,_,_) -> f(t.r_drop_while(|x| x<0x80),0,128,191);
+        f([0xc2..0xdf,*t],0,_,_) -> f(t,1,128,191);
+        f([0xe0,*t],0,_,_) -> f(t,2,160,191);
+        f([0xe1..0xec,*t],0,_,_) -> f(t,2,128,191);
+        f([0xed,*t],0,_,_) -> f(t,2,128,159);
+        f([0xee..0xef,*t],0,_,_) -> f(t,2,128,191);
+        f([0xf0,*t],0,_,_) -> f(t,3,144,191);
+        f([0xf1..0xf3,*t],0,_,_) -> f(t,3,128,191);
+        f([0xf4,*t],0,_,_) -> f(t,3,128,143);
+        f([x,*t],Succ(n),l,h) if r_between(x,l,h) then f(t,n,128,191);
+        f(_,_,_,_) -> False"),
+    ("Str", "is_ascii", None, "f(x) -> x.r_all(|y| y.r_byte() < 128)"),
+    ("Str", "", Some("IsUtf8"), "f(x) -> r_validate(x,0,128,191)"),
+    ("Str", "", Some("DecodeUtf8"), "f(x) if Str.r_is_ascii(x) then Ok(Str(x)); f(x) -> if r_validate(x,0,128,191) then Ok(Str(x)) else Error(NotUtf8)"),
     ("Str", "ascii", Some("FromAscii"), "f(x) if x.r_all(|y| y.r_byte() < 128) then Ok(Str(x)) else Error(NotAscii)"),
     ("str", "hex_digit", None, r#"f(x) -> "0123456789abcdef".r_utf8().r_get(x.r_byte()).r_default(0)"#),
     ("Str", "", Some("Hex"), "f(x) -> Str(x.r_flat_map(|b| [r_hex_digit(b/16),r_hex_digit(b%16)]))"),
