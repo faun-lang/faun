@@ -305,6 +305,15 @@ impl Code {
         let (a, b) = (self.homes.loc(left), self.homes.loc(right));
         let mut tests = [0; 2];
         match op {
+            // The same factor times four tests the product and the operand at once.
+            Bin::Mul
+                if let (Loc::Reg(_) | Loc::Slot(_), Loc::Num(n @ 2..0x2000_0000)) = (a, b)
+                    && self.homes.ty(result).exact() =>
+            {
+                tests[0] = self.back(Some(OVERFLOW));
+                self.put((4 * n).to_le_bytes());
+                self.op(0x69, R14, self.rm(a)); // imul r14,a,4*n
+            }
             Bin::Mul => {
                 if self.homes.ty(result).exact() {
                     tests[0] = self.check_register(reg);
