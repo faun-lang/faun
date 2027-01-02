@@ -95,7 +95,9 @@ impl Code {
         };
         // A bound can depend on the branch, so use those that always hold.
         let small = |v: Val| !self.homes.ty(v).number() || f.ranges[v.index()].small();
-        !matches!(op, Bin::Mul | Bin::Div | Bin::Rem)
+        // A three-way comparison can be the next field of a lexicographic
+        // order. Only compare it when the previous fields agree.
+        !matches!(op, Bin::Mul | Bin::Div | Bin::Rem | Bin::Order)
             && [v, a, b]
                 .iter()
                 .all(|&v| !self.homes.double(v) && !self.homes.vector(v) && small(v))
