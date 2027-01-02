@@ -594,6 +594,18 @@ impl Lengths {
         }
     }
 
+    fn jump(&mut self, f: Body<'_>, base: usize, to: usize, args: Args) {
+        for (p, &x) in f.blocks[to].params().zip(f.args(args)) {
+            if f.repr[p.index()].number() {
+                self.argument(f, base, p + base, x);
+            } else if f.repr[p.index()].pointer() {
+                self.sources.push((p + base, Source::Value(x + base)));
+            } else {
+                self.sizes[base + p.index()] = Size::of_type(f.repr[p.index()]);
+            }
+        }
+    }
+
     fn function(&mut self, fs: &Functions, id: usize, body: usize) {
         let f = fs.all.get(body);
         let [base, _, code, ..] = fs.all.start(body);
@@ -611,15 +623,7 @@ impl Lengths {
             end.each_target(|to| Incoming::edge(&mut self.incoming, index, to.index()));
             match end {
                 End::Jump(to, args) if index >= skip => {
-                    for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
-                        if f.repr[p.index()].number() {
-                            self.argument(f, base, p + base, x);
-                        } else if f.repr[p.index()].pointer() {
-                            self.sources.push((p + base, Source::Value(x + base)));
-                        } else {
-                            self.sizes[base + p.index()] = Size::of_type(f.repr[p.index()]);
-                        }
-                    }
+                    self.jump(f, base, to.index(), args);
                 }
                 End::Branch(..) => {
                     if let Some((_, a, b, ..)) = block.test(f.code) {
