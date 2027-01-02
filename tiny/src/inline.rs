@@ -190,6 +190,23 @@ impl<'a> Body<'a> {
                     .any(|c| matches!(c.1, Inst::Host(Host::Private, _))))
     }
 
+    /// A caller can test a result or read a fresh record's fields directly.
+    /// In that case the empty jumps passing them on can disappear too.
+    fn passes_fields(self, excess: usize) -> bool {
+        let Some(result) = self.result().filter(|r| r.is_record()) else {
+            return false;
+        };
+        let fresh = matches!(self.code.last(), Some((v, Inst::Record(_))) if Some(*v) == self.final_value());
+        (result.can_fail() || fresh)
+            && excess <= self.blocks.len()
+            && self
+                .blocks
+                .iter()
+                .filter(|b| b.code.is_empty() && matches!(b.end, End::Jump(..)))
+                .count()
+                >= excess
+    }
+
     fn arity(&self) -> usize {
         self.blocks[0].params.len()
     }
@@ -542,8 +559,9 @@ impl Functions {
                     return;
                 }
                 let body = self.all.get(wide(f.body));
-                self.callees(body, repr, &mut known);
-                let new = self.shapes.agree(body, id, layout, &known);
+                let new = self
+                    .shapes
+                    .agree(body, id, layout, repr, &self.table, &mut known);
                 if sure && new != layout {
                     return;
                 }
@@ -558,23 +576,6 @@ impl Functions {
         {
             for (id, _) in known.iter().filter(|k| k.1 == Shape::Open) {
                 self.table[*id].result = Some(fields);
-            }
-        }
-    }
-
-    /// Add the functions that return this type and the shapes of their results.
-    fn callees(&self, body: Body<'_>, repr: Repr, known: &mut Vec<(usize, Shape)>) {
-        for (v, inst) in body.code {
-            if let Inst::Call(to, _) = *inst
-                && body.repr[v.index()] == repr
-                && known.iter().all(|k| k.0 != to.index())
-            {
-                let f = self.table[to.index()];
-                let shape = match f.state {
-                    State::Done => self.shapes.result(f.signature),
-                    _ => Shape::Open,
-                };
-                known.push((to.index(), shape));
             }
         }
     }
@@ -808,7 +809,7 @@ impl Function {
         } else {
             self.most(f, calls, edits)
         };
-        if size <= limit {
+        if size <= limit || !called && f.passes_fields(size - limit) {
             self.state = State::Inline(None);
             return called;
         }
@@ -829,6 +830,8 @@ fn replaces(value: Repr, other: Repr) -> bool {
         || value.owned().optional() == other.owned()
         // What a result holds, after a test ruled out an error.
         || payload(value.ty()) == Some(other.ty())
+        // After the same test, a Nat also fits an Int without changing bits.
+        || value.number() && other == Repr::INT
 }
 
 /// Writes one function, with others copied into it.

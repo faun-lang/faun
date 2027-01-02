@@ -923,6 +923,12 @@ costs four, as much as a branch with two arms and a join. Reading a packed
 item costs one and writing it costs four, however many words it takes.
 A call to the function itself can become a jump and costs one.
 
+If a helper returns a record that it just made, its caller can often read
+the fields directly. A caller that tests a result can do the same with
+the record in `Ok`. In `word(input)?`, only success needs the new input.
+The estimate can leave out empty blocks that just pass values along.
+A recursive function still pays for every block.
+
 A function costing up to 14 is small and goes into every caller. A larger one
 goes where the copy removes enough to pay for the code it adds.
 
@@ -1403,7 +1409,15 @@ did. So the compiler first looks at every function whose result could become the
 of `value`. If all of them make their records themselves, they agree on the fields, and
 each returns those once its turn comes.
 
-The node of a tree stays a record, because another node usually stores it.
+For a result that can fail, the compiler follows the returned value back
+through jumps. In `(a, b) = check(parse(input))?`, the caller takes the result
+of `check` apart. If it makes a new pair from `a` and `b`, the result of
+`check` can have its own layout. In `return check(parse(input))`, the two
+functions need to agree.
+
+The node of a tree usually stays a record because another node stores it.
+Two pairs in `((x, y), z)` have the same number of fields too. The inner
+pair can come apart after a test of the outer result.
 
 ### Filling a field later
 

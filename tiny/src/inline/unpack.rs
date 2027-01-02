@@ -7,7 +7,7 @@
 //! A result that holds a record comes apart the same way. The status in front of
 //! the fields is the error, or zero.
 use super::{Body, Writer, replaces, results_after};
-use crate::check::{BOOL, END_RECORD, FAILED, INT, NOTHING, RECORD, Ty, payload};
+use crate::check::{BOOL, END_RECORD, FAILED, INT, NOTHING, PAIR, RECORD, TUPLES, Ty, payload};
 use crate::range::Range;
 use crate::ssa::{
     Args, Bin, Block, BlockId, End, FunId, Inst, REGISTER_ARGUMENTS, REGISTER_RESULTS, RESULTS,
@@ -233,6 +233,39 @@ impl Shapes {
         Args::new(from..self.signatures.len())
     }
 
+    /// A call in a parser can fail locally. Only a result passed on to
+    /// the return needs to agree on the fields that accompany success.
+    fn callees(
+        &mut self,
+        body: Body<'_>,
+        result: Val,
+        repr: Repr,
+        table: &[super::Function],
+        known: &mut Vec<(usize, Shape)>,
+    ) {
+        if repr.can_fail() {
+            self.uses.clear();
+            self.uses.resize(body.repr.len(), 0);
+            self.uses[result.index()] = RETURNED;
+            self.passed.clear();
+            self.propagate();
+        }
+        for (v, inst) in body.code {
+            if let Inst::Call(to, _) = *inst
+                && body.repr[v.index()] == repr
+                && (!repr.can_fail() || self.uses[v.index()] != 0)
+                && known.iter().all(|k| k.0 != to.index())
+            {
+                let f = table[to.index()];
+                let shape = match f.state {
+                    super::State::Done => self.result(f.signature),
+                    _ => Shape::Open,
+                };
+                known.push((to.index(), shape));
+            }
+        }
+    }
+
     /// Add what one function returns to a layout. `known` has the shapes of what
     /// its callees return, which is `Open` for those that will have this layout.
     pub(super) fn agree(
@@ -240,7 +273,9 @@ impl Shapes {
         f: Body<'_>,
         id: usize,
         layout: Shape,
-        known: &[(usize, Shape)],
+        repr: Repr,
+        table: &[super::Function],
+        known: &mut Vec<(usize, Shape)>,
     ) -> Shape {
         let End::Return(results) = f.blocks[f.blocks.len() - 1].end else {
             unreachable!("a function returns from its last block")
@@ -248,6 +283,7 @@ impl Shapes {
         let results = f.args(results);
         let first = Val::new(f.repr.len());
         self.moves(f);
+        self.callees(f, results[0], repr, table, known);
         self.reset(f, results.len());
         self.limit = REGISTER_RESULTS;
         self.values[first.index()] = layout;
@@ -448,8 +484,12 @@ impl Shapes {
         let status = usize::from(!record(repr(v)));
         let from = self.fields.len();
         match inst {
-            // Another node usually takes the node of a tree.
-            Inst::Record(args) if f.args(args).iter().all(|&x| repr(x) != repr(v)) => {
+            // A node often goes into another node of its tree. Two tuples
+            // can share a layout just because they have the same arity.
+            Inst::Record(args)
+                if (TUPLES..PAIR).contains(&repr(v).ty())
+                    || f.args(args).iter().all(|&x| repr(x) != repr(v)) =>
+            {
                 self.fields.push((STATUS, ERROR));
                 let fields = f.args(args)[status..].iter().enumerate();
                 self.fields
@@ -714,6 +754,11 @@ impl Shapes {
                 self.uses[p.index()] |= self.field(f.repr[p.index()].ty(), i, repr);
             }
         }
+        self.propagate();
+    }
+
+    /// Carry each use back to the values that can reach it.
+    fn propagate(&mut self) {
         let mut changed = true;
         while changed {
             changed = false;
