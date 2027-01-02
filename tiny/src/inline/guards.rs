@@ -11,75 +11,57 @@ impl Writer {
         if count < 3 {
             return false;
         }
-        self.answered();
-        self.starts.clear();
-        self.starts.resize(count, BlockId::default());
+        self.ssa.start_paths();
         self.names.clear();
         self.passed.clear();
-        let mut next = 0;
-        let mut code = 0;
+        let mut trim = false;
         for i in 0..count {
-            if i != 0 && self.starts[i].index() == 0 {
+            if self.ssa.unreached(i) {
+                trim = true;
                 continue;
             }
             if let End::Branch(_, yes, no) = self.ssa.blocks[i].end {
-                self.arm(i, yes.index(), true);
-                self.arm(i, no.index(), false);
+                if let Some(answer) = self.ssa.answer(i) {
+                    let to = if answer { yes } else { no };
+                    self.ssa.blocks[i].end = End::Jump(to, Args::default());
+                } else {
+                    self.arm(i, yes.index(), true);
+                    self.arm(i, no.index(), false);
+                }
             }
-            code = self.keep(i, next, code);
+            let mut end = self.ssa.blocks[i].end;
+            end.each_target(|to| self.ssa.edge(i, to.index()));
+        }
+        if trim {
+            self.compact_blocks();
+        }
+        trim
+    }
+
+    fn compact_blocks(&mut self) {
+        let f = &mut self.ssa;
+        self.starts.clear();
+        let (mut next, mut code) = (0, 0);
+        for i in 0..f.blocks.len() {
+            self.starts.push(BlockId::new(next));
+            if f.unreached(i) {
+                continue;
+            }
+            if i != next {
+                let end = code + f.blocks[i].range().len();
+                f.code.copy_within(f.blocks[i].range(), code);
+                f.blocks[i].code = narrow(code)..narrow(end);
+                f.blocks.swap(i, next);
+            }
+            code = f.blocks[next].range().end;
             next += 1;
         }
-        if next < count {
-            self.ssa.code.truncate(code);
-            self.ssa.blocks.truncate(next);
-            for b in &mut self.ssa.blocks {
-                b.end.each_target(|t| *t = self.starts[t.index()]);
-            }
+        f.code.truncate(code);
+        f.blocks.truncate(next);
+        for b in &mut f.blocks {
+            b.end.each_target(|t| *t = self.starts[t.index()]);
         }
         self.starts.clear();
-        next < count
-    }
-
-    /// Skip a test that an earlier one already answered. In `xs.get(i)`, then
-    /// some work, then `xs.set(i, x)`, the update then always happens, so the work
-    /// can take the item out of the list.
-    fn answered(&mut self) {
-        let ssa = &self.ssa;
-        let tests = ssa.blocks.iter().enumerate().filter_map(|(i, block)| {
-            let (op, a, b, ..) = block.test(&ssa.code)?;
-            (op == Bin::Lt).then_some((a, i, b))
-        });
-        self.tests.clear();
-        self.tests.extend(tests);
-        self.tests.sort_unstable();
-        for (i, &(x, block, bound)) in self.tests.iter().enumerate().skip(1) {
-            let mut before = self.tests[..i].iter().rev().take_while(|t| t.0 == x);
-            if let Some(&(_, first, _)) = before.find(|t| self.ssa.same_bound(t.2, bound))
-                && let Some(answer) = self.ssa.answer(first, block)
-                && let End::Branch(_, yes, no) = self.ssa.blocks[block].end
-            {
-                let to = if answer { yes } else { no };
-                self.ssa.blocks[block].end = End::Jump(to, Args::default());
-            }
-        }
-    }
-
-    fn keep(&mut self, i: usize, next: usize, code: usize) -> usize {
-        let f = &mut self.ssa;
-        let b = &mut f.blocks[i];
-        b.end.each_target(|t| {
-            if t.index() > i {
-                self.starts[t.index()] = BlockId::new(1);
-            }
-        });
-        self.starts[i] = BlockId::new(next);
-        if i != next {
-            let end = code + b.range().len();
-            f.code.copy_within(b.range(), code);
-            b.code = narrow(code)..narrow(end);
-            f.blocks.swap(i, next);
-        }
-        f.blocks[next].range().end
     }
 
     /// The arm has only this predecessor, so we know how the test went.
@@ -169,33 +151,17 @@ impl Ssa {
         }
     }
 
-    /// The answer to the test of one block on every path from it to another.
-    fn answer(&self, first: usize, second: usize) -> Option<bool> {
-        const YES: u8 = 1;
-        const NO: u8 = 2;
-        let End::Branch(_, yes, no) = self.blocks[first].end else {
+    /// The check in `xs.set(i, x)` can have been answered by `xs.get(i)`.
+    fn answer(&self, i: usize) -> Option<bool> {
+        let (Bin::Lt, index, bound, ..) = self.blocks[i].test(&self.code)? else {
             return None;
         };
-        // What the paths to each block say. Those around the first test say both.
-        let mut paths = vec![0; second + 1];
-        for (i, block) in self.blocks[..second].iter().enumerate() {
-            let here = if i <= first { YES | NO } else { paths[i] };
-            let mut end = block.end;
-            end.each_target(|to| {
-                if let Some(path) = paths.get_mut(to.index()) {
-                    *path |= match (i == first, *to == yes, *to == no) {
-                        (true, true, false) => YES,
-                        (true, false, true) => NO,
-                        _ => here,
-                    };
-                }
-            });
-        }
-        match paths[second] {
-            YES => Some(true),
-            NO => Some(false),
-            _ => None,
-        }
+        self.path(i).find_map(|(from, to)| {
+            let (Bin::Lt, x, y, yes, no) = self.blocks[from].test(&self.code)? else {
+                return None;
+            };
+            (yes != no && x == index && self.same_bound(y, bound)).then_some(yes.index() == to)
+        })
     }
 }
 

@@ -81,9 +81,8 @@ impl Ssa {
 
     /// Whether a test on the way to this block proves that `a` is at least `b`.
     #[must_use]
-    pub fn covers(&self, mut block: usize, mut a: Val, mut b: Val) -> bool {
-        while let Incoming::One(from) | Incoming::Loop(from) = self.incoming[block] {
-            let only = wide(from);
+    pub fn covers(&self, block: usize, mut a: Val, mut b: Val) -> bool {
+        for (only, block) in self.path(block) {
             let params = || self.blocks[block].params();
             let places = [a, b].map(|x| params().position(|p| p == x));
             if let End::Jump(_, args) = self.blocks[only].end {
@@ -99,7 +98,6 @@ impl Ssa {
             {
                 return true;
             }
-            block = only;
         }
         false
     }
@@ -165,8 +163,8 @@ impl Ssa {
     }
 }
 
-/// The first block that jumps forward here. Only a single predecessor
-/// gives the bounds of the values it passes. A loop can change them.
+/// The previous block on every path here, following only forward jumps.
+/// At a join this is where the paths last agreed.
 #[derive(Clone, Copy, Debug)]
 pub enum Incoming {
     None,
@@ -176,12 +174,52 @@ pub enum Incoming {
 }
 
 impl Incoming {
-    fn jump(&mut self, from: usize) {
-        *self = match *self {
-            Self::None => Self::One(narrow(from)),
-            Self::One(first) | Self::Join(first) => Self::Join(first),
-            Self::Loop(_) => unreachable!(),
-        };
+    fn parent(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::One(i) | Self::Loop(i) | Self::Join(i) => i,
+        }
+    }
+}
+
+impl Ssa {
+    pub(crate) fn start_paths(&mut self) {
+        self.incoming.clear();
+        self.incoming.resize(self.blocks.len(), Incoming::None);
+    }
+
+    /// Each parent has a smaller block number. Walk back from the later
+    /// block until the paths meet.
+    pub(crate) fn edge(&mut self, from: usize, to: usize) {
+        let old = self.incoming[to];
+        if from >= to {
+            if let Incoming::One(first) = old {
+                self.incoming[to] = Incoming::Loop(first);
+            }
+        } else if matches!(old, Incoming::None) {
+            self.incoming[to] = Incoming::One(narrow(from));
+        } else {
+            let (mut a, mut b) = (old.parent(), narrow(from));
+            while a != b {
+                (a, b) = (a.min(b), self.incoming[wide(a.max(b))].parent());
+            }
+            self.incoming[to] = Incoming::Join(a);
+        }
+    }
+
+    /// The edges taken on every path to this block.
+    pub(crate) fn path(&self, mut block: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        std::iter::from_fn(move || {
+            while block != 0 {
+                let to = block;
+                let edge = self.incoming[to];
+                block = wide(edge.parent());
+                if matches!(edge, Incoming::One(_) | Incoming::Loop(_)) {
+                    return Some((block, to));
+                }
+            }
+            None
+        })
     }
 }
 
@@ -202,10 +240,10 @@ impl Tests {
         if let Some(answer) = f.decides(all, from) {
             let to = if answer { yes } else { no };
             f.blocks[from].end = End::Jump(to, Args::default());
-            f.incoming[to.index()].jump(from);
+            f.edge(from, to.index());
         } else {
-            f.incoming[yes.index()].jump(from);
-            f.incoming[no.index()].jump(from);
+            f.edge(from, yes.index());
+            f.edge(from, no.index());
         }
     }
 
@@ -421,8 +459,7 @@ pub(crate) fn bound(
 ) -> Results {
     let mut all = parameters(f);
     f.tested.clear();
-    f.incoming.clear();
-    f.incoming.resize(f.blocks.len(), Incoming::None);
+    f.start_paths();
     for i in 0..f.blocks.len() {
         if f.unreached(i) {
             continue;
@@ -433,8 +470,8 @@ pub(crate) fn bound(
             Tests::branch(f, &all, i);
             continue;
         };
+        f.edge(i, to.index());
         if to.index() > i {
-            f.incoming[to.index()].jump(i);
             let target = &f.blocks[to.index()];
             let passed = target.params().zip(f.args(args).iter().copied());
             if matches!(target.end, End::Return(_))
@@ -448,9 +485,6 @@ pub(crate) fn bound(
                 passed.for_each(|(p, v)| pass(f, &mut all, p, v));
             }
         } else {
-            if let Incoming::One(from) = f.incoming[to.index()] {
-                f.incoming[to.index()] = Incoming::Loop(from);
-            }
             // What follows looks at other blocks of the loop too.
             tests.close(f, &mut all, i + 1, narrow(to.index()));
             if repeated(f, &mut all, to.index(), i, args) {

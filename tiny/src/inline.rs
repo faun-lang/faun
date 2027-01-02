@@ -848,8 +848,6 @@ struct Writer {
     /// What a jump or a call passes.
     passed: Vec<Val>,
     seen: Expressions,
-    /// Each test of a number against a bound, with its block.
-    tests: Vec<(Val, usize, Val)>,
     /// Field numbers and values in the constructors tracked by `bounds`.
     fields: Vec<(u32, Val)>,
     bounds: Vec<sizes::Size>,
