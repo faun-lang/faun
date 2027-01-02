@@ -259,14 +259,7 @@ impl Homes {
         self.frame = 0;
         self.arity = f.arity();
         self.wide.clear();
-        for i in 0..f.arity() {
-            let loc = argument(i, f.repr[i].float());
-            if let Some(r) = loc.register() {
-                self.values[i].hint = r;
-            } else {
-                self.values[i].loc = loc;
-            }
-        }
+        self.parameters(f);
         self.calls.clear();
         self.passed.clear();
         for (at, &(v, inst)) in f.code.iter().enumerate() {
@@ -286,6 +279,17 @@ impl Homes {
             }
         }
         self.find_loops(f);
+    }
+
+    fn parameters(&mut self, f: &Ssa) {
+        for i in 0..f.arity() {
+            let loc = argument(i, f.repr[i].float());
+            if let Some(r) = loc.register() {
+                self.values[i].hint = r;
+            } else {
+                self.values[i].loc = loc;
+            }
+        }
     }
 
     /// Find the loops and measure how many registers they need, walking backwards.
@@ -656,21 +660,15 @@ impl Homes {
         open & if ty.float() { DOUBLES } else { WORDS }
     }
 
-    fn take(&mut self, v: Val, near: u8) -> Loc {
+    /// A register available on both sides of each call, when possible.
+    /// Also report which registers to prefer if several are free.
+    fn across_calls(&self, v: Val, mut open: Mask) -> Option<(Mask, Mask)> {
         let Home {
-            hint,
-            ty,
-            inner,
-            reader,
-            ..
+            ty, inner, reader, ..
         } = self.values[v.index()];
-        let mut open = self.open(v, ty);
         let mut near_only = LOCAL;
         let mut fixed = false;
         let mut prefer = 0;
-        if open == 0 || self.outlives(v, open) || self.yields(v, open) {
-            return self.spill(v);
-        }
         // Avoid what the calls between the definition and this use change.
         for call in self.calls.iter().rev().take_while(|call| call.next > v) {
             near_only = 0;
@@ -686,7 +684,7 @@ impl Homes {
             // A parameter needed beyond the loop needn't be saved and
             // restored each time round if no inner loop reads it.
             if inner == 0 && call.at < wide(reader) && !ty.float() && safe & WORDS == 0 {
-                return self.spill(v);
+                return None;
             }
             if open & safe != 0 {
                 open &= safe;
@@ -694,7 +692,7 @@ impl Homes {
                 // The last register is also the one an instruction needs,
                 // such as RDX for division. Spill once instead of saving it twice.
                 if fixed {
-                    return self.spill(v);
+                    return None;
                 }
                 fixed = true;
             }
@@ -702,6 +700,18 @@ impl Homes {
         if open & prefer != 0 {
             open &= prefer;
         }
+        Some((open, near_only))
+    }
+
+    fn take(&mut self, v: Val, near: u8) -> Loc {
+        let Home { hint, ty, .. } = self.values[v.index()];
+        let open = self.open(v, ty);
+        if open == 0 || self.outlives(v, open) || self.yields(v, open) {
+            return self.spill(v);
+        }
+        let Some((open, near_only)) = self.across_calls(v, open) else {
+            return self.spill(v);
+        };
         let r = if open >> near & 1 != 0 {
             near
         } else if open >> hint & 1 != 0 {
