@@ -260,6 +260,10 @@ impl Code {
 
     /// Whether a block needs no code.
     fn passes(&mut self, f: &Ssa, index: usize) -> bool {
+        if f.unreached.binary_search(&BlockId::new(index)).is_ok() {
+            (self.labels[index], self.needs[index]) = (self.position(), 0);
+            return true;
+        }
         let passes = self.skips(f, index);
         if passes {
             (self.labels[index], self.needs[index]) = (self.position(), 0);

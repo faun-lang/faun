@@ -1,0 +1,37 @@
+# The type or the mask of an index can show that it's in a list of a known length.
+squares = List.range(256).map(|i| i * i)
+
+byte : U8 -> Nat
+byte(b) -> squares.get(b.to_nat()).ok_or(7)
+
+masked : (U32, U32) -> Nat
+masked(x, y) -> squares.get(((x ^ y) & 0xff).to_nat()).ok_or(7)
+
+# One more bit isn't enough.
+wide : U32 -> Nat
+wide(x) -> squares.get((x & 0x1ff).to_nat()).ok_or(7)
+
+short : Nat -> Str
+short(n) -> if n % 10 < 10 then "digit" else "never"
+
+count : List(U8) -> List(Nat)
+count(bytes) -> bytes.fold(List.repeat(0, 256), |counts, b|
+  counts.update(b.to_nat(), |n| n + 1)
+)
+
+sum : List(U64) -> U64
+sum(words) -> words.fold(0, |total, x| if x % 8 < 8 then total + (x & 7) else total - 1)
+
+main!(host) -> host.run!(|{args}| (
+  n = args.size()
+  bytes = List.range(5).map(|i| U8.wrap(i * 85 + n))
+  counts = count(bytes.concat(bytes))
+  [
+    "${bytes.map(byte)}",
+    "${List.range(6).map(|i| masked(U32.wrap(i * 77777), U32.wrap(n)))}",
+    "${List.range(6).map(|i| wide(U32.wrap(i * 100 + n)))}",
+    "${short(n)} ${short(0x10000000000000000000000000 + n)}",
+    "${counts.sum()} ${counts.get(85 + n)} ${counts.get(256)}",
+    "${sum([1, 15, 0xffffffffffffffff])}",
+  ].join("\n")
+))

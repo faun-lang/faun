@@ -250,6 +250,9 @@ impl Program {
         let mut arms = vec![false; f.blocks.len()];
         starts[0] = Some(HashSet::new());
         for (i, b) in f.blocks.iter().enumerate() {
+            if starts[i].is_none() && f.unreached.contains(&BlockId::new(i)) {
+                continue;
+            }
             let mut known = starts[i]
                 .clone()
                 .ok_or_else(|| format!("no path reaches block {i}"))?;
@@ -1826,7 +1829,7 @@ fn only_a_loop_over_the_same_length_proves_the_remainder_fits() {
 rotate(xs, k) -> List.range({bound}).fold(0, |sum, i|
   sum + xs.get((i + k) % xs.size()).ok_or(2)
 )
-main!(h) -> h.exit!(U8.wrap(rotate([4, 5, 6], h.args!().size())))"
+main!(h) -> h.exit!(U8.wrap(rotate(h.args!().map(.size()), h.args!().size())))"
         );
         let program = build("main.fn", &text).unwrap();
         let rotate = &program.functions[&1];
