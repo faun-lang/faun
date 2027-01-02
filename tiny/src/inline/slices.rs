@@ -327,7 +327,7 @@ impl Source<'_> {
 impl Functions {
     /// Find the lists to pass in parts and change every function that has one.
     pub(super) fn slices(&mut self, types: &crate::check::Types) {
-        let mut flow = Flow::new(self.all.all.repr.len(), types.templates().collect());
+        let mut flow = Flow::new(self.all.all.repr.len(), types.layouts().collect());
         let reached = self.reached();
         let mut walks = vec![None; self.table.len()];
         for &id in &reached {

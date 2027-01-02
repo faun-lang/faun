@@ -1,6 +1,7 @@
 //! Build one function at a time. The builder owns everything that is still
 //! undecided. Passes and the back end read the finished [`Ssa`].
 mod collect;
+mod members;
 mod walk;
 
 use crate::{
@@ -252,6 +253,7 @@ impl Builder {
     /// Give the types that are numbers, and the lists whose items are side by side,
     /// their own representation.
     fn pack(&mut self, types: &mut Types) {
+        let holders = self.holders(types);
         if self.rows != 0 {
             self.pack_lists(types);
         }
@@ -272,6 +274,9 @@ impl Builder {
                     *inst = Inst::Store(a, b, c, i);
                 }
             }
+        }
+        if !holders.is_empty() {
+            self.hold_members(&holders);
         }
     }
 

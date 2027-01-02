@@ -727,8 +727,10 @@ impl<'a> Front<'a, '_> {
             self.types.field(ty, true)?;
             // A function called during startup may also run after this constant
             // is ready. Only a read that actually runs can block initialization.
-            let slot = self.ssa.int(0);
-            self.demands.push((self.frame.id, slot, id));
+            let slot = self
+                .ssa
+                .int(-1 - i64::from(crate::ssa::narrow(self.demands.len())));
+            self.demands.push((self.frame.id, id));
             return Some((Arg::Data(ty), self.ssa.host(Host::Demand, &[slot], ty)));
         }
         if self.instances[id].state == 0 {

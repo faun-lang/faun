@@ -761,6 +761,7 @@ impl<'a> Front<'a, '_> {
         }
         self.pack_fields();
         self.types.flats.iter_mut().for_each(Flat::finish);
+        self.types.find_holders();
     }
 
     /// Find the declared records that a list can hold without a pointer to each item.

@@ -407,13 +407,22 @@ impl Functions {
         }
     }
 
-    /// Fill in the argument of a recursive read once all dependencies have slots.
-    pub(crate) fn set_slot(&mut self, reader: usize, argument: Val, slot: u16) -> Option<()> {
+    /// Fill in the argument of a recursive read once all dependencies have slots. Until
+    /// then it's the number of the demand, below zero.
+    pub(crate) fn set_slot(&mut self, reader: usize, demand: usize, slot: u16) -> Option<()> {
         let body = wide(self.table.get(reader)?.body);
-        let range = self.all.start(body)[2]..self.all.ends.get(body)?[2];
-        let code = &mut self.all.all.code[range];
-        let (_, value) = code.iter_mut().find(|(v, _)| *v == argument)?;
-        *value = Inst::Num(i64::from(slot.checked_sub(1)?));
+        let f = self.all.get(body);
+        let number = -1 - i64::from(narrow(demand));
+        let at = f.code.iter().find_map(|c| {
+            let Inst::Host(Host::Demand, args) = c.1 else {
+                return None;
+            };
+            let slot = f.args(args)[0];
+            let found = |c: &(Val, Inst)| c.0 == slot && matches!(c.1, Inst::Num(n) if n == number);
+            f.code.iter().position(found)
+        })?;
+        let first = self.all.start(body)[2];
+        self.all.all.code[first + at].1 = Inst::Num(i64::from(slot.checked_sub(1)?));
         Some(())
     }
 
@@ -422,10 +431,11 @@ impl Functions {
         &mut self,
         emitter: &mut dyn Emitter,
         types: &crate::check::Types,
-        tagged: crate::ssa::Tagged,
+        tagged: &crate::ssa::Tagged,
     ) {
-        self.out.tagged = tagged;
-        emitter.tagged(&tagged);
+        self.out.tagged = *tagged;
+        self.shapes.tagged = *tagged;
+        emitter.tagged(tagged);
         let first_worker = self.table.len();
         self.fuse();
         if self.cuts {

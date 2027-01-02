@@ -1519,6 +1519,17 @@ whole between that field and a list. The choice depends only on the declaration,
 the front end makes it before inference ends. `Builder::resolve` finds which words
 hold pointers once the arguments of the type are known.
 
+In `Map((Int, Int), v)` each entry of the map is a `Filled(k, v)` that holds a pair. The
+entry has the two numbers in place of a pointer to the pair, and so does a node of
+`SortedMap((Int, Int), v)`. An empty value, as in a `Set`, takes no word at all. The
+types of `k` and `v` are known only after the front end has built code that reads the
+fields of an entry. So once `Builder::resolve` has the types of a function,
+[members.rs](src/builder/members.rs) writes it again with the fields in their new
+places. It makes a pair again where something needs all of it, which is rare, since most
+code compares the two numbers. A type keeps the pointers if its items would need more
+than seven words. `Types::holder` decides this once for each type with known arguments,
+and a program without such a type skips all this.
+
 A linked list such as `Numbers : [End, Link(U32, Numbers)]` can also be a list, with
 the numbers side by side. A long one takes less memory and a loop over it follows no
 pointers. But `Link(x, rest)` copies `rest` if something else still uses it, and a

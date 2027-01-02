@@ -1,0 +1,55 @@
+# run: 0, 12, 40
+# The members of a pair in a map, a tree or a record take the place of a pointer to it.
+
+Grid(k, v) : {cells: Map(k, v), last: k, trail: List({at: k, seen: Nat})}
+
+Path(k) : [End, Step(k, Path(k)), Skip(Nat, k)]
+
+visit : (Grid(k, Nat), k) -> Grid(k, Nat) where Hashable(k)
+visit(Grid({cells, last: _, trail}), at) -> (
+  seen = cells.get(at).ok_or(0) + 1
+  Grid({cells: cells.insert(at, seen), last: at, trail: trail.append({at, seen})})
+)
+
+length : Path(k) -> Nat
+length(End) -> 0
+length(Step(_, rest)) -> length(rest) + 1
+length(Skip(count, _)) -> count
+
+ends : (Path(k), k) -> k
+ends(End, last) -> last
+ends(Step(at, rest), _) -> ends(rest, at)
+ends(Skip(_, at), _) -> at
+
+corners : Map((Nat, Nat), (Str, Bool))
+corners = Map.of_list([((0, 0), ("start", True)), ((1, 2), ("end", False))])
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(12)
+  walk = List.range(n).map(|i| (Int.of_nat(i * i % 5) - 2, Int.of_nat(i % 3)))
+  first = Grid({cells: Map.empty, last: (9, 9), trail: []})
+  Grid({cells, last, trail}) = walk.fold(first, visit)
+  tree = walk.fold(SortedMap.empty, |tree, at| tree.update_or(at, [], .append(at)))
+  few = walk.keep(4).fold(tree, |left, at| left.remove(at))
+  words = Map.counted(walk.map(|(x, y)| ("${x}", y)))
+  big = Map.of_list(walk.map(|(x, y)| ((x * 0x1000000000000000000000, y), (y, x))))
+  named = Map.of_list(walk.map(|(x, y)| ({x, y}, {sum: x + y, at: (x, y)})))
+  kept = Set.of_list(walk).remove((-2, 0))
+  path = walk.fold(End, |tail, at|
+    if at == (2, 1) then Skip(length(tail), at) else Step(at, tail)
+  )
+  origin = named.get({x: -2, y: 0})
+  less = words.remove(("-2", 0)).to_list()
+  [
+    "${cells}",
+    "${last} ${trail.last()}",
+    "${tree}",
+    "${few} ${few.first()}",
+    "${words} ${less}",
+    "${big.get((-0x2000000000000000000000, 0))} ${big.values()}",
+    "${origin} ${named.to_list()}",
+    "${kept} ${kept.contains((-1, 1))}",
+    "${length(path)} ${ends(path, (0, 0))}",
+    "${corners} ${corners.get((0, 0))} ${corners.map_values(|(name, _)| name)}",
+  ].join("\n")
+))
