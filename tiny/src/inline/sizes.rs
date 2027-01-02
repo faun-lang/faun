@@ -368,7 +368,7 @@ impl Lengths {
                 return None;
             }
             let by = if a == x { b } else { a };
-            let op = op.on_edge(yes.index() == to, a != x);
+            let op = op.on_edge(yes.index() == to).swap_if(a != x);
             (matches!(op, Bin::Lt | Bin::Le | Bin::Eq) && accept(by)).then_some((op == Bin::Lt, by))
         })
     }

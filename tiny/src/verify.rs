@@ -3505,3 +3505,19 @@ main!(host) -> host.run!(|{{args}}| \"${{series(U64.wrap(args.size()))}}\")"
         assert_eq!(calls_itself, recursive, "{text}");
     }
 }
+
+#[test]
+fn a_bound_passed_to_a_recursive_function() {
+    let text = "down : Nat -> Nat
+down(0) -> 1
+down(n) -> 2 + down(n - 1)
+main!(h) -> (
+  n = h.args!().size() + 1
+  h.exit!(U8.wrap(if n >= 12 then 0 else down(n)))
+)";
+    for (guard, most) in [("n >= 12", 11), ("12 < n", 12)] {
+        let program = build("main.fn", &text.replace("n >= 12", guard)).unwrap();
+        let down = &program.functions[&1];
+        assert_eq!(down.ranges[0].max, most, "{guard}");
+    }
+}

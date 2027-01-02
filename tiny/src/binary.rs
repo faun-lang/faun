@@ -30,11 +30,11 @@ pub enum Bin {
 }
 
 impl Bin {
-    /// The comparison that holds on an edge, seen from either operand.
+    /// The comparison that holds on an edge.
     /// Reversing the answer to an inequality requires a total order.
     #[must_use]
-    pub const fn on_edge(self, taken: bool, swapped: bool) -> Self {
-        let op = match (self, taken) {
+    pub const fn on_edge(self, taken: bool) -> Self {
+        match (self, taken) {
             (Self::Eq, false) => Self::Ne,
             (Self::Ne, false) => Self::Eq,
             (Self::Lt, false) => Self::Ge,
@@ -42,13 +42,17 @@ impl Bin {
             (Self::Le, false) => Self::Gt,
             (Self::Gt, false) => Self::Le,
             _ => self,
-        };
-        match (op, swapped) {
+        }
+    }
+
+    #[must_use]
+    pub const fn swap_if(self, swapped: bool) -> Self {
+        match (self, swapped) {
             (Self::Lt, true) => Self::Gt,
             (Self::Gt, true) => Self::Lt,
             (Self::Le, true) => Self::Ge,
             (Self::Ge, true) => Self::Le,
-            _ => op,
+            _ => self,
         }
     }
 

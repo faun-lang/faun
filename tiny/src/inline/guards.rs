@@ -1,7 +1,7 @@
 //! After copying a getter into a caller, its bounds check may be the
 //! guard that brought us to it.
 use super::Writer;
-use crate::ssa::{Args, Bin, BlockId, End, Inst, Repr, Ssa, Val, narrow};
+use crate::ssa::{Args, Bin, BlockId, End, Inst, Ssa, Val, narrow};
 
 impl Bin {
     /// The possible orderings of two integers, one bit for each of less,
@@ -120,7 +120,7 @@ impl Writer {
                 _ => return None,
             }
         } else {
-            other.given(op.on_edge(taken, false))?
+            other.given(op.on_edge(taken))?
         };
         self.number_edge(first.chain(second))?;
         let operands = |a: Val, b: Val| [self.names[a.index()], self.names[b.index()]];
@@ -177,20 +177,20 @@ impl Ssa {
     }
 
     /// The check in `xs.set(i, x)` can have been answered by `xs.get(i)`.
-    fn answer(&self, i: usize, compared: &mut u64) -> Option<bool> {
-        let (test, a, b, ..) = self.blocks[i].test(&self.code)?;
+    fn answer(&self, block: usize, compared: &mut u64) -> Option<bool> {
+        let (test, a, b, ..) = self.blocks[block].test(&self.code)?;
         let seen = *compared & a.bit() != 0;
         *compared |= a.bit() | b.bit();
         if !seen || self.repr[a.index()].float() || self.repr[b.index()].float() {
             return None;
         }
-        self.path(i).find_map(|(from, to)| {
+        self.path(block).find_map(|(from, to)| {
             let (op, x, y, yes, no) = self.blocks[from].test(&self.code)?;
             if yes == no || x != a && y != a {
                 return None;
             }
             let other = if a == x { y } else { x };
-            let fact = op.on_edge(yes.index() == to, x != a);
+            let fact = op.on_edge(yes.index() == to).swap_if(x != a);
             let result = test.given(fact)?;
             (b == other
                 || self.repr[b.index()] == self.repr[other.index()] && self.same_bound(b, other))
@@ -204,7 +204,7 @@ fn a_write_can_change_the_length() {
     let mut out = Writer::default();
     let list = Val::new(0);
     let index = Val::new(1);
-    out.ssa.repr.resize(6, Repr::WORD);
+    out.ssa.repr.resize(6, crate::ssa::Repr::WORD);
     out.ssa.code.extend([
         (Val::new(2), Inst::Length(list)),
         (Val::new(3), Inst::Length(list)),
@@ -215,4 +215,31 @@ fn a_write_can_change_the_length() {
     assert_eq!(out.names[3], Val::new(2));
     assert!(out.number_edge(1..4).is_none());
     assert_eq!(out.names[3], Val::new(3));
+}
+
+#[test]
+fn comparisons_on_both_arms() {
+    use Bin::{Eq, Ge, Gt, Le, Lt, Ne};
+    let tests = [Eq, Ne, Lt, Le, Gt, Ge];
+    let holds = |op, x| match op {
+        Eq => x == 0,
+        Ne => x != 0,
+        Lt => x < 0,
+        Le => x <= 0,
+        Gt => x > 0,
+        Ge => x >= 0,
+        _ => unreachable!(),
+    };
+    for guard in tests {
+        for (taken, swapped) in [(true, true), (true, false), (false, true), (false, false)] {
+            let fact = guard.on_edge(taken).swap_if(swapped);
+            for test in tests {
+                let mut possible = (-1_i32..=1).filter(|&x| holds(guard, x) == taken);
+                let answer = |x: i32| holds(test, if swapped { -x } else { x });
+                let first = answer(possible.next().unwrap());
+                let known = possible.all(|x| answer(x) == first);
+                assert_eq!(test.given(fact), known.then_some(first));
+            }
+        }
+    }
 }

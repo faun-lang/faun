@@ -1071,13 +1071,24 @@ test can also compare the two numbers themselves, as in `if a < b then b - a els
 No test is needed if the bounds of both numbers are far enough apart, as in
 `64 - n % 64`.
 
-The inliner and the pass that bounds numbers both keep the [path](src/range.rs)
-to each block as they follow forward jumps. Where two paths join, the block
-links back to the last block they have in common. This lets the inliner find
-a bounds check even if a branch and a join come between the check and the
-update. The emitter follows the links left by the second pass to see which
-comparisons hold at a subtraction. At a loop it can't rely on the values
-passed to the first step, since a later step can change them.
+Before inlining, each jump or call can pass on the bounds that hold on
+the way to it. For example, in `if n >= 12 then 0 else down(n)`, the call
+passes a natural number of at most 11. The bound on the parameter of
+`down` has to include what every call passes, including recursive calls.
+
+The compiler keeps the [path](src/range.rs) to each block as it follows
+forward jumps. Where two paths join, the block links back to the last block
+they have in common. The inliner, loop placement and number bounds each
+build these links for the code they see. The emitter uses the links left by
+number bounds. A loop can pass the same length back unchanged, but a counter
+that changes can't keep the bounds of its first value.
+
+On the way into a loop body, `i < n` for naturals bounds `i` from above
+and `n` from below. In particular `n` must be positive. The same comparison
+also rules out `i == n` and `n <= i`. The inliner keeps track of which of
+the three orderings are possible when it checks for a repeated test.
+A comparison of doubles can also be unordered, so it doesn't use this
+rule for doubles.
 
 When every call passes a record made in the same place, the compiler can
 look up the values of its fields there. A field can be constant even if

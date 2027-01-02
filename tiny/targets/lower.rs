@@ -549,7 +549,7 @@ impl<'a> Parser<'a> {
             let Step(op, _, a, b, exit) = test[n];
             let (op, b) = match op {
                 Op::Zero => (Bin::Eq, zero),
-                Op::Binary(op) => (op.on_edge(false, false), b),
+                Op::Binary(op) => (op.on_edge(false), b),
                 _ => continue,
             };
             if exit != index(i) || test[..n].iter().any(|s| s.0 == Op::Call) {
@@ -805,12 +805,12 @@ fn shorten(code: &mut Vec<Step>, literals: &[i64]) {
 }
 
 /// The test that jumps when this one doesn't.
-fn opposite(Step(op, _, a, b, _): Step) -> Option<(Op, u8)> {
+const fn opposite(Step(op, _, a, b, _): Step) -> Option<(Op, u8)> {
     Some(match op {
         Op::Zero => (Op::Bits(false), a),
         Op::Bits(any) => (Op::Bits(!any), b),
         Op::Ones(all) => (Op::Ones(!all), 0),
-        Op::Binary(op) => (Op::Binary(op.on_edge(false, false)), b),
+        Op::Binary(op) => (Op::Binary(op.on_edge(false)), b),
         _ => return None,
     })
 }

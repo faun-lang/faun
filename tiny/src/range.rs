@@ -111,7 +111,7 @@ impl Ssa {
         if x != a && y != a {
             return false;
         }
-        let op = op.on_edge(yes, x != a);
+        let op = op.on_edge(yes).swap_if(x != a);
         let other = if x == a { y } else { x };
         let least = match (op, number(other)) {
             (Bin::Ne, Some(0)) => 1,
@@ -264,7 +264,7 @@ impl Tests {
         if yes == no {
             return;
         }
-        let op = op.on_edge(yes.index() == block, false);
+        let op = op.on_edge(yes.index() == block);
         let (v, by) = match op {
             Bin::Lt | Bin::Le => (a, b),
             Bin::Gt | Bin::Ge => (b, a),

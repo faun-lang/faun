@@ -178,7 +178,7 @@ impl Widen<'_> {
                 if op == Bin::Order {
                     return None;
                 }
-                self.agree(op.on_edge(taken, false), a, b)?;
+                self.agree(op.on_edge(taken), a, b)?;
             }
         }
         Some(())
