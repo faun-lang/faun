@@ -2,7 +2,7 @@
 //! instruction encoder, and their calls stay open until a program needs them.
 use super::{
     ARGS, Code, EQUAL, HEAP, LESS, LESS_EQUAL, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS,
-    RETURN_ADDRESS, argument,
+    RETURN_ADDRESS, SCRATCH, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Repr};
@@ -233,6 +233,7 @@ impl Code {
                 self.write_item(b, Self::memory_at(Self::source(a, RESULT), n), size);
                 self.bring(a, RESULT);
             }
+            Op::Copy => self.copy_between(a, b, n),
             _ => {
                 let out = Self::source(to, RESULT);
                 self.copy(to, Loc::Reg(out));
@@ -245,6 +246,13 @@ impl Code {
                 }
             }
         }
+    }
+
+    fn copy_between(&mut self, to: Loc, from: Loc, offset: i32) {
+        let [a, b] = [(to, RESULT), (from, SCRATCH)].map(|(x, r)| Self::source(x, r));
+        self.copy_double_word(a, b, offset);
+        self.bring(from, SCRATCH);
+        self.bring(to, RESULT);
     }
 
     fn word_at(&mut self, op: Op, out: u8, a: Loc, b: Loc, n: i32) {

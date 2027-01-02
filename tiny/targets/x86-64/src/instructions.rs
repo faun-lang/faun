@@ -114,6 +114,11 @@ impl Code {
         self.sized_group(0x40, 7, Rm::Reg(Self::source(a, RAX)), -1);
         self.bring(a, RAX);
     }
+    /// Copy 16 bytes between addresses at the same offset.
+    pub(super) fn copy_double_word(&mut self, to: u8, from: u8, offset: i32) {
+        self.sse(0xf3, 0x7f, 0, Rm::Mem(to, offset)); // movdqu
+        self.sse(0xf3, 0x6f, 0, Rm::Mem(from, offset));
+    }
     pub(super) fn load_word(&mut self, to: u8, list: Loc, index: Loc, offset: i32) {
         let [base, item] = [Self::source(list, RAX), Self::source(index, R14)];
         self.op(LOAD, to, Rm::Index(base, item, 8, offset));

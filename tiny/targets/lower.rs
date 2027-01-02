@@ -264,6 +264,11 @@ impl<'a> Parser<'a> {
             ("log", [x]) => self.emit(Op::Log, *x, 0, 0),
             ("ctz", [x]) => self.emit(Op::Ctz, *x, 0, 0),
             ("same", [at, bytes]) => self.emit(Op::Same, *at, *bytes, 0),
+            ("copy16", [to, from, offset]) => {
+                let offset = i32::try_from(self.literal(*offset).unwrap()).unwrap();
+                self.code.push(Step(Op::Copy, 0, *to, *from, offset));
+                0
+            }
             ("tofloat", [x]) => self.emit(Op::Float, *x, 0, 0),
             ("mulhi", [a, b]) => self.emit(Op::High, *a, *b, 0),
             ("sar", [a, b]) => self.emit(Op::Sar, *a, *b, 0),
