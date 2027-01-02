@@ -63,6 +63,14 @@ fn share_copy(list, copy, start, end) {
     count_items(copy, start, end, 1);
 }
 
+# A later use keeps the plain items alive while the part is copied.
+fn copy_slice(list, start, count, stride) {
+    n = load(list);
+    if start > n { start = n; }
+    if count > n - start { count = n - start; }
+    return copy_range(list + 8 + start * stride, count, stride);
+}
+
 fn sublist(list, start, count, stride) {
     n = load(list);
     if start > n { start = n; }

@@ -563,6 +563,7 @@ impl Ssa {
             | Host::Prefix
             | Host::Suffix
             | Host::Sublist
+            | Host::CopySlice
             | Host::Sort
             | Host::SortNumbers => (result, None),
             _ => return [None; 2],
@@ -1002,6 +1003,7 @@ routines! {
     HexText(BYTES) -> TEXT,
     RotateRight(U32, INDEX) -> U32,
     Sublist(LIST, INDEX, INDEX) -> LIST,
+    CopySlice(LIST, INDEX, INDEX) -> LIST,
     Freeze,
     Demand(INDEX) -> ANY,
     Pin(ANY) -> U64,

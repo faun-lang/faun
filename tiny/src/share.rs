@@ -1065,6 +1065,14 @@ impl Program {
         true
     }
 
+    /// A sublist can reuse its source only on its last use. When it must
+    /// copy plain items, it can read the source through a borrow.
+    fn copies_slice(&self, ssa: &Ssa, list: Val) -> bool {
+        (self.live.has(list) || self.loans.owner(list).is_some())
+            && ssa.repr[list.index()].pointers() == 0
+            && mode(ssa, list) == 0
+    }
+
     fn instruction(&mut self, ssa: &mut Ssa, j: usize, after: usize) {
         let used = self.result(ssa, j, after);
         let (v, op) = ssa.code[j];
@@ -1076,6 +1084,10 @@ impl Program {
             Inst::Call(f, args) => {
                 let taken = !*self.mask(f.index()).get_or_insert(0);
                 self.call(ssa, j, after, args, taken);
+            }
+            Inst::Host(Host::Sublist, args) if self.copies_slice(ssa, ssa.args(args)[0]) => {
+                ssa.code[j].1 = Inst::Host(Host::CopySlice, args);
+                self.call(ssa, j, j + 1, args, 0);
             }
             Inst::Host(op, args) => self.call(ssa, j, j + 1, args, takes(op)),
             Inst::Length(x) => self.pass(ssa, x, j),

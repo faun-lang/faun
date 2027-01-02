@@ -829,6 +829,11 @@ release that item, the walk cancels the release if the parent stays live.
 Otherwise it releases the parent there instead. A transfer of ownership
 between the projection and the release prevents this change.
 
+In `xs.slice(i, n)`, a later use of `xs` keeps it alive. If the items
+have no references, `CopySlice` borrows `xs` while it copies the part.
+On the last use of `xs`, `Sublist` can shorten a private list in place
+when `i` is zero.
+
 A record can die one field at a time. For example, a cache update can
 take `run.cache` while the caller still needs `run.hits`. The walk keeps
 a mask of the fields that later instructions read. Passing the whole
