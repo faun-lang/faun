@@ -2,11 +2,24 @@
 //! instruction encoder, and their calls stay open until a program needs them.
 use super::{
     ARGS, Code, EQUAL, HEAP, LESS, LESS_EQUAL, Loc, Mask, PRIMITIVE, REGS, RESULT, RESULTS,
-    RETURN_ADDRESS, SCRATCH, argument,
+    RETURN_ADDRESS, SCRATCH, Unit, argument,
 };
 use crate::runtime::{Callee, HEAP_SLOT, Op, Routine, Step};
 use faun_tiny::ssa::{Bin, Repr};
 use std::fmt::Write;
+
+/// The code of a helper, and where it calls other helpers.
+#[derive(Clone, Copy, Debug)]
+pub struct Helper {
+    /// Whether the helper needs the heap.
+    pub heap: bool,
+    /// The registers that a caller has to save.
+    pub changes: Mask,
+    /// What an image needs, in the order of the emitter.
+    pub code: &'static [Unit],
+    /// The positions of the calls, which hold the numbers of helpers.
+    pub calls: &'static [u32],
+}
 
 /// The place of a helper's slot.
 fn home(n: u8, constants: &[i64]) -> Loc {

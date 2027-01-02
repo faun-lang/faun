@@ -13,8 +13,8 @@ mod macho;
 mod runtime;
 
 use emit::Code;
+pub use emit::Helper;
 use faun_tiny::{Emitter, Target};
-pub use runtime::Helper;
 
 #[expect(clippy::unreadable_literal, reason = "generated numeric table")]
 const MACOS: &[runtime::Routine] = {
@@ -32,7 +32,7 @@ pub fn macos_helpers() -> String {
 /// The helpers for [`Aarch64Linux`] as a Rust table, for a build script.
 #[must_use]
 pub fn linux_helpers() -> String {
-    emit::table(runtime::LINUX, || Code::new(System::Linux, &[], 0))
+    emit::table(runtime::ROUTINES, || Code::new(System::Linux, &[], 0))
 }
 
 /// macOS on Apple silicon, with the table from [`macos_helpers`].

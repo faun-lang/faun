@@ -1,0 +1,183 @@
+# The routines that the library's `system` leaves to WASI. `system.fn` describes the
+# functions that make the calls. A call answers zero less its error, and the library
+# expects that in 32 bits.
+
+export {
+  Handle.*,
+  Stream.*,
+  open!,
+  rename!,
+  remove!,
+  random!,
+  clock!,
+  sleep!,
+  exit!,
+  argument_count!,
+  argument_byte!,
+  environment_count!,
+  environment_byte!,
+}
+
+Handle : [Handle(U32)].(
+  read! : (Handle, List(U8), Nat) => (List(U8), Nat)
+  read!(Handle(file), bytes, room) -> read_file!(file, bytes, room)
+
+  write! : (Handle, List(U8)) => Nat
+  write!(Handle(file), bytes) -> write_file!(file, bytes)
+
+  read_at! : (Handle, U64, List(U8), Nat) => (List(U8), Nat)
+  read_at!(Handle(file), place, bytes, room) ->
+    answered!(system_read!(bytes, room, sys_fd_pread, file, here, U64.wrap(room), place))
+
+  write_at! : (Handle, List(U8), U64) => Nat
+  write_at!(Handle(file), bytes, place) ->
+    short(system_call!(sys_fd_pwrite, file, bytes, size_of(bytes), place))
+
+  write_pieces! : (Handle, List(List(U8))) => Nat
+  write_pieces!(Handle(file), pieces) -> write_file!(file, pieces.flatten())
+
+  size! : Handle => U64
+  size!(Handle(file)) -> size_of_file!(file)
+
+  sync! : Handle => Nat
+  sync!(Handle(file)) -> short(system_call!(sys_fd_sync, file))
+
+  close! : Handle => Nat
+  close!(Handle(file)) -> short(system_call!(sys_fd_close, file))
+)
+
+Stream : [Stream(U32)].(
+  read! : (Stream, List(U8), Nat) => (List(U8), Nat)
+  read!(Stream(file), bytes, room) -> read_file!(file, bytes, room)
+
+  write! : (Stream, List(U8)) => Nat
+  write!(Stream(file), bytes) -> write_file!(file, bytes)
+
+  write_pieces! : (Stream, List(List(U8))) => Nat
+  write_pieces!(Stream(file), pieces) -> write_file!(file, pieces.flatten())
+
+  size! : Stream => U64
+  size!(Stream(file)) -> size_of_file!(file)
+)
+
+# What a call answered, in 32 bits.
+short : U64 -> Nat
+short(answer) -> (answer & 4294967295).to_nat()
+
+# The list that `system_read!` returned, with what the call answered.
+answered! : List(U8) => (List(U8), Nat)
+answered!(bytes) -> (
+  answer = short(system_result!())
+  (bytes, answer)
+)
+
+size_of : List(U8) -> U64
+size_of(bytes) -> U64.wrap(bytes.size())
+
+# The eight bytes of a word, the least significant first.
+bytes_of : U64 -> List(U8)
+bytes_of(word) -> [0, 8, 16, 24, 32, 40, 48, 56].map(|at| U8.wrap(word >> at))
+
+word_at : (List(U8), Nat) -> U64
+word_at(bytes, at) -> bytes.slice(at, 8)
+  .fold_right(U64.zero, |byte, number| (number << 8) | U64.of_u8(byte))
+
+read_file! : (U32, List(U8), Nat) => (List(U8), Nat)
+read_file!(file, bytes, room) ->
+  answered!(system_read!(bytes, room, sys_fd_read, file, here, U64.wrap(room)))
+
+write_file! : (U32, List(U8)) => Nat
+write_file!(file, bytes) -> short(system_call!(sys_fd_write, file, bytes, size_of(bytes)))
+
+# The size is in a `filestat`, which has 64 bytes.
+size_of_file! : U32 => U64
+size_of_file!(file) -> (
+  status = system_fill!([], 64, sys_fd_filestat_get, file, here)
+  answer = system_result!()
+  if answer == U64.zero then word_at(status, 32) else answer
+)
+
+# The first folder that the runner passes.
+folder : U64
+folder = 3
+
+open! : (List(U8), Nat, Nat) => Nat
+open!(path, flags, rights) -> short(
+  system_call!(sys_path_open, path, size_of(path), U64.wrap(flags), U64.wrap(rights))
+)
+
+rename! : (List(U8), List(U8)) => Nat
+rename!(from, to) -> short(
+  system_call!(sys_path_rename, folder, from, size_of(from), folder, to, size_of(to))
+)
+
+remove! : List(U8) => Nat
+remove!(path) -> short(system_call!(sys_path_unlink_file, folder, path, size_of(path)))
+
+random! : (List(U8), Nat) => (List(U8), Nat)
+random!(bytes, room) -> (
+  (bytes, answer) = answered!(
+    system_fill!(bytes, room, sys_random_get, here, U64.wrap(room))
+  )
+  (bytes, if answer == 0 then room else answer)
+)
+
+# The nanoseconds of a clock.
+clock! : Nat => U64
+clock!(clock) ->
+  word_at(system_fill!([], 8, sys_clock_time_get, U64.wrap(clock), U64.wrap(1), here), 0)
+
+# Sleeps until the clock reads the time. A `subscription` has the clock, how long to
+# wait, how exact that has to be, and flags. A wait can end a little early.
+sleep! : (Nat, U64) => Nat
+sleep!(clock, until) -> (
+  now = clock!(clock)
+  if now >= until then 0
+  else (
+    wait = [U64.zero, U64.zero, U64.wrap(clock), until - now, U64.zero, U64.zero]
+    _ = system_fill!(
+      [], 32, sys_poll_oneoff, wait.flat_map(bytes_of), here, U64.wrap(1), bytes_of(U64.zero)
+    )
+    sleep!(clock, until)
+  )
+)
+
+exit! : U8 => []
+exit!(status) -> (
+  _ = system_call!(sys_proc_exit, U64.of_u8(status))
+  exit!(status)
+)
+
+argument_count! : {} => Nat
+argument_count!(_) -> system_load!(system_start!()).to_nat()
+
+argument_byte! : (Nat, Nat) => U8
+argument_byte!(at, place) ->
+  byte_at!(system_load!(system_load!(system_start!() + 8) + U64.wrap(at * 8)), place)
+
+byte_at! : (U64, Nat) => U8
+byte_at!(start, place) -> (
+  address = start + U64.wrap(place)
+  U8.wrap(system_load!(address - (address & 7)) >> ((address & 7) * 8).to_nat())
+)
+
+# Loads the environment into new memory and notes its address after the two sizes.
+# First come the addresses of the entries, each with 32 bits.
+environment_count! : {} => Nat
+environment_count!(_) -> (
+  sizes = system_start!() + 2112
+  _ = system_call!(sys_environ_sizes_get, sizes, sizes + 4)
+  both = system_load!(sizes)
+  count = both & 4294967295
+  entries = system_call!(sys_grow, count * 4 + (both >> 32))
+  system_store!(sizes + 8, entries)
+  _ = system_call!(sys_environ_get, entries, entries + count * 4)
+  count.to_nat()
+)
+
+environment_byte! : (Nat, Nat) => U8
+environment_byte!(at, place) -> (
+  place_of_entry = system_load!(system_start!() + 2120) + U64.wrap(at / 2 * 8)
+  entry = (system_load!(place_of_entry) >> (at % 2 * 32)) & 4294967295
+  byte_at!(entry, place)
+)

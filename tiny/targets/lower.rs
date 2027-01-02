@@ -15,20 +15,22 @@ fn main() {
     println!("cargo:rerun-if-changed=../lower.rs");
     println!("cargo:rerun-if-env-changed=TINY_STRESS");
     let mut source = String::new();
-    for name in ["system", "heap", "lists", "tasks", "big", "text", "calls"] {
+    let system = match env!("CARGO_PKG_NAME") {
+        "faun-tiny-x86-64" => System::X86,
+        "faun-tiny-wasm32" => System::Wasm,
+        _ => System::Arm,
+    };
+    let own = matches!(system, System::Wasm).then_some("wasm");
+    let shared = ["system", "heap", "lists", "tasks", "big", "text", "calls"];
+    for name in shared.into_iter().chain(own) {
         source.push_str(&fs::read_to_string(format!("../runtime/{name}.ops")).unwrap());
         source.push('\n');
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let linux = if env!("CARGO_PKG_NAME") == "faun-tiny-x86-64" {
-        System::X86
-    } else {
-        System::Arm
-    };
-    let mut parser = Parser::new(&source, linux);
-    fs::write(out.join("linux.rs"), parser.program()).unwrap();
+    let mut parser = Parser::new(&source, system);
+    fs::write(out.join("routines.rs"), parser.program()).unwrap();
     fs::write(out.join("names.rs"), parser.exports()).unwrap();
-    if matches!(linux, System::Arm) {
+    if matches!(system, System::Arm) {
         fs::write(
             out.join("macos.rs"),
             Parser::new(&source, System::Mac).program(),
@@ -42,43 +44,76 @@ enum System {
     X86,
     Arm,
     Mac,
+    Wasm,
 }
+
+/// What `call` does on WebAssembly, by its number from one on, and how many of its
+/// arguments count. The library makes calls with higher numbers.
+const PRIMITIVES: [(&str, usize); 20] = [
+    ("grow_memory", 1),
+    ("fd_write", 3),
+    ("write_pieces", 2),
+    ("fd_read", 3),
+    ("proc_exit", 1),
+    ("args_sizes_get", 2),
+    ("args_get", 2),
+    ("fd_pread", 4),
+    ("fd_pwrite", 4),
+    ("fd_filestat_get", 2),
+    ("fd_sync", 1),
+    ("fd_close", 1),
+    ("path_open", 4),
+    ("path_rename", 6),
+    ("path_unlink_file", 3),
+    ("random_get", 2),
+    ("clock_time_get", 3),
+    ("poll_oneoff", 4),
+    ("environ_sizes_get", 2),
+    ("environ_get", 2),
+];
 
 impl System {
     fn constants(self) -> BTreeMap<&'static str, u64> {
-        let sys = |x86, arm, mac| match self {
+        let sys = |x86, arm, mac, wasm| match self {
             Self::X86 => x86,
             Self::Arm => arm,
             Self::Mac => mac,
+            Self::Wasm => wasm,
         };
         BTreeMap::from([
-            ("MACOS", sys(0, 0, 1)),
+            ("MACOS", sys(0, 0, 1, 0)),
             ("STRESS", u64::from(env::var_os("TINY_STRESS").is_some())),
-            ("PAGE", sys(4096, 4096, 16384)),
+            ("PAGE", sys(4096, 4096, 16384, 4096)),
             ("OUTPUT", 1 << 20),
             ("OUTPUT_MAX", 1 << 16),
             ("GLOBALS", 1 << 14),
-            ("ANONYMOUS", sys(34, 34, 0x1002)),
-            ("NORESERVE", sys(0x4000, 0x4000, 64)),
-            ("MMAP", sys(9, 222, 197)),
-            ("MUNMAP", sys(11, 215, 73)),
+            ("ANONYMOUS", sys(34, 34, 0x1002, 0)),
+            ("NORESERVE", sys(0x4000, 0x4000, 64, 0)),
+            ("MMAP", sys(9, 222, 197, 0)),
+            ("MUNMAP", sys(11, 215, 73, 0)),
             // macOS can't move pages.
-            ("MREMAP", sys(25, 216, 0)),
-            ("MADVISE", sys(28, 233, 0)),
-            ("MINCORE", sys(27, 232, 0)),
-            ("HUGE", sys(1 << 21, 1 << 21, 0)),
-            ("MPROTECT", sys(10, 226, 74)),
-            ("READ", sys(0, 63, 3)),
-            ("WRITE", sys(1, 64, 4)),
-            ("WRITEV", sys(20, 66, 121)),
-            ("CLOSE", sys(3, 57, 6)),
-            ("AGAIN", sys(11u64, 11, 35).wrapping_neg()),
-            ("SIGACTION", sys(13, 134, 46)),
-            ("SIGALTSTACK", sys(131, 132, 53)),
+            ("MREMAP", sys(25, 216, 0, 0)),
+            ("MADVISE", sys(28, 233, 0, 0)),
+            ("MINCORE", sys(27, 232, 0, 0)),
+            ("HUGE", sys(1 << 21, 1 << 21, 0, 0)),
+            ("MPROTECT", sys(10, 226, 74, 0)),
+            ("READ", sys(0, 63, 3, 4)),
+            ("WRITE", sys(1, 64, 4, 2)),
+            ("WRITEV", sys(20, 66, 121, 3)),
+            ("CLOSE", sys(3, 57, 6, 0)),
+            ("AGAIN", sys(11u64, 11, 35, 6).wrapping_neg()),
+            ("SIGACTION", sys(13, 134, 46, 0)),
+            ("SIGALTSTACK", sys(131, 132, 53, 0)),
             // SA_SIGINFO and SA_ONSTACK. Linux on x86-64 needs SA_RESTORER.
-            ("ON_SIGNAL", sys(0x0c00_0004, 0x0800_0004, 0x41 << 32)),
-            ("FAULT", sys(16, 16, 24)),
-            ("INTERRUPTED", (-4i64).cast_unsigned()),
+            ("ON_SIGNAL", sys(0x0c00_0004, 0x0800_0004, 0x41 << 32, 0)),
+            ("FAULT", sys(16, 16, 24, 0)),
+            ("INTERRUPTED", sys(4u64, 4, 4, 27).wrapping_neg()),
+            // Memory that a WebAssembly program has stays its own.
+            ("KEEP_LOG", sys(25, 25, 25, 32)),
+            ("WASM", sys(0, 0, 0, 1)),
+            ("GROW", 1),
+            ("ARGS_SIZES", 6),
+            ("ARGS_GET", 7),
         ])
     }
 }
@@ -87,6 +122,7 @@ struct Parser<'a> {
     tokens: Vec<&'a str>,
     at: usize,
     constants: BTreeMap<&'a str, u64>,
+    system: System,
     functions: Vec<&'a str>,
     arity: BTreeMap<&'a str, usize>,
     names: Vec<&'a str>,
@@ -133,15 +169,26 @@ impl<'a> Parser<'a> {
     fn new(source: &'a str, system: System) -> Self {
         let constants = system.constants();
         let tokens = tokens(source);
-        let mut functions = vec!["call", "call_words"];
+        let wasm = matches!(system, System::Wasm);
+        let (mut functions, mut arity) = (vec!["call"], BTreeMap::from([("call", 5)]));
+        if wasm {
+            functions.clear();
+        }
+        functions.push("call_words");
+        arity.insert("call_words", 2);
+        for (name, n) in PRIMITIVES.into_iter().filter(|_| wasm) {
+            functions.push(name);
+            arity.insert(name, n);
+        }
         functions.extend(tokens.windows(2).filter(|w| w[0] == "fn").map(|w| w[1]));
         assert!(functions.len() < 256);
         Self {
             tokens,
             at: 0,
             constants,
+            system,
             functions,
-            arity: BTreeMap::from([("call", 5), ("call_words", 2)]),
+            arity,
             names: vec![],
             literals: vec![],
             code: vec![],
@@ -255,7 +302,7 @@ impl<'a> Parser<'a> {
                 self.need(",");
             }
         }
-        match (name, args.as_slice()) {
+        match (self.primitive(name, &mut args), args.as_slice()) {
             ("stack", [size]) => {
                 self.stack += (i32::try_from(self.literal(*size).unwrap()).unwrap() + 7) & !7;
                 self.emit(Op::Stack, 0, 0, self.stack)
@@ -277,13 +324,28 @@ impl<'a> Parser<'a> {
             ("digits_of", [x]) => self.digits_of(*x),
             ("slt", [a, b]) if *a > HEAP_SLOT => self.emit(Op::Above, *b, *a, 0),
             ("slt", [a, b]) => self.emit(Op::Signed, *a, *b, 0),
-            _ => {
+            (name, _) => {
                 self.check_arity(name, args.len());
                 for (i, x) in args.into_iter().enumerate() {
                     self.code.push(Step(Op::Arg, 0, x, 0, index(i)));
                 }
                 self.emit(Op::Call, 0, 0, self.function(name))
             }
+        }
+    }
+    /// WebAssembly has a function for each system call, and none for the high half of a
+    /// product.
+    fn primitive(&self, name: &'a str, args: &mut Vec<u8>) -> &'a str {
+        match name {
+            _ if !matches!(self.system, System::Wasm) => name,
+            "mulhi" => "high_half",
+            "call" => {
+                let number = self.literal(args.remove(0)).unwrap();
+                let name = self.functions[usize::try_from(number).unwrap()];
+                args.truncate(self.arity[name]);
+                name
+            }
+            _ => name,
         }
     }
     /// Whether the three highest bits of an integer are the same, or with `Ge`
@@ -530,8 +592,12 @@ impl<'a> Parser<'a> {
         let zero = self.constant(0);
         self.code.push(Step(Op::Return, 0, zero, 0, 0));
     }
-    /// Repeat a short test at the end of its loop, in place of the jump to it.
+    /// Repeat a short test at the end of its loop, in place of the jump to it. The loops
+    /// of WebAssembly can't have a second entry.
     fn rotate(&mut self) {
+        if matches!(self.system, System::Wasm) {
+            return;
+        }
         let zero = self.constant(0);
         let mut i = 0;
         while i < self.code.len() {
@@ -573,7 +639,8 @@ impl<'a> Parser<'a> {
     }
     fn program(&mut self) -> String {
         let mut result = String::from("&[");
-        let mut count = 2;
+        let wasm = matches!(self.system, System::Wasm);
+        let mut count = if wasm { 1 + PRIMITIVES.len() } else { 2 };
         while self.at < self.tokens.len() {
             if self.eat("const") {
                 let name = self.next();
@@ -596,7 +663,7 @@ impl<'a> Parser<'a> {
             compare_counts(&mut self.code, &self.literals);
             combine(&mut self.code, &self.literals);
             shorten(&mut self.code, &self.literals);
-            let slots = assign(&mut self.code);
+            let slots = if wasm { 0 } else { assign(&mut self.code) };
             let heap = self
                 .code
                 .iter()
@@ -943,6 +1010,16 @@ impl Parser<'_> {
 
     /// The emitter allocates and releases small objects itself.
     fn export_constants(&self, out: &mut String) {
+        for name in ["new_record", "order_f64"] {
+            if matches!(self.system, System::Wasm) {
+                let (constant, id) = (name.to_uppercase(), self.function(name));
+                writeln!(
+                    out,
+                    "pub(crate) const {constant}: Callee = Callee::helper({id});"
+                )
+                .unwrap();
+            }
+        }
         for name in ["SLOTS", "RECORDS", "SMALL_MAX"] {
             let value = self.constants[name];
             writeln!(out, "pub(crate) const {name}: i32 = {value};").unwrap();

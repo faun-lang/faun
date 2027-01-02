@@ -67,9 +67,9 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
     let image = emitter.finish();
     let finished = start.elapsed();
     if command == Command::Run {
-        return image::run(&image::name(&source), image, &args);
+        return image::run(target, &source, image, &args);
     }
-    let output = output.unwrap_or_else(|| image::name(&source).into());
+    let output = output.unwrap_or_else(|| image::name(target, &source).into());
     image::write(&source, &output, image)?;
     if time {
         report_times([read, loaded, compiled, finished, start.elapsed()]);

@@ -12,7 +12,7 @@ mod vector;
 mod x86;
 
 use crate::elf::{HEADERS, headers};
-use crate::runtime::{Callee, Helper, Own as Exact};
+use crate::runtime::{Callee, Own as Exact};
 use faun_tiny::ssa::{
     Bin, Constants, Host, REGISTER_ARGUMENTS as ARGS, Tagged, Val, fits, narrow, wide,
 };
@@ -76,6 +76,7 @@ use choose::Choice;
 use flow::{Loop, Miss, Test};
 use link::Start;
 use memory::Dead;
+pub use primitives::Helper;
 pub(crate) use primitives::table;
 use select::{Insts, Slow};
 

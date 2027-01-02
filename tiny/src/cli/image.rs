@@ -1,5 +1,6 @@
 //! Writes executables and runs them.
 use super::{Result, report};
+use crate::Target;
 use std::{
     env,
     ffi::OsString,
@@ -11,7 +12,15 @@ use std::{
 
 /// The name of a program's executable: the folder's for a `main.fn`, and the
 /// file's otherwise.
-pub(super) fn name(source: &Path) -> String {
+pub(super) fn name(target: &dyn Target, source: &Path) -> String {
+    let name = stem(source);
+    match target.extension() {
+        Some(extension) => format!("{name}.{extension}"),
+        None => name,
+    }
+}
+
+fn stem(source: &Path) -> String {
     let stem = source.file_stem().unwrap_or_default();
     let folder = (source.file_name() == Some(super::ROOT_MODULE.as_ref()))
         .then(|| fs::canonicalize(source).ok())
@@ -79,18 +88,37 @@ fn keep_sources(source: &Path, output: &Path) -> Result<()> {
 
 /// Runs an executable and returns its exit status. If a signal stops the
 /// program, this is 128 plus the signal's number, as in a shell.
-pub(super) fn run(name: &str, image: &[u8], args: &[OsString]) -> Result<ExitCode> {
+pub(super) fn run(
+    target: &dyn Target,
+    source: &Path,
+    image: &[u8],
+    args: &[OsString],
+) -> Result<ExitCode> {
     let folder =
         temporary_folder().map_err(|error| format!("cannot create a temporary folder: {error}"))?;
-    let path = folder.join(name);
+    let path = folder.join(name(target, source));
+    let mut command = match target.runner() {
+        [] => Command::new(&path),
+        [runner, options @ ..] => {
+            let mut command = Command::new(runner);
+            command.args(options).arg(&path);
+            command
+        }
+    };
     let child = create(&path)
         .and_then(|mut file| file.write_all(image))
-        .and_then(|()| Command::new(&path).args(args).spawn());
-    // A running program doesn't need its file, and Ctrl-C would leave it here.
+        .and_then(|()| command.args(args).spawn());
+    // A running program doesn't need its file, and Ctrl-C would leave it here. Another
+    // program may not have read it yet.
+    if target.runner().is_empty() {
+        fs::remove_dir_all(&folder).ok();
+    }
+    let status = child.and_then(|mut child| child.wait());
     fs::remove_dir_all(&folder).ok();
-    let status = child
-        .and_then(|mut child| child.wait())
-        .map_err(|error| format!("cannot run `{}`: {error}", path.display()))?;
+    let status = status.map_err(|error| {
+        let program = command.get_program().display();
+        format!("cannot run `{program}`: {error}")
+    })?;
     if let Some(signal) = stopping_signal(status) {
         report(format_args!("signal {signal} stopped the program\n"));
         return Ok(ExitCode::from(
@@ -130,6 +158,6 @@ fn executables_are_named_after_their_programs() {
         ("-.fn", "program"),
         ("missing/main.fn", "main"),
     ] {
-        assert_eq!(name(Path::new(source)), expected, "{source}");
+        assert_eq!(stem(Path::new(source)), expected, "{source}");
     }
 }

@@ -336,7 +336,7 @@ fn wrong_arguments_exit_with_2() {
         (&["build", "-o"], "missing argument for option '-o'", help),
         (
             &["build", "--target", "vax"],
-            "unknown target `vax`, expected x86_64-linux, aarch64-macos or aarch64-linux",
+            "unknown target `vax`, expected x86_64-linux, aarch64-macos, aarch64-linux or wasm32-wasi",
             "",
         ),
     ] {

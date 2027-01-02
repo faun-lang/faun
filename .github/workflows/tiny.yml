@@ -1,5 +1,5 @@
 # What the new compiler builds for arm64, run on an Apple silicon Mac and on
-# Linux. The other checks cover x86-64.
+# Linux, and for WebAssembly. The other checks cover x86-64.
 name: Tiny
 
 on:
@@ -21,6 +21,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --release --locked -p faun-tiny-aarch64 -p faun-tiny-cli
+      - if: runner.os == 'Linux'
+        run: |
+          ulimit -s 130000
+          TARGET=wasm32-wasi RUNNER=$PWD/tiny/cli/tests/wasi.mjs \
+            cargo test --release --locked -p faun-tiny-cli --test programs
       # macOS keeps where in a program it crashed.
       - if: failure() && runner.os == 'macOS'
         run: |

@@ -12,10 +12,12 @@ path = "src/main.rs"
 [dependencies]
 faun-tiny.workspace = true
 faun-tiny-aarch64.workspace = true
+faun-tiny-wasm32.workspace = true
 faun-tiny-x86-64.workspace = true
 
 [build-dependencies]
 faun-tiny-aarch64.workspace = true
+faun-tiny-wasm32.workspace = true
 faun-tiny-x86-64.workspace = true
 
 [dev-dependencies]

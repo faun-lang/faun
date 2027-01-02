@@ -2,7 +2,8 @@
 
 This compiler checks generic definitions with supported signatures and
 checks concrete calls as it follows them from `main!`. It writes an executable
-for macOS on Apple silicon, or for Linux on x86-64 or arm64. It supports
+for macOS on Apple silicon, for Linux on x86-64 or arm64, or a WebAssembly module for
+[WASI](https://wasi.dev). It supports
 [part of the language](CORE.md#supported-programs).
 
 ```sh
@@ -19,6 +20,12 @@ looks for errors. The command line uses
 [lexopt](https://docs.rs/lexopt), because setting up a larger parser such as
 bpaf takes a noticeable part of the time to compile a small program.
 
+`--target wasm32-wasi` writes `fib.wasm`, and `run` then needs
+[wasmtime](https://wasmtime.dev). The module uses the first preview of WASI, and needs an
+engine with tail calls and 128-bit vectors. A program can open files
+in the folder where it runs. Directories, tasks, sockets and other programs are missing.
+A recursion that is too deep ends with an error of the engine.
+
 It has three kinds of crate.
 
 | Crate                                                      | Contents                                                         |
@@ -26,6 +33,7 @@ It has three kinds of crate.
 | [faun-tiny](src/lib.rs)                                    | Parsing, checking, SSA, the `Target` trait and the command line  |
 | [faun-tiny-x86-64](targets/x86-64/src/lib.rs)              | Machine code and the ELF file                                    |
 | [faun-tiny-aarch64](targets/aarch64/src/lib.rs)            | Machine code and the Mach-O and ELF files                         |
+| [faun-tiny-wasm32](targets/wasm32/src/lib.rs)              | The WebAssembly module                                           |
 | [faun-tiny-cli](cli/src/main.rs)                           | The `tiny-core` command, which lists the targets that come with it |
 
 [CORE.md](CORE.md) explains how the compiler works.
@@ -35,15 +43,16 @@ It has three kinds of crate.
 A target can live in this repository or in another one. It implements the two
 traits in [target.rs](src/target.rs). `Target::begin` starts an executable.
 `Emitter::function` receives each function as [SSA](src/ssa.rs), and
-`Emitter::finish` returns the bytes of the file. `Target::has_host` says whether
-the target makes the system calls of x86-64 Linux. Without them it refuses
-programs that use files, sockets, clocks, tasks or other programs.
+`Emitter::finish` returns the bytes of the file. A `Platform` in
+[catalogue.rs](build/catalogue.rs) has the library of a target by its name. The compiler
+refuses a program that uses a part of the library which that lacks.
 
 [SSA](src/ssa.rs) calls helpers for operations such as growing a list,
-sorting and reading standard input. The two native targets share the
+sorting and reading standard input. All targets share the
 [definitions](targets/runtime). Each target supplies its own instructions
-for operations on words, system calls and entry to the program. The emitter
-[generates the helpers](targets/primitives.rs) that the program calls.
+for operations on words, system calls and entry to the program. The native targets
+[generate the helpers](targets/primitives.rs) in one way, and
+[WebAssembly](targets/wasm32/src/helpers.rs) in another.
 A program that only exits gets no helpers.
 
 A command for the new target needs a short `main`. It can include the other
@@ -96,6 +105,14 @@ lacks the system call that opens files, so the tests skip the programs that use 
 ```sh
 TARGET=aarch64-linux RUNNER=qemu-aarch64 cargo test --release -p faun-tiny-cli --test programs
 python3 tiny/fuzz.py target/release/faun target/release/tiny-core --target aarch64-linux --runner qemu-aarch64
+```
+
+[wasi.mjs](cli/tests/wasi.mjs) runs the programs for WebAssembly in Node.js 22. The
+tests skip the programs that need what WASI lacks.
+
+```sh
+ulimit -s 130000
+TARGET=wasm32-wasi RUNNER=$PWD/tiny/cli/tests/wasi.mjs cargo test --release -p faun-tiny-cli --test programs
 ```
 
 ## Comparing two versions

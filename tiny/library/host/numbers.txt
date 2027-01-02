@@ -1,6 +1,7 @@
 # The numbers of the system calls on x86-64 Linux, arm64 Linux and macOS, then other
 # numbers that differ. The build script puts them where `system.fn` has a name with
-# `sys_`. A system without a call has `-` there.
+# `sys_`. A system without a call has `-` there. The fourth system is WASI, whose calls
+# are in the order of `PRIMITIVES` in `targets/lower.rs`.
 accept 288 242 30
 bind 49 200 104
 chdir 80 49 -
@@ -68,3 +69,21 @@ size_at 48 48 96
 no_signal 16384 16384 0
 socket_options 1 1 65535
 socket_error 4 4 4103
+
+grow - - - 1
+fd_write - - - 2
+fd_read - - - 4
+proc_exit - - - 5
+fd_pread - - - 8
+fd_pwrite - - - 9
+fd_filestat_get - - - 10
+fd_sync - - - 11
+fd_close - - - 12
+path_open - - - 13
+path_rename - - - 14
+path_unlink_file - - - 15
+random_get - - - 16
+clock_time_get - - - 17
+poll_oneoff - - - 18
+environ_sizes_get - - - 19
+environ_get - - - 20

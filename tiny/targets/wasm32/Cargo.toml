@@ -1,0 +1,13 @@
+[package]
+name = "faun-tiny-wasm32"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+build = "../lower.rs"
+
+[dependencies]
+faun-tiny.workspace = true
+
+[lints]
+workspace = true
