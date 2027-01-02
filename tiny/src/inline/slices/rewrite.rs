@@ -1,5 +1,6 @@
 //! Write every function again with the lists that `Flow` found as parts.
 use super::super::{Bodies, Body, Function};
+use super::late::END;
 use super::splits::Split;
 use super::{SIZE, START, cuts, record};
 use crate::ssa::{Args, Bin, Block, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
@@ -27,6 +28,11 @@ pub(super) struct Rewriter<'a> {
     pub fields: &'a [(u32, u32, u8)],
     /// Which fields each value has, if it's a record.
     pub kinds: &'a [u32],
+    /// The places of the uses that copy a part, and the part. Places and values have
+    /// their numbers in `Bodies`.
+    pub late: &'a [(u32, u32)],
+    /// The parts that the next instruction takes as lists.
+    pub lists: Vec<(Val, Slice)>,
     /// The splits in this function that only give the places of their parts.
     pub splits: Vec<Split>,
     pub ssa: Ssa,
@@ -47,7 +53,9 @@ impl<'a> Rewriter<'a> {
         self.ssa.literals.extend_from_slice(f.literals);
         self.names.clear();
         self.names.resize(f.repr.len(), whole(Val::NONE));
-        for block in &f.blocks[..if called { f.blocks.len() } else { 1 }] {
+        let [_, first, start, ..] = self.old.start(n);
+        let count = if called { f.blocks.len() } else { 1 };
+        for (i, block) in f.blocks[..count].iter().enumerate() {
             let params = narrow(self.ssa.repr.len());
             for p in block.params() {
                 let first = self.value(f.repr[p.index()]);
@@ -56,10 +64,7 @@ impl<'a> Rewriter<'a> {
             let params = params..narrow(self.ssa.repr.len());
             let code = narrow(self.ssa.code.len());
             let end = if called {
-                for &(v, inst) in &f.code[block.range()] {
-                    self.instruction(v, inst);
-                }
-                self.end(block.end)
+                self.block(block, start, END + narrow(first + i))
             } else {
                 End::Return(Args::default())
             };
@@ -74,6 +79,38 @@ impl<'a> Rewriter<'a> {
                 let pair = (self.name(status), self.name(field));
                 self.ssa.absent.push(pair);
             }
+        }
+    }
+
+    /// Write the code of a block and return its end, with the places of both.
+    fn block(&mut self, block: &Block, start: usize, last: u32) -> End {
+        for at in block.range() {
+            let (v, inst) = self.f.code[at];
+            self.copy(narrow(start + at));
+            self.instruction(v, inst);
+            self.restore();
+        }
+        self.copy(last);
+        let end = self.end(block.end);
+        self.restore();
+        end
+    }
+
+    /// Make lists of the parts that the instruction at this place needs as lists.
+    fn copy(&mut self, at: u32) {
+        let first = self.late.partition_point(|l| l.0 < at);
+        for &(_, x) in self.late[first..].iter().take_while(|l| l.0 == at) {
+            let v = Val::new(wide(x) - self.start);
+            let part = self.names[v.index()];
+            let list = self.listed(part, self.f.repr[v.index()]);
+            self.lists.push((v, part));
+            self.names[v.index()] = whole(list);
+        }
+    }
+
+    fn restore(&mut self) {
+        for (v, part) in self.lists.drain(..) {
+            self.names[v.index()] = part;
         }
     }
 
@@ -292,15 +329,18 @@ impl<'a> Rewriter<'a> {
 
     /// A part that `v` is, or the list for it if that has to be one.
     pub(super) fn copied(&mut self, v: Val, part: Slice) -> Slice {
-        if self.part(v) || part[1..] == [Val::NONE; 2] {
+        if self.part(v) {
             return part;
         }
         let list = self.listed(part, self.f.repr[v.index()]);
         whole(list)
     }
 
-    /// A new list with the items of a part.
+    /// A list with the items of a part, which is new unless the part has them all.
     fn listed(&mut self, [list, mut start, size]: Slice, repr: Repr) -> Val {
+        if start == Val::NONE && size == Val::NONE {
+            return list;
+        }
         if size == Val::NONE {
             let args = self.ssa.arguments([list, start]);
             return self.push(Inst::Host(Host::Suffix, args), repr);

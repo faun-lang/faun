@@ -627,6 +627,13 @@ caller keeps those offsets and the length in its frame. The split still counts
 every separator. An unknown index or a use that could keep the offsets needs
 the ordinary list.
 
+An error often keeps a word of its input, as in
+`Nat.from_str(word).set_error(BadNumber(word))`. Most runs make no error, so the word
+stays a part and the error gets a [copy](src/inline/slices/late.rs). But if a loop
+or a recursive function could then copy the same part at every step, one copy is made
+first. Something that succeeds and keeps the word also needs the copy first, because
+that would only move it.
+
 A `get`, `first` or `last` followed
 by `ok_or` selects the fallback when the index is outside the list.
 
