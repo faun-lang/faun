@@ -4,27 +4,14 @@
 //! Whether a field of a type such as `Slot(k, v)` holds a tuple is only known once its
 //! arguments are, so this changes finished functions.
 use super::Builder;
-use crate::check::{END_LIST, Holder, RECORDS, STRIDE, Ty, Types, payload};
+use crate::check::{Holder, Ty, Types, payload};
 use crate::ssa::{Args, Block, End, Inst, Repr, Ssa, Val, narrow, wide};
-use std::rc::Rc;
-
-/// What each value holds, if it's such a record or a list of them.
-pub(super) type Holders = Vec<Option<Rc<Holder>>>;
-
-/// What a record or the items of a list hold, before the list has the type for items side
-/// by side.
-pub(super) fn holder(types: &Types, ty: Ty) -> Option<&Rc<Holder>> {
-    let ty = payload(ty).unwrap_or(ty);
-    types.holder(if (RECORDS..=END_LIST).contains(&ty) {
-        ty - STRIDE
-    } else {
-        ty
-    })
-}
 
 struct Writer<'a> {
     old: &'a Ssa,
-    holders: &'a Holders,
+    types: &'a Types,
+    /// Original types of the values that hold tuples. Others have zero.
+    holders: &'a [Ty],
     ssa: Ssa,
     /// The new number of each value.
     names: Vec<Val>,
@@ -33,11 +20,12 @@ struct Writer<'a> {
 }
 
 impl Builder {
-    pub(super) fn hold_members(&mut self, holders: &Holders) {
+    pub(super) fn hold_members(&mut self, types: &Types, holders: &[Ty]) {
         let old = std::mem::take(&mut self.ssa);
         let count = old.repr.len();
         let mut out = Writer {
             old: &old,
+            types,
             holders,
             ssa: Ssa {
                 constant: old.constant,
@@ -105,7 +93,7 @@ impl<'a> Writer<'a> {
     }
 
     fn holder(&self, v: Val) -> Option<&'a Holder> {
-        self.holders.get(v.index())?.as_deref()
+        self.types.holder(*self.holders.get(v.index())?)
     }
 
     fn instruction(&mut self, v: Val, mut inst: Inst) {

@@ -1,7 +1,6 @@
 //! Scalar and recursive type constraints for a compilation.
 
 use super::ssa::{Bin, narrow, wide};
-use std::rc::Rc;
 
 pub(crate) type Ty = u32;
 
@@ -320,7 +319,7 @@ impl Flat {
 /// A record, or an item of a list, that holds the members of tuples in place of pointers
 /// to them. Each of its words has the types of the members if it is such a tuple.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Holder(Vec<Option<Box<[Ty]>>>);
+pub(super) struct Holder(Box<[Option<Box<[Ty]>>]>);
 
 impl Holder {
     /// The members of the tuple in a word.
@@ -363,7 +362,7 @@ struct Generics {
     first: Ty,
     applied: Vec<(Ty, Vec<Ty>)>,
     /// What each of those holds, as far as the last one that holds a tuple.
-    holders: Vec<Option<Rc<Holder>>>,
+    holders: Vec<Option<Holder>>,
 }
 
 #[derive(Default)]
@@ -516,10 +515,9 @@ impl Types {
         } else {
             self.item(root)?
         };
-        let holder = self.holder(rows - STRIDE).cloned();
         let (mut pointers, mut width) = (0, 0);
         for (i, &word) in flat.words[..flat.width.into()].iter().enumerate() {
-            if let Some(members) = holder.as_ref().and_then(|h| h.members(i)) {
+            if let Some(members) = self.holder(rows).and_then(|h| h.members(i)) {
                 for &t in members {
                     pointers |= Ty::from(Word::of(t).is_some_and(Word::pointer)) << width;
                     width += 1;
@@ -845,12 +843,12 @@ impl Types {
     fn find_holder(&mut self, i: usize) {
         let holder = self.hold_members(&self.generics.applied[i]);
         if holder.is_some() {
-            self.generics.holders.resize(i, None);
+            self.generics.holders.resize_with(i, || None);
             self.generics.holders.push(holder);
         }
     }
     /// The members of tuples that a type with these arguments holds.
-    fn hold_members(&self, (template, args): &(Ty, Vec<Ty>)) -> Option<Rc<Holder>> {
+    fn hold_members(&self, (template, args): &(Ty, Vec<Ty>)) -> Option<Holder> {
         if *template >= ERRORS && *template < NAMED || *template == RESULT {
             return None;
         }
@@ -865,7 +863,7 @@ impl Types {
         let most = if side == 0 { 12 } else { MOST_WORDS };
         (1..=most)
             .contains(&holder.place(holder.width()))
-            .then(|| Rc::new(holder))
+            .then_some(holder)
     }
     fn tuple_members(&self, t: Ty) -> Option<Box<[Ty]>> {
         if t == TUPLES {
@@ -880,8 +878,10 @@ impl Types {
         (tuple || named).then_some(())?;
         Some(args.iter().map(|&t| self.stored(t)).collect())
     }
-    /// What a type with known arguments holds in place of tuples.
-    pub(super) fn holder(&self, t: Ty) -> Option<&Rc<Holder>> {
+    /// What a record or the items of a list hold in place of tuples.
+    pub(super) fn holder(&self, t: Ty) -> Option<&Holder> {
+        let t = payload(t).unwrap_or(t);
+        let t = item(t).unwrap_or(t);
         let i = wide((ERRORS - 1).wrapping_sub(t));
         self.generics.holders.get(i)?.as_ref()
     }

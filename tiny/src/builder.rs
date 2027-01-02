@@ -108,7 +108,7 @@ impl Resolution {
                 let packed = types.packed(t, self != Self::Defer)?;
                 // `pack` still needs to know which tuples the items hold.
                 let list = Some(types.stored(ty));
-                let list = list.filter(|&t| members::holder(types, t).is_some());
+                let list = list.filter(|&t| types.holder(t).is_some());
                 list.unwrap_or(packed)
             } else {
                 ty
@@ -220,7 +220,7 @@ impl Builder {
                     list
                 };
             }
-            if members::holder(types, slot.ty()).is_some() {
+            if types.holder(slot.ty()).is_some() {
                 self.rows = slot.ty();
             }
             self.open.pop();
@@ -229,7 +229,7 @@ impl Builder {
         Some(&mut self.ssa)
     }
 
-    fn pack_lists(&mut self, types: &mut Types, holders: &mut members::Holders) {
+    fn pack_lists(&mut self, types: &mut Types, holders: &mut Vec<Ty>) {
         let mut last = (0, None);
         for (i, slot) in self.ssa.repr.iter_mut().enumerate() {
             let ty = slot.ty();
@@ -237,9 +237,9 @@ impl Builder {
                 continue;
             }
             // Packing a list loses the type of its items.
-            if let Some(holder) = members::holder(types, ty) {
-                holders.resize(i, None);
-                holders.push(Some(holder.clone()));
+            if types.holder(ty).is_some() {
+                holders.resize(i, 0);
+                holders.push(ty);
             }
             if last.0 != ty {
                 last = (ty, types.packed(ty, true));
@@ -288,7 +288,7 @@ impl Builder {
             }
         }
         if !holders.is_empty() {
-            self.hold_members(&holders);
+            self.hold_members(types, &holders);
         }
     }
 
