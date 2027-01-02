@@ -33,15 +33,6 @@ struct Writer<'a> {
 }
 
 impl Builder {
-    /// Find the values that hold tuples, or nothing if there are none.
-    pub(super) fn holders(&self, types: &Types) -> Holders {
-        let holder = |repr: &Repr| holder(types, repr.ty());
-        if !types.holds() || !self.ssa.repr.iter().any(|r| holder(r).is_some()) {
-            return vec![];
-        }
-        self.ssa.repr.iter().map(|r| holder(r).cloned()).collect()
-    }
-
     pub(super) fn hold_members(&mut self, holders: &Holders) {
         let old = std::mem::take(&mut self.ssa);
         let count = old.repr.len();
@@ -63,7 +54,7 @@ impl Builder {
     }
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
     fn function(&mut self) {
         let old = self.old;
         for block in &old.blocks {
@@ -113,31 +104,31 @@ impl Writer<'_> {
         v
     }
 
-    fn holder(&self, v: Val) -> Option<&Rc<Holder>> {
-        self.holders.get(v.index())?.as_ref()
+    fn holder(&self, v: Val) -> Option<&'a Holder> {
+        self.holders.get(v.index())?.as_deref()
     }
 
     fn instruction(&mut self, v: Val, mut inst: Inst) {
         match inst {
-            Inst::Field(x, i) if let Some(holder) = self.holder(x).cloned() => {
+            Inst::Field(x, i) if let Some(holder) = self.holder(x) => {
                 let (x, at) = (self.name(x), narrow(holder.place(wide(i))));
                 let read = |n| Inst::Field(x, at + n);
                 return self.read(v, holder.members(wide(i)), read);
             }
-            Inst::Read(x, index, i) if let Some(holder) = self.holder(x).cloned() => {
+            Inst::Read(x, index, i) if let Some(holder) = self.holder(x) => {
                 let (x, index) = (self.name(x), self.name(index));
                 let at = holder.place(i.into());
                 let read = |n| Inst::Read(x, index, small(at + wide(n)));
                 return self.read(v, holder.members(i.into()), read);
             }
             Inst::Store(x, index, y, i) | Inst::Replace(x, index, y, i)
-                if let Some(holder) = self.holder(x).cloned() =>
+                if let Some(holder) = self.holder(x) =>
             {
-                return self.write(&holder, (v, inst), (x, index, y, i));
+                return self.write(holder, (v, inst), (x, index, y, i));
             }
             Inst::Record(args) => return self.record(v, args),
-            Inst::Literal(from, to) if let Some(holder) = self.holder(v).cloned() => {
-                inst = self.literal(&holder, v, wide(from)..wide(to));
+            Inst::Literal(from, to) if let Some(holder) = self.holder(v) => {
+                inst = self.literal(holder, v, wide(from)..wide(to));
             }
             _ => {
                 if let Some(args) = inst.args() {
@@ -160,13 +151,13 @@ impl Writer<'_> {
     }
 
     /// Read a field, or make the tuple again from the members in its place.
-    fn read(&mut self, v: Val, members: Option<&Rc<[Ty]>>, read: impl Fn(u32) -> Inst) {
+    fn read(&mut self, v: Val, members: Option<&[Ty]>, read: impl Fn(u32) -> Inst) {
         let Some(members) = members else {
             return self.keep(v, read(0));
         };
         let repr = self.old.repr[v.index()];
         let first = self.ssa.repr.len();
-        for (n, &t) in (0..).zip(&**members) {
+        for (n, &t) in (0..).zip(members) {
             let member = Repr::of(t);
             // Another constructor can have a zero there.
             let member = if repr.can_fail() {
@@ -235,10 +226,10 @@ impl Writer<'_> {
     }
 
     fn record(&mut self, v: Val, args: Args) {
-        let holder = self.holder(v).cloned();
+        let holder = self.holder(v);
         let mut fields = Vec::with_capacity(16);
         for (i, &x) in self.old.args(args).iter().enumerate() {
-            match holder.as_ref().and_then(|h| h.members(i)) {
+            match holder.and_then(|h| h.members(i)) {
                 Some(members) => fields.extend(self.members(x, members)),
                 None => fields.push(self.name(x)),
             }
@@ -259,7 +250,7 @@ impl Writer<'_> {
         let start = narrow(self.ssa.literals.len());
         for item in old.literals[words].chunks(size.max(1)) {
             for (i, &word) in item.iter().enumerate() {
-                let count = holder.members(i).map_or(1, |members| members.len());
+                let count = holder.members(i).map_or(1, <[Ty]>::len);
                 self.ssa.literals.extend(std::iter::repeat_n(word, count));
             }
         }

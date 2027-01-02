@@ -229,12 +229,17 @@ impl Builder {
         Some(&mut self.ssa)
     }
 
-    fn pack_lists(&mut self, types: &mut Types) {
+    fn pack_lists(&mut self, types: &mut Types, holders: &mut members::Holders) {
         let mut last = (0, None);
-        for slot in &mut self.ssa.repr {
+        for (i, slot) in self.ssa.repr.iter_mut().enumerate() {
             let ty = slot.ty();
             if !(RECORD..=END_LIST).contains(&payload(ty).unwrap_or(ty)) {
                 continue;
+            }
+            // Packing a list loses the type of its items.
+            if let Some(holder) = members::holder(types, ty) {
+                holders.resize(i, None);
+                holders.push(Some(holder.clone()));
             }
             if last.0 != ty {
                 last = (ty, types.packed(ty, true));
@@ -260,9 +265,9 @@ impl Builder {
     /// Give the types that are numbers, and the lists whose items are side by side,
     /// their own representation.
     fn pack(&mut self, types: &mut Types) {
-        let holders = self.holders(types);
+        let mut holders = vec![];
         if self.rows != 0 {
-            self.pack_lists(types);
+            self.pack_lists(types, &mut holders);
         }
         for v in &self.optional {
             let slot = &mut self.ssa.repr[v.index()];
