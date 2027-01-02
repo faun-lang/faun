@@ -446,8 +446,16 @@ version = "0.1.0"
 dependencies = [
  "faun-tiny",
  "faun-tiny-aarch64",
+ "faun-tiny-wasm32",
  "faun-tiny-x86-64",
  "libtest-mimic",
+]
+
+[[package]]
+name = "faun-tiny-wasm32"
+version = "0.1.0"
+dependencies = [
+ "faun-tiny",
 ]
 
 [[package]]

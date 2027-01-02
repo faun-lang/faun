@@ -11,7 +11,7 @@ use crate::encode::{
     STORE_DOUBLE, STORE_HALF, STORE_SHORT, WIDE, X0, X17, ZERO, shifted_left,
 };
 use crate::homes::{BITS, DOUBLES, Homes, Loc, WORDS, argument};
-use crate::runtime::{Callee, Helper, Own as Exact};
+use crate::runtime::{Callee, Own as Exact};
 pub(super) use faun_tiny::ssa::REGISTER_ARGUMENTS as ARGS;
 use faun_tiny::ssa::{Constants, Host, Tagged, Val, fits, narrow, wide};
 
@@ -72,6 +72,7 @@ use flow::{Loop, Miss};
 use link::Start;
 use memory::Dead;
 pub(super) use memory::{COUNT, KIND, RECORD_WORDS, SIZE};
+pub use primitives::Helper;
 pub(super) use primitives::table;
 use select::Slow;
 pub(super) use select::{Insts, integer_routine};

@@ -43,4 +43,25 @@ fn system_load(address) { return load(address); }
 fn system_store(address, value) { store(address, value); }
 
 # The number of arguments and the address of the first are the first two words.
-fn system_start() { return heap; }
+# A WebAssembly program has to ask for both.
+fn system_start() {
+    if WASM && !load(heap + 8) { load_args(); }
+    return heap;
+}
+
+# WASI writes the addresses of the arguments as words of 32 bits, before their bytes.
+fn load_args() {
+    if WASM {
+        sizes = heap + SYSTEM_WORDS;
+        call(ARGS_SIZES, sizes, sizes + 4, 0, 0);
+        count = load32(sizes);
+        first = array(count * 8 + load32(sizes + 4), 1) + 8;
+        call(ARGS_GET, first, first + count * 8, 0, 0);
+        store(heap, count);
+        store(heap + 8, first);
+        while count {
+            count = count - 1;
+            store(first + count * 8, load32(first + count * 4));
+        }
+    }
+}

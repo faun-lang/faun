@@ -5,13 +5,13 @@ mod emit;
 #[path = "../../runtime.rs"]
 mod runtime;
 
+pub use emit::Helper;
 use faun_tiny::{Emitter, Target};
-pub use runtime::Helper;
 
 /// The helpers for [`X86_64Linux`] as a Rust table, for a build script.
 #[must_use]
 pub fn helpers() -> String {
-    emit::table(runtime::LINUX, emit::Code::default)
+    emit::table(runtime::ROUTINES, emit::Code::default)
 }
 
 /// Linux on x86-64, with the table from [`helpers`].

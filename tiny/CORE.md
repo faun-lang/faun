@@ -482,14 +482,14 @@ and the fallback. The compiler need not build a result or count a
 reference to the chosen text just to pass it on.
 
 The other fields of `Host`, such as `host.files` and `host.listeners`, have
-their code in the library for [Linux](../library/targets/x86_64-linux) and
-[macOS](../library/targets/aarch64-macos). The build script packs each target's
+their code in the library for [Linux](../library/targets/x86_64-linux),
+[macOS](../library/targets/aarch64-macos) and [WASI](../library/targets/wasm32-wasi). The build script packs each target's
 library like the [library types](#library-types), and stores what they share once.
 The loader adds the modules of each field that a program names. `stdin`, `stdout` and
 `stderr` rarely need theirs, so the compiler adds those only after an error and then
 tries again. A target refuses a
 program that needs a module it lacks. On macOS those are directories, windows, sound
-and other programs.
+and other programs. WASI also lacks tasks and sockets.
 
 [system.fn](library/host/system.fn), with [linux.fn](library/host/linux.fn) or
 [macos.fn](library/host/macos.fn), replaces the library's own module of system
@@ -497,7 +497,8 @@ calls. The build script fills in the numbers of the calls from
 [numbers.txt](library/host/numbers.txt). The code uses routines that only library
 modules can call. `system_call!` takes the number of a system call and up to six
 words or lists of bytes. `system_read!` lets a call write to the end of a list. The
-routines are in [calls.ops](targets/runtime/calls.ops).
+routines are in [calls.ops](targets/runtime/calls.ops). [wasi.fn](library/host/wasi.fn)
+has all of this module for WASI.
 
 Each task of `both!`, `first!` or `within!` has a stack of its own.
 [tasks.ops](targets/runtime/tasks.ops) switches between them where a task waits.
@@ -1999,6 +2000,22 @@ saves it with its live registers, unless the function has a frame.
 macOS only runs signed programs that `dyld` loads. The
 [emitter signs them itself](targets/aarch64/src/macho.rs). They don't call libSystem
 and make their own system calls.
+
+### The WebAssembly target
+
+Each value has a local of 64 bits, and the engine chooses registers. So
+[this target](targets/wasm32/src/lib.rs) writes each function once from its start to its
+end and shares none of the native emitter. A value that the next instruction uses stays
+on the stack and needs no local. [flow.rs](targets/wasm32/src/flow.rs) turns jumps into
+blocks and loops. It relies on the order of the code, in which each loop has one entry.
+
+Large integers and reference counts work as in native code, so an address is the lower
+half of a word. Memory starts with the state of the heap, then 1 MiB for the few
+helpers that need a stack in memory, then the constants.
+
+The build script lowers the [same helpers](targets/runtime) as for the other targets and
+encodes them [for WebAssembly](targets/wasm32/src/helpers.rs). Each WASI function has a
+number, like a system call. A module imports only those that the program can call.
 
 ### Checking changes
 

@@ -1,6 +1,7 @@
 # Raw calls are target instructions. Keep mapping policy shared.
 fn map(size, flags) {
-    p = call(MMAP, 0, size, 3, ANONYMOUS | flags);
+    if WASM { p = call(GROW, size, 0, 0, 0); }
+    else { p = call(MMAP, 0, size, 3, ANONYMOUS | flags); }
     if slt(p, 0) { exit 1; }
     return p;
 }
@@ -34,7 +35,7 @@ fn exit(code) {
 }
 
 fn unmap(p, size) {
-    call(MUNMAP, p, size, 0, 0);
+    if MUNMAP { call(MUNMAP, p, size, 0, 0); }
 }
 
 const HANDLER_STACK = 65536;

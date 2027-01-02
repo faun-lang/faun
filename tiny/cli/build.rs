@@ -9,6 +9,7 @@ fn main() {
         ("x86_64-linux.rs", faun_tiny_x86_64::helpers()),
         ("aarch64-macos.rs", faun_tiny_aarch64::macos_helpers()),
         ("aarch64-linux.rs", faun_tiny_aarch64::linux_helpers()),
+        ("wasm32-wasi.rs", faun_tiny_wasm32::helpers()),
     ] {
         fs::write(out.join(name), table).unwrap();
     }

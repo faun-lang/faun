@@ -16,7 +16,8 @@
 //! `FAUN_BLESS=1` writes the expected results. `COMPILER=target/release/faun`
 //! runs `programs` with the full compiler instead, to check or write them.
 //! `TARGET=aarch64-linux RUNNER=qemu-aarch64` compiles for another machine and
-//! runs the programs in an emulator.
+//! runs the programs in an emulator. So does `TARGET=wasm32-wasi
+//! RUNNER=$PWD/tiny/cli/tests/wasi.mjs`.
 #![cfg_attr(
     not(unix),
     allow(dead_code, unused_imports, reason = "the programs only run on Unix")
@@ -74,6 +75,18 @@ fn main() {}
 fn has_system(path: &Path) -> bool {
     let name = path.file_stem().unwrap().to_str().unwrap();
     let is_macos = env::var("TARGET").map_or(cfg!(target_os = "macos"), |t| t.ends_with("macos"));
+    let parts = [
+        "directories",
+        "programs",
+        "shared_state",
+        "sockets",
+        "tasks",
+        "time_limits",
+        "unnamed_errors",
+    ];
+    if env::var("TARGET").is_ok_and(|t| t.starts_with("wasm")) {
+        return !parts.contains(&name);
+    }
     match name {
         // QEMU 8 lacks the call that opens files.
         "files" => env::var_os("RUNNER").is_none(),

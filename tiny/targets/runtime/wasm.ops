@@ -1,0 +1,27 @@
+# What only WebAssembly needs.
+
+# The upper 64 bits of a product, from products of 32 bits.
+fn high_half(a, b) {
+    x = a >> 32;
+    y = b >> 32;
+    a = a & 0xffffffff;
+    b = b & 0xffffffff;
+    middle = x * b + (a * b >> 32);
+    other = a * y + (middle & 0xffffffff);
+    return x * y + (middle >> 32) + (other >> 32);
+}
+
+# A record of some words, with the count and the kind in `header`.
+fn new_record(words, header) {
+    head = heap + RECORDS + words * 8;
+    record = load(head);
+    if record { store(head, load(record - 8)); } else { record = fresh(words); }
+    store(record - 8, header);
+    return record;
+}
+
+# The order of two doubles that are equal or have none, as 0, 1 or 2.
+fn order_f64(a, b) {
+    if a == b { return 1; }
+    return compare_f64(a, b);
+}

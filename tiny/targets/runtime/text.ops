@@ -352,6 +352,7 @@ fn integer_part(bits, fallback, is_natural) {
 }
 
 fn arg_nat(index, fallback) {
+    if WASM { system_start(); }
     if index >= load(heap) { return hold_number(fallback); }
     text = load(load(heap + 8) + index * 8);
     if load8(text) == 43 { text = text + 1; }
@@ -584,6 +585,7 @@ fn arg_bytes(index) {
 }
 
 fn arguments() {
+    if WASM { system_start(); }
     n = load(heap);
     list = array(n, 8);
     i = 0;

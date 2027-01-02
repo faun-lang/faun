@@ -9,7 +9,6 @@ const OUTPUT_USED = 48;
 # The empty list uses bytes 56 to 79 of the zeroed heap state.
 const EMPTY = 72;
 const SMALL_MAX = 1024;
-const KEEP_LOG = 25;
 # The word before the count says what a value refers to. In a list of numbers it
 # has 3 in its low bits, then the words that an item takes from bit 4 and from
 # bit 8 a mask of those that have held a large number. Items with several words can

@@ -6,6 +6,16 @@ pub trait Target: Sync {
     /// as `x86_64-linux`.
     fn name(&self) -> &'static str;
 
+    /// What the names of its programs end with, after a dot.
+    fn extension(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The command that runs its programs, if the machine can't do that itself.
+    fn runner(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Starts an executable. `source` is the size of the main file in bytes,
     /// to estimate how much room the code needs.
     fn begin(&self, source: usize) -> Box<dyn Emitter>;

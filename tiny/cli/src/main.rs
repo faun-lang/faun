@@ -1,5 +1,6 @@
 //! The compiler with its built-in targets.
 use faun_tiny_aarch64::{Aarch64Linux, Aarch64Macos};
+use faun_tiny_wasm32::Wasm32Wasi;
 use faun_tiny_x86_64::X86_64Linux;
 use std::process::ExitCode;
 
@@ -18,6 +19,10 @@ const ARM: (Aarch64Macos, Aarch64Linux) = {
         Aarch64Linux(include!(concat!(env!("OUT_DIR"), "/aarch64-linux.rs"))),
     )
 };
+const WASM: Wasm32Wasi = {
+    use faun_tiny_wasm32::Helper;
+    Wasm32Wasi(include!(concat!(env!("OUT_DIR"), "/wasm32-wasi.rs")))
+};
 
 /// The allocator of musl maps and unmaps memory dozens of times to build a
 /// small program. This one asks for a few larger pieces and reuses them.
@@ -26,5 +31,5 @@ const ARM: (Aarch64Macos, Aarch64Linux) = {
 static HEAP: heap::Heap = heap::Heap;
 
 fn main() -> ExitCode {
-    faun_tiny::cli::main(&[&LINUX, &ARM.0, &ARM.1])
+    faun_tiny::cli::main(&[&LINUX, &ARM.0, &ARM.1, &WASM])
 }

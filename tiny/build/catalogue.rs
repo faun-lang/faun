@@ -312,10 +312,14 @@ impl Platform {
             .lines()
             .filter(|l| !l.starts_with('#') && !l.is_empty());
         let rows = rows.map(|l| l.split(' ').collect::<Vec<_>>());
-        let numbers = rows.map(|row| (row[0], row[column])).collect();
+        let numbers = rows.filter_map(|row| Some((row[0], *row.get(column)?)));
+        let numbers = numbers.collect();
         let (_, system) = name.split_once('-').unwrap();
-        let system = ["system", system].map(|m| read(&format!("{m}.fn")));
-        let system = numbered(&system.concat(), &numbers);
+        let mut text = read(&format!("{system}.fn"));
+        if system != "wasi" {
+            text.insert_str(0, &read("system.fn"));
+        }
+        let system = numbered(&text, &numbers);
         Self {
             name,
             files: read_library(target),
@@ -629,6 +633,7 @@ pub(crate) fn generate() {
         Platform::read("x86_64-linux", LINUX, 1),
         Platform::read("aarch64-linux", LINUX, 2),
         Platform::read("aarch64-macos", "targets/aarch64-macos", 3),
+        Platform::read("wasm32-wasi", "targets/wasm32-wasi", 4),
     ];
     let files = &platforms[0].files;
     let (mut rows, mut rules) = definitions_and_rules(files);
