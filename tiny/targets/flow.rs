@@ -1103,3 +1103,24 @@ fn large_arm(f: &Ssa, id: usize) -> Option<(usize, usize)> {
     });
     ok.then_some((start, end))
 }
+
+#[test]
+fn a_call_before_a_jump_saves_only_what_its_arm_reads() {
+    let [left, right, argument] = [REGS[0], REGS[1], REGS[2]];
+    // The join itself needs both outer values. Its parameter gets a
+    // register from the jump, so that register isn't live before it.
+    let mut code = Code {
+        frame: true,
+        needs: vec![1 << left | 1 << right, 1 << left | 1 << argument],
+        ..Code::default()
+    };
+    let join = BlockId::new(0);
+    let used = code.jump_needs(join, Some(BlockId::new(1)));
+    assert!(used(Loc::Reg(argument)));
+    assert!(!used(Loc::Reg(right)));
+    assert!(used(Loc::Slot(-8)));
+    assert_eq!(code.saved(WORDS), 1 << left);
+    let used = code.jump_needs(join, None);
+    assert!(used(Loc::Reg(argument)));
+    assert_eq!(code.saved(WORDS), 1 << left | 1 << right);
+}
