@@ -162,6 +162,26 @@ impl Ssa {
     }
 }
 
+impl Ssa {
+    /// The answer to the test of a block, if the bounds of two numbers give it.
+    fn decides(&self, all: &[Range], block: usize) -> Option<bool> {
+        let (op, a, b, ..) = self.blocks[block].test(&self.code)?;
+        let number = |v: Val| {
+            let (repr, range) = (self.repr[v.index()], all[v.index()]);
+            let number = repr == Repr::NUMERAL || repr.exact() || repr.wraps();
+            (number && range.small() && range.min >= 0).then_some(range)
+        };
+        let (a, b) = (number(a)?, number(b)?);
+        match op {
+            Bin::Lt if a.max < b.min => Some(true),
+            Bin::Lt if a.min >= b.max => Some(false),
+            Bin::Ge if a.max < b.min => Some(false),
+            Bin::Ge if a.min >= b.max => Some(true),
+            _ => None,
+        }
+    }
+}
+
 /// The tests that lead to the block that `bound` has reached.
 #[derive(Default)]
 pub(crate) struct Tests {
@@ -175,8 +195,18 @@ pub(crate) struct Tests {
 impl Tests {
     fn begin(&mut self, f: &mut Ssa) {
         f.tested.clear();
+        f.unreached.clear();
         self.from.clear();
         self.from.resize(f.blocks.len(), (u32::MAX, 0));
+    }
+
+    /// Whether no block goes to this one, since the bounds of numbers decide a test.
+    fn misses(&self, f: &mut Ssa, block: usize) -> bool {
+        let misses = block != 0 && self.from[block].0 == u32::MAX;
+        if misses {
+            f.unreached.push(BlockId::new(block));
+        }
+        misses
     }
 
     fn jump(&mut self, from: usize, to: BlockId) {
@@ -186,13 +216,22 @@ impl Tests {
     }
 
     /// Go to the arms of a test, which are of no use without a large number.
-    fn branch(&mut self, f: &Ssa, all: &[Range], from: usize, arms: [BlockId; 2]) {
+    /// If the bounds of its operands decide the test, go just to the arm it takes.
+    fn branch(&mut self, f: &mut Ssa, all: &[Range], from: usize) {
+        let End::Branch(_, yes, no) = f.blocks[from].end else {
+            return;
+        };
+        if let Some(answer) = f.decides(all, from) {
+            let to = if answer { yes } else { no };
+            f.blocks[from].end = End::Jump(to, Args::default());
+            return self.jump(from, to);
+        }
         let large = |v: Val, by: Val| {
             !all[v.index()].small() && (f.repr[v.index()].number() || limits(f, all, v, by))
         };
         let test = f.blocks[from].test(&f.code);
         let useful = test.is_some_and(|(_, a, b, ..)| large(a, b) || large(b, a));
-        for to in arms {
+        for to in [yes, no] {
             self.jump(from, to);
             if !useful {
                 self.from[to.index()].1 = u32::MAX;
@@ -412,15 +451,14 @@ pub(crate) fn bound(
     let mut all = parameters(f);
     tests.begin(f);
     for i in 0..f.blocks.len() {
+        if tests.misses(f, i) {
+            continue;
+        }
         tests.enter(f, &mut all, i);
         follow(f, &mut all, i, results, globals, stored);
-        let (to, args) = match f.blocks[i].end {
-            End::Jump(to, args) => (to, args),
-            End::Branch(_, yes, no) => {
-                tests.branch(f, &all, i, [yes, no]);
-                continue;
-            }
-            End::Return(_) => continue,
+        let End::Jump(to, args) = f.blocks[i].end else {
+            tests.branch(f, &all, i);
+            continue;
         };
         if to.index() > i {
             tests.jump(i, to);
@@ -763,7 +801,7 @@ fn computed(
             min @ 3..64 => Range::new(0, i64::MAX >> (min - 1)),
             _ => return None,
         },
-        Inst::Binary(op @ (Bin::And | Bin::Rem), a, b) if ty == Repr::WORD => {
+        Inst::Binary(op @ (Bin::And | Bin::Rem), a, b) if ty.wraps() => {
             all[a.index()].result(op, all[b.index()], true)
         }
         Inst::Call(..) if ty.number() => callee?[0],
