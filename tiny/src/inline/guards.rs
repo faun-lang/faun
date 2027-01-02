@@ -3,6 +3,34 @@
 use super::Writer;
 use crate::ssa::{Args, Bin, BlockId, End, Inst, Repr, Ssa, Val, narrow};
 
+impl Bin {
+    /// The possible orderings of two integers, one bit for each of less,
+    /// equal and greater. A test holds if it accepts every possibility.
+    const fn outcomes(self) -> u8 {
+        match self {
+            Self::Lt => 1,
+            Self::Eq => 2,
+            Self::Gt => 4,
+            Self::Le => 3,
+            Self::Ne => 5,
+            Self::Ge => 6,
+            _ => 0,
+        }
+    }
+
+    const fn given(self, fact: Self) -> Option<bool> {
+        let (test, possible) = (self.outcomes(), fact.outcomes());
+        if test == 0 || possible == 0 {
+            return None;
+        }
+        match test & possible {
+            0 => Some(false),
+            accepted if accepted == possible => Some(true),
+            _ => None,
+        }
+    }
+}
+
 impl Writer {
     /// Forward edges reach every live block. Mark them as we go and
     /// close the gaps left by any branches we removed.
@@ -14,6 +42,7 @@ impl Writer {
         self.ssa.start_paths();
         self.names.clear();
         self.passed.clear();
+        let mut compared = 0;
         let mut trim = false;
         for i in 0..count {
             if self.ssa.unreached(i) {
@@ -21,7 +50,7 @@ impl Writer {
                 continue;
             }
             if let End::Branch(_, yes, no) = self.ssa.blocks[i].end {
-                if let Some(answer) = self.ssa.answer(i) {
+                if let Some(answer) = self.ssa.answer(i, &mut compared) {
                     let to = if answer { yes } else { no };
                     self.ssa.blocks[i].end = End::Jump(to, Args::default());
                 } else {
@@ -67,14 +96,13 @@ impl Writer {
     /// The arm has only this predecessor, so we know how the test went.
     fn arm(&mut self, from: usize, arm: usize, taken: bool) {
         if let End::Branch(_, yes, no) = self.ssa.blocks[arm].end
-            && let Some(same) = self.repeat(from, arm)
+            && let Some(answer) = self.repeat(from, arm, taken)
         {
-            self.ssa.blocks[arm].end =
-                End::Jump(if taken == same { yes } else { no }, Args::default());
+            self.ssa.blocks[arm].end = End::Jump(if answer { yes } else { no }, Args::default());
         }
     }
 
-    fn repeat(&mut self, from: usize, arm: usize) -> Option<bool> {
+    fn repeat(&mut self, from: usize, arm: usize, taken: bool) -> Option<bool> {
         let test = |i: usize| {
             let block = &self.ssa.blocks[i];
             let (op, a, b, ..) = block.test(&self.ssa.code)?;
@@ -84,22 +112,19 @@ impl Writer {
         };
         let (op, a, b, first) = test(from)?;
         let (other, x, y, second) = test(arm)?;
-        let floats = [a, b]
-            .iter()
-            .any(|v| self.ssa.repr[v.index()].ty() == Repr::DOUBLE.ty());
-        let same = match (op, other) {
-            (Bin::Ge, Bin::Lt) | (Bin::Lt, Bin::Ge) | (Bin::Le, Bin::Gt) | (Bin::Gt, Bin::Le)
-                if !floats =>
-            {
-                false
+        // A NaN can make both disjoint inequalities false.
+        let answer = if [a, b].iter().any(|v| self.ssa.repr[v.index()].float()) {
+            match (op, other) {
+                (Bin::Eq, Bin::Ne) | (Bin::Ne, Bin::Eq) => !taken,
+                _ if op == other => taken,
+                _ => return None,
             }
-            (Bin::Eq, Bin::Ne) | (Bin::Ne, Bin::Eq) => false,
-            _ if op == other && op.compares() => true,
-            _ => return None,
+        } else {
+            other.given(op.on_edge(taken, false))?
         };
         self.number_edge(first.chain(second))?;
         let operands = |a: Val, b: Val| [self.names[a.index()], self.names[b.index()]];
-        (operands(a, b) == operands(x, y)).then_some(same)
+        (operands(a, b) == operands(x, y)).then_some(answer)
     }
 
     /// Give equal expressions along this edge the same name. Only a few
@@ -152,15 +177,24 @@ impl Ssa {
     }
 
     /// The check in `xs.set(i, x)` can have been answered by `xs.get(i)`.
-    fn answer(&self, i: usize) -> Option<bool> {
-        let (Bin::Lt, index, bound, ..) = self.blocks[i].test(&self.code)? else {
+    fn answer(&self, i: usize, compared: &mut u64) -> Option<bool> {
+        let (test, a, b, ..) = self.blocks[i].test(&self.code)?;
+        let seen = *compared & a.bit() != 0;
+        *compared |= a.bit() | b.bit();
+        if !seen || self.repr[a.index()].float() || self.repr[b.index()].float() {
             return None;
-        };
+        }
         self.path(i).find_map(|(from, to)| {
-            let (Bin::Lt, x, y, yes, no) = self.blocks[from].test(&self.code)? else {
+            let (op, x, y, yes, no) = self.blocks[from].test(&self.code)?;
+            if yes == no || x != a && y != a {
                 return None;
-            };
-            (yes != no && x == index && self.same_bound(y, bound)).then_some(yes.index() == to)
+            }
+            let other = if a == x { y } else { x };
+            let fact = op.on_edge(yes.index() == to, x != a);
+            let result = test.given(fact)?;
+            (b == other
+                || self.repr[b.index()] == self.repr[other.index()] && self.same_bound(b, other))
+            .then_some(result)
         })
     }
 }

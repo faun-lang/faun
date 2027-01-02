@@ -194,6 +194,7 @@ struct Lengths {
     contents: Contents,
     incoming: Vec<Incoming>,
     here: usize,
+    compared: u64,
     /// The kind of each list of records that code changes, and a number that the new
     /// one is at most.
     stores: Vec<(usize, Val)>,
@@ -358,6 +359,9 @@ impl Lengths {
 
     /// An upper bound for a natural at this use, and whether it's strict.
     fn upper(&self, f: Body<'_>, x: Val, accept: impl Fn(Val) -> bool) -> Option<(bool, Val)> {
+        if self.compared & x.bit() == 0 {
+            return None;
+        }
         Incoming::path(&self.incoming, self.here).find_map(|(from, to)| {
             let (op, a, b, yes, no) = f.blocks[from].test(f.code)?;
             if yes == no || a != x && b != x {
@@ -596,6 +600,7 @@ impl Lengths {
         if id == 0 || fs.table[id].constant {
             self.sizes[base..base + f.arity()].fill(Unknown);
         }
+        self.compared = 0;
         self.incoming.clear();
         self.incoming.resize(f.blocks.len(), Incoming::None);
         let mut skip = 0;
@@ -617,6 +622,9 @@ impl Lengths {
                     }
                 }
                 End::Branch(..) => {
+                    if let Some((_, a, b, ..)) = block.test(f.code) {
+                        self.compared |= a.bit() | b.bit();
+                    }
                     if let Some((p, a, b)) = minimum(f, index) {
                         let (a, b) = (a + base, b + base);
                         let least = if f.repr[p.index()] == Repr::INT {
