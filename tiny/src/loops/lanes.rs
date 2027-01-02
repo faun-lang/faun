@@ -175,7 +175,10 @@ impl Widen<'_> {
             }
             if let Some(taken) = taken {
                 let (op, a, b, ..) = block.test(&self.f.code)?;
-                self.agree(if taken { op } else { opposite(op)? }, a, b)?;
+                if op == Bin::Order {
+                    return None;
+                }
+                self.agree(op.on_edge(taken, false), a, b)?;
             }
         }
         Some(())
@@ -834,19 +837,6 @@ fn limit(op: Bin, x: u16, y: u16) -> Option<u16> {
         Bin::Min | Bin::And => x.min(y),
         Bin::Max => x.max(y),
         Bin::Or | Bin::Xor => u16::MAX.checked_shr((x | y).leading_zeros()).unwrap_or(0),
-        _ => return None,
-    })
-}
-
-/// The opposite of a comparison of integers.
-const fn opposite(op: Bin) -> Option<Bin> {
-    Some(match op {
-        Bin::Lt => Bin::Ge,
-        Bin::Ge => Bin::Lt,
-        Bin::Le => Bin::Gt,
-        Bin::Gt => Bin::Le,
-        Bin::Eq => Bin::Ne,
-        Bin::Ne => Bin::Eq,
         _ => return None,
     })
 }

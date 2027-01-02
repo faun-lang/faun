@@ -549,7 +549,7 @@ impl<'a> Parser<'a> {
             let Step(op, _, a, b, exit) = test[n];
             let (op, b) = match op {
                 Op::Zero => (Bin::Eq, zero),
-                Op::Binary(op) => (inverse(op), b),
+                Op::Binary(op) => (op.on_edge(false, false), b),
                 _ => continue,
             };
             if exit != index(i) || test[..n].iter().any(|s| s.0 == Op::Call) {
@@ -684,18 +684,6 @@ fn reachable(code: &mut [Step], literals: &[i64]) -> Vec<bool> {
     live
 }
 
-fn inverse(op: Bin) -> Bin {
-    match op {
-        Bin::Eq => Bin::Ne,
-        Bin::Ne => Bin::Eq,
-        Bin::Lt => Bin::Ge,
-        Bin::Ge => Bin::Lt,
-        Bin::Le => Bin::Gt,
-        Bin::Gt => Bin::Le,
-        _ => unreachable!(),
-    }
-}
-
 const fn comparison(op: Op) -> bool {
     matches!(op, Op::Signed | Op::Above) || matches!(op, Op::Binary(bin) if bin.compares())
 }
@@ -822,7 +810,7 @@ fn opposite(Step(op, _, a, b, _): Step) -> Option<(Op, u8)> {
         Op::Zero => (Op::Bits(false), a),
         Op::Bits(any) => (Op::Bits(!any), b),
         Op::Ones(all) => (Op::Ones(!all), 0),
-        Op::Binary(op) => (Op::Binary(inverse(op)), b),
+        Op::Binary(op) => (Op::Binary(op.on_edge(false, false)), b),
         _ => return None,
     })
 }

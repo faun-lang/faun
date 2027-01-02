@@ -104,34 +104,15 @@ impl Ssa {
 
     /// Whether the answer to a comparison of `x` and `y` means that `a` is at least `b`.
     fn tells(&self, op: Bin, yes: bool, [x, y]: [Val; 2], [a, b]: [Val; 2]) -> bool {
-        // What the answer says when it isn't a yes, and the same with the sides swapped.
-        let op = match (op, yes) {
-            (Bin::Eq, false) => Bin::Ne,
-            (Bin::Ne, false) => Bin::Eq,
-            (Bin::Lt, false) => Bin::Ge,
-            (Bin::Ge, false) => Bin::Lt,
-            (Bin::Le, false) => Bin::Gt,
-            (Bin::Gt, false) => Bin::Le,
-            _ => op,
-        };
         let number = |v| match self.earlier(v) {
             Some(Inst::Num(word)) => Some(word),
             _ => None,
         };
-        let (op, other) = if x == a {
-            (op, y)
-        } else if y == a {
-            let swapped = match op {
-                Bin::Lt => Bin::Gt,
-                Bin::Gt => Bin::Lt,
-                Bin::Le => Bin::Ge,
-                Bin::Ge => Bin::Le,
-                _ => op,
-            };
-            (swapped, x)
-        } else {
+        if x != a && y != a {
             return false;
-        };
+        }
+        let op = op.on_edge(yes, x != a);
+        let other = if x == a { y } else { x };
         let least = match (op, number(other)) {
             (Bin::Ne, Some(0)) => 1,
             (Bin::Gt, Some(word)) => word.saturating_add(1),
