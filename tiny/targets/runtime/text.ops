@@ -77,53 +77,61 @@ fn print_int(number) {
     return write_all(at, end - at);
 }
 
+# The bytes that a number of one word takes. Only an exact one can have a sign.
+fn number_size(number, exact) {
+    size = 1;
+    if exact && slt(number, 0) {
+        number = -number;
+        size = 2;
+    }
+    bound = 10;
+    while bound <= number && size < 20 {
+        bound = bound * 10;
+        size = size + 1;
+    }
+    return size;
+}
+
+fn write_small(end, number, exact) {
+    if exact && slt(number, 0) { return store8(write_word(end, -number) - 1, 45); }
+    return write_word(end, number);
+}
+
 fn number_text(number, exact) {
-    end = stack(24) + 24;
-    if exact {
-        digits = unpack(number, stack(16));
+    if exact && is_large(number) {
+        digits = digits_of(number);
         n = load(digits);
-        text = 0;
         # Divide in the result buffer. Allow 20 bytes per word at each
         # end so the copy of the decimal digits never overlaps.
-        if n > 1 {
-            text = array(40 * n, 1);
-            end = text + 8 + 40 * n;
-        }
+        text = array(40 * n, 1);
+        end = text + 8 + 40 * n;
         at = write_number(number, digits, end);
-        if text {
-            store(text, end - at);
-            copy(text + 8, at, end - at);
-            return text;
-        }
-    } else {
-        at = write_word(end, number);
+        store(text, end - at);
+        copy(text + 8, at, end - at);
+        return text;
     }
-    return copy_range(at, end - at, 1);
+    size = number_size(number, exact);
+    text = array(size, 1);
+    write_small(text + 8 + size, number, exact);
+    return text;
 }
 
 # The same at the end of a text, which this takes.
 fn append_number(text, number, exact) {
-    end = stack(24) + 24;
-    if exact {
-        digits = unpack(number, stack(16));
-        if load(digits) > 1 {
-            digits = number_text(number, 1);
-            text = concat(text, digits, 1);
-            discard(digits);
-            return text;
-        }
-        at = write_number(number, digits, end);
-    } else {
-        at = write_word(end, number);
+    if exact && is_large(number) {
+        digits = number_text(number, 1);
+        text = concat(text, digits, 1);
+        discard(digits);
+        return text;
     }
     n = load(text);
-    size = end - at;
+    size = number_size(number, exact);
     if load32(text - 8) == 1 && slt(n + size + 23, load(text - 16)) {
         store(text, n + size);
     } else {
         text = move_items(text, size, 1);
     }
-    copy(text + 8 + n, at, size);
+    write_small(text + 8 + n + size, number, exact);
     return text;
 }
 
