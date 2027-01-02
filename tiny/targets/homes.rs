@@ -64,6 +64,7 @@ struct Home {
 pub(super) type Need = [u32; 2];
 
 /// How many registers a loop needs.
+#[derive(Default)]
 struct Loop {
     /// Where its code ends.
     end: usize,
@@ -327,11 +328,8 @@ impl Homes {
                 self.loops.push(Loop {
                     end: wide(block.code.end),
                     first,
-                    now: [0; 2],
-                    most: [0; 2],
-                    outside: [0; 2],
-                    calls: false,
                     innermost: jumps.peek().is_none_or(|&(last, _)| last <= header),
+                    ..Loop::default()
                 });
             }
             self.measure(f, block, &open);
