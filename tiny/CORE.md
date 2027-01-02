@@ -616,6 +616,12 @@ from a helper, as in `slots.flat_map(filled)`. [flat.rs](src/inline/flat.rs) put
 those items straight into the result, after inlining. The loop counts the words so
 far, and the result starts with room for the longest row at every step.
 
+Any other row is added to the result in its own step. If the code makes the row there,
+as in `xs.flat_map(|x| ys.keep_if(f))`, [joined.rs](src/inline/joined.rs) first makes
+room for it at the end of the result, and then its items go there. This also works for
+`built.concat(xs.map(f))` in a fold. If the row comes from a `flat_map` itself, that one
+adds to the list of the outer one.
+
 A parser skips spaces, looks at the next bytes, and then drops those too. Each step
 would make another list, and a copy if something still needs the text. So
 [slices.rs](src/inline/slices.rs) passes a list that the program only reads and cuts

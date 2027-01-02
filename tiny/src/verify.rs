@@ -2106,7 +2106,7 @@ main!(h) -> h.exit!(U8.wrap(quoted(List.repeat(34, h.args!().size())).size()))";
             program.function(f).unwrap();
             code(f)
                 .iter()
-                .any(|i| matches!(i, Inst::Host(Host::Flatten, _)))
+                .any(|i| matches!(i, Inst::Host(Host::Concat | Host::Grow, _)))
         });
         assert_eq!(found, joins);
     }
@@ -3109,7 +3109,7 @@ main!(host) -> (
         assert_eq!(
             instructions
                 .iter()
-                .any(|op| matches!(op, Inst::Host(Host::Flatten, _))),
+                .any(|op| matches!(op, Inst::Host(Host::Grow, _))),
             !flat
         );
     }

@@ -1,0 +1,77 @@
+# Rows that go straight into the result of a `flat_map` or a `concat`.
+Named = {name: Str, size: Nat}
+
+below : (List(Nat), Nat) -> List(Nat)
+below(rows, n) -> rows.flat_map(|row| List.range(row).keep_if(|i| i % n != 1))
+
+named : (List(Str), Nat) -> List(Named)
+named(words, n) -> words.flat_map(|word|
+  List.range(n).map(|i| {name: word.repeat(i), size: 10.pow(i * 12)})
+)
+
+from_table : (List(List(Nat)), List(Nat)) -> List(Nat)
+from_table(table, places) -> places.flat_map(|i| table.get(i).ok_or([]))
+
+nested : (Nat, List(Nat)) -> List(Nat)
+nested(n, list) -> List.range(n).flat_map(|a|
+  list.flat_map(|b| List.range(b).flat_map(|c| List.range(c).map(|d| a + b * c + d)))
+)
+
+# The function that the `map` takes reads the list so far.
+growing : (Nat, List(Nat)) -> List(Nat)
+growing(n, start) -> List.range(n).fold(start, |built, i|
+  built.concat(List.range(i).map(|j| built.get(j).ok_or(0) + built.size()))
+)
+
+# Each step keeps the list so far.
+kept : (Nat, List(Str)) -> List(List(Str))
+kept(n, words) -> (
+  (_, all) = List.range(n).fold((words, []), |(built, all), i| (
+    next = built.concat(words.keep_if(|word| word.size() != i).map(|word| word.concat("!")))
+    (next, all.append(built))
+  ))
+  all
+)
+
+either : (List(Nat), Nat) -> List(Nat)
+either(list, n) -> list.flat_map(|x|
+  if x < n then List.range(x).map(|i| i * x)
+  if x == n then []
+  else list
+)
+
+# The list starts with the result of another loop, and the row comes first.
+after : (List(Nat), Nat) -> List(Nat)
+after(list, n) -> (
+  row = list.map(|x| x * n)
+  list.keep_if(|x| x > n).concat(row)
+)
+
+# The first row is empty.
+labels : Nat -> List(Str)
+labels(n) -> List.range(n).flat_map(|i| List.range(i).map(|j| "${i}-${j}"))
+
+first_long : (List(Nat), Nat) -> List(Nat)
+first_long(list, n) -> List.range(n).fold([], |built, i| (
+  row = list.keep_if(|x| x > i)
+  if row.size() < n then built else built.concat(row)
+))
+
+main!(host) -> (
+  n = host.args!().size() + 3
+  none = List.range(n).keep_if(|i| i > n)
+  numbers = List.range(n).map(|i| i * 2 + 1)
+  words = ["some", "words"].map(.concat("s".repeat(n)))
+  host.println!("${below(numbers, n)} ${below(none, n)} ${below([0, 0], n)} ${below([0, 1], 5)}")
+  all = named(words, n)
+  host.println!("${all.map(|x| x.name)} ${all.map(|x| x.size)} ${named(words, n - 3).size()}")
+  host.println!("${from_table([numbers, none, [n]], [0, 1, 2, 3, 0])} ${numbers}")
+  host.println!("${nested(n, numbers.keep(3))} ${nested(n, none)}")
+  host.println!("${growing(n + 3, numbers)} ${growing(n, none)} ${numbers}")
+  host.println!("${kept(n + 3, words)} ${words}")
+  host.println!("${either(numbers, n)} ${numbers}")
+  host.println!("${after(numbers, n)} ${after(none, n)} ${first_long(numbers, n)}")
+  repeated = [].concat(List.repeat("a".repeat(n), n - 3))
+  host.println!("${labels(n)} ${repeated}")
+  host.exit!(0)
+)

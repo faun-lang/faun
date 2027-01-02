@@ -13,6 +13,7 @@ mod columns;
 mod flat;
 mod guards;
 mod holes;
+mod joined;
 mod literals;
 mod project;
 mod recurrence;
