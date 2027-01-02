@@ -1,0 +1,10 @@
+# run: 0, 1, 429496730, 2147483652, 768614336404564650, 768614336404564651, 1152921504606846976, 1152921504606846977, 2305843009213693951, 2305843009213693952, 9223372036854775808, 18446744073709551616
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  x = Int.of_nat(n)
+  naturals = [n * 2, n * 3, 5 * n + 1, n * 536870911, n * 536870912]
+  integers = [x, 0 - x].flat_map(|i| [i * 2, 3 * i, i * -3, i * 536870911, i * 536870912])
+  products = naturals.map(.inspect()).join(" ")
+  signed = integers.map(.inspect()).join(" ")
+  "${products} ${signed}"
+))
