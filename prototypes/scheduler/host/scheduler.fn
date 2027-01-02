@@ -152,7 +152,7 @@ Fifo : {
 
 # How many turns the tasks have before the system is asked what else is ready.
 most_turns : Nat
-most_turns = 64
+most_turns = 256
 
 next : Fifo -> (Fifo, Action)
 next(fifo) -> fifo.ready is (

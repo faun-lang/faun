@@ -6,6 +6,7 @@ export {
   keep!, give_up!, take!, take_when_told!, put!, retry!,
   start_task!, resume_task!, wrap, unwrap,
   clock!, sleep!, exit!, socket!, option!, poller!,
+  start_program!,
 }
 
 # How far a task got: to its end, or to a request with the rest of the task. `Done` is true
@@ -23,6 +24,8 @@ Step(answer) : [
   Read(U32, Nat, Task(answer)),
   Write(U32, List(U8), Task(answer)),
   Accept(U32, Task(answer)),
+  # Waits until a descriptor may be read, or for `True` written.
+  Ready(U32, Bool, Task(answer)),
   Forget(U32, Task(answer)),
   Both(Step(answer), Step(answer), Task(answer)),
   # Keeps a state that tasks share, and gives it up.
@@ -52,7 +55,7 @@ Answer : [
   Deserted,
 ]
 
-# An open socket.
+# An open descriptor.
 Handle : [Handle(U32)].(
   read! : (Handle, Nat) => Answer where Waits(Read)
   read!(_, _) -> NoTask
@@ -63,11 +66,18 @@ Handle : [Handle(U32)].(
   accept! : Handle => Answer where Waits(Accept)
   accept!(_) -> NoTask
 
-  # Says that another socket may have the number soon.
+  until_ready! : (Handle, Bool) => Answer where Waits(Ready)
+  until_ready!(_, _) -> NoTask
+
+  # Says that another descriptor may have the number soon.
   forget! : Handle => Answer where Waits(Forget)
   forget!(_) -> NoTask
 
   close! : Handle => Nat where Consumes(Handle)
+
+  # How the program of a handle ended, with the options of `waitid`, and a signal to it.
+  wait_program! : (Handle, Nat, Nat) => (List(U8), Nat)
+  signal! : (Handle, Nat) => Nat
 )
 
 sleep_for! : U64 => Answer where Waits(Sleep)
@@ -117,6 +127,8 @@ socket! : (Nat, Nat, Nat) => Nat
 option! : (Raw, Nat, Nat, List(U8)) => Nat
 poller! : Nat => Nat
 exit! : U8 => []
+# See the same routine in the library's `system.fn`.
+start_program! : (List(U8), List(U64), Nat, Nat, Nat, Nat, Nat) => (List(U8), Nat)
 
 # A descriptor by its number. The calls with `now` fail where they would wait.
 Raw : [Raw(U32)].(
@@ -128,6 +140,8 @@ Raw : [Raw(U32)].(
   bind! : (Raw, List(U8)) => Nat
   listen! : (Raw, Nat) => Nat
   connect! : (Raw, List(U8)) => Nat
+  # Waits for an event for some milliseconds. Returns zero if there was none.
+  poll! : (Raw, Nat, Nat) => Nat
 )
 
 # An `epoll`.

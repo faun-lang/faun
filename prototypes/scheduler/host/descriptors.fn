@@ -1,0 +1,73 @@
+# Descriptors that the host knows nothing of but when they are ready.
+
+import system {Handle.*, Answer.*, exit!, start_program!: start_described!}
+
+export {Descriptor, Ended.*, start_program!}
+
+Ended : [Running, Exited(U8), Killed(Nat)].(
+  inspect : Ended -> Str
+)
+
+Descriptor : [Descriptor(Handle)].(
+  # Waits until a read, or a write, would not wait. Only one task at a time can wait for each.
+  until_readable! : Descriptor => Result({}, [Stopped])
+  until_readable!(Descriptor(handle)) -> waited!(handle.until_ready!(False))
+
+  until_writable! : Descriptor => Result({}, [Stopped])
+  until_writable!(Descriptor(handle)) -> waited!(handle.until_ready!(True))
+
+  # How the program of the descriptor ended, without waiting for it.
+  ended! : Descriptor => Result(Ended, [Failed(Nat)])
+  ended!(Descriptor(handle)) -> (
+    # `WNOHANG | WEXITED | WNOWAIT`.
+    (info, result) = handle.wait_program!(16777221, 128)
+    _ = outcome(result)?
+    Ok(how(info))
+  )
+
+  # Ends the program of the descriptor, and waits for that while nothing else runs.
+  end_program! : Descriptor => {}
+  end_program!(Descriptor(handle)) -> (
+    handle.signal!(9)
+    _ = handle.wait_program!(4, 128)
+    {}
+  )
+
+  close! : Descriptor => {}
+  close!(Descriptor(handle)) -> (
+    handle.forget!()
+    handle.close!()
+    {}
+  )
+)
+
+waited! : Answer => Result({}, [Stopped])
+waited!(Did(_, _)) -> Ok({})
+waited!(StopNow) -> Error(Stopped)
+waited!(_) -> exit!(249)
+
+outcome : Nat -> Result(Nat, _)
+outcome(result)
+  if result < 18446744073709547521 then Ok(result)
+  else Error(Failed(18446744073709551615 - (result - 1)))
+
+# A `struct siginfo` has whether the program exited at 8, its number at 16, which is zero if
+# none ended, and its status at 24.
+how : List(U8) -> Ended
+how(info) ->
+  if info.drop(16).keep(4).all(|byte| byte == 0) then Running
+  if info.get(8) == Ok(1) then Exited(info.get(24).ok_or(0))
+  else Killed(info.get(24).ok_or(0).to_nat())
+
+# Starts the program at a path, with this one's streams and an empty environment.
+start_program! : (Str, List(Str)) => Result(Descriptor, [Failed(Nat)])
+start_program!(path, arguments) -> (
+  none = 18446744073709551615
+  words = arguments.prepend(path)
+  (strings, places) = words.fold(([], [0, none]), |(strings, places), word| (
+    strings.concat(word.to_utf8()).append(0), places.append(U64.wrap(strings.size()))
+  ))
+  places = places.append(none).append(none)
+  (_, result) = start_described!(strings, places, words.size(), 0, 1, 2, 8 * places.size())
+  outcome(result).map(|number| Descriptor(Handle(U32.wrap(number))))
+)

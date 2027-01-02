@@ -15,7 +15,7 @@ Slot : [
   Takes(StateId, Task(Answer)), Over(Wrapped),
 ]
 
-Call : [ReadCall(U32, Nat), WriteCall(U32, List(U8)), AcceptCall(U32)]
+Call : [ReadCall(U32, Nat), WriteCall(U32, List(U8)), AcceptCall(U32), ReadyCall(U32, Bool)]
 
 Slots = {
   tasks: List(Slot),
@@ -115,6 +115,8 @@ pause!(scheduler, slots, id, step) -> step is (
     tell!(scheduler, put(slots, id, Calls(WriteCall(number, bytes), task)), Called(id))
   Accept(number, task) then
     tell!(scheduler, put(slots, id, Calls(AcceptCall(number), task)), Called(id))
+  Ready(number, writes, task) then
+    tell!(scheduler, put(slots, id, Calls(ReadyCall(number, writes), task)), Called(id))
   Forget(number, task) then (
     sockets = slots.sockets.set(number.to_nat(), unused)
     pause!(scheduler, {sockets, *slots}, id, resume_task!(task, Fine))
@@ -160,6 +162,10 @@ call!(scheduler, slots, id, call, task) -> (
     ReadCall(number, count) then Raw(number).receive_now!([], count)
     WriteCall(number, bytes) then ([], Raw(number).send_now!(bytes))
     AcceptCall(number) then ([], Raw(number).accept_from!(0, 0, 526336))
+    ReadyCall(number, writes) then (
+      found = Raw(number).poll!(if writes then 4 else 1, 0)
+      ([], if found == 0 then would_wait else 0)
+    )
   )
   if result == would_wait then block!(scheduler, slots, id, call, task)
   else (
@@ -184,9 +190,10 @@ number_of : Call -> Nat
 number_of(ReadCall(number, _)) -> number.to_nat()
 number_of(WriteCall(number, _)) -> number.to_nat()
 number_of(AcceptCall(number)) -> number.to_nat()
+number_of(ReadyCall(number, _)) -> number.to_nat()
 
 with_waiter : (Socket, Call, Waiter) -> Socket
-with_waiter(socket, WriteCall(_, _), writer) -> {writer, *socket}
+with_waiter(socket, WriteCall(_, _) | ReadyCall(_, True), writer) -> {writer, *socket}
 with_waiter(socket, _, reader) -> {reader, *socket}
 
 unwatched : (Slots, Call) -> Slots
