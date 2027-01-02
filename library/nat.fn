@@ -50,13 +50,13 @@ Nat : [Zero, Succ(Nat)].(
   expect Nat.from_utf8([43]) == Error(Malformed)
   expect Nat.from_utf8([49, 255]) == Error(Malformed)
 
-  # Parses a natural from its digits in a base, most significant first. Returns
-  # `Error(Malformed)` unless there is at least one byte and every byte is a
-  # digit below the base.
-  #
-  # The digits after 9 are the ASCII letters from `a` to `z`, in either case, so
-  # the largest useful base is 36. Accepts leading zeros but no sign. See also
-  # `from_utf8`.
+  # Parses a natural from its digits, most significant first. Accepts ASCII
+  # digits `0`–`9` and `a`–`z` in either case, with leading zeros but no sign.
+  # Returns `Error(Malformed)` for empty input or a byte that is not a digit below the base.
+  # Base 0 accepts no digits and base 1 accepts only `0`. Bases above 36 add
+  # no digits: `"10"` in base 37 gives `Ok(37)`. To accept only conventional
+  # bases, check for 2 through 36 before calling.
+  # See also `from_utf8`.
   from_digits : (List(U8), Nat) -> Result(Nat, [Malformed])
   from_digits([], _) -> Error(Malformed)
   from_digits(digits, base) -> digits.try_fold(0, |value, byte|
