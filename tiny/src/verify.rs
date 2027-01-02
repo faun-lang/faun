@@ -1220,6 +1220,32 @@ main!(h) -> (
 }
 
 #[test]
+fn copy_a_slice_from_a_live_list_of_plain_items() {
+    for (item, plain) in [
+        ("U8.wrap(i)", true),
+        ("U32.wrap(i)", true),
+        ("i", false),
+        ("\"${i}\"", false),
+    ] {
+        let text = format!(
+            r#"main!(h) -> h.run!(|{{args}}| (
+  n = args.size()
+  xs = List.range(n).map(|i| {item})
+  part = xs.slice(n / 2, n + 1).reverse()
+  "${{part}} ${{xs}}"
+))"#
+        );
+        let program = build("main.fn", &text).unwrap();
+        let copies = program.functions.values().any(|f| {
+            code(f)
+                .iter()
+                .any(|op| matches!(op, Inst::Host(Host::CopySlice, _)))
+        });
+        assert_eq!(copies, plain, "{item}");
+    }
+}
+
+#[test]
 fn parts_of_a_split_need_a_copy_only_if_something_keeps_them() {
     let build = |first: &str, second: &str| {
         let text = format!(
