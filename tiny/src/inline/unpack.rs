@@ -1295,7 +1295,11 @@ impl Writer {
         let record = if let Some(repr) = result {
             self.push(Inst::Record(args), repr)
         } else {
-            self.push(Inst::Num(0), Repr::NUMERAL)
+            // A parameter only names its fields. Giving it an instruction
+            // would keep an otherwise empty join from forwarding a tail call.
+            let name = Val::new(self.ssa.repr.len());
+            self.ssa.repr.push(Repr::NUMERAL);
+            name
         };
         self.records.push((record, args));
         if let Some(status) = status {
