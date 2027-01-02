@@ -38,17 +38,28 @@ fn equal_numbers(a, b) {
     return 1;
 }
 
+# For up to three words, take the space as array does. Its size includes a
+# 24-byte header, rounded with the items to a multiple of 16. If the free
+# list is empty, array refills it in copy_more.
 fn copy_range(items, count, stride) {
     bytes = count * stride;
-    list = array(count, stride);
-    if bytes > 24 {
-        copy(list + 8, items, bytes);
-        return list;
-    }
+    if bytes > 24 { return copy_more(items, count, stride); }
+    head = heap + SLOTS + ((bytes + 39) & -16);
+    list = load(head);
+    if !list { return copy_more(items, count, stride); }
+    store(head, load(list - 8));
+    store(list - 8, 1);
+    store(list, count);
     # Whole words can go up to seven bytes past the end of both.
     if bytes { store(list + 8, load(items)); }
     if bytes > 8 { store(list + 16, load(items + 8)); }
     if bytes > 16 { store(list + 24, load(items + 16)); }
+    return list;
+}
+
+fn copy_more(items, count, stride) {
+    list = array(count, stride);
+    copy(list + 8, items, count * stride);
     return list;
 }
 
