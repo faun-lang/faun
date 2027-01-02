@@ -169,33 +169,46 @@ impl Ssa {
         self.incoming.resize(self.blocks.len(), Incoming::None);
     }
 
+    pub(crate) fn edge(&mut self, from: usize, to: usize) {
+        Incoming::edge(&mut self.incoming, from, to);
+    }
+
+    pub(crate) fn path(&self, block: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        Incoming::path(&self.incoming, block)
+    }
+}
+
+impl Incoming {
     /// Each parent has a smaller block number. Walk back from the later
     /// block until the paths meet.
-    pub(crate) fn edge(&mut self, from: usize, to: usize) {
-        let old = self.incoming[to];
+    pub(crate) fn edge(edges: &mut [Self], from: usize, to: usize) {
+        let old = edges[to];
         if from >= to {
-            if let Incoming::One(first) = old {
-                self.incoming[to] = Incoming::Loop(first);
+            if let Self::One(first) = old {
+                edges[to] = Self::Loop(first);
             }
-        } else if matches!(old, Incoming::None) {
-            self.incoming[to] = Incoming::One(narrow(from));
+        } else if matches!(old, Self::None) {
+            edges[to] = Self::One(narrow(from));
         } else {
             let (mut a, mut b) = (old.parent(), narrow(from));
             while a != b {
-                (a, b) = (a.min(b), self.incoming[wide(a.max(b))].parent());
+                (a, b) = (a.min(b), edges[wide(a.max(b))].parent());
             }
-            self.incoming[to] = Incoming::Join(a);
+            edges[to] = Self::Join(a);
         }
     }
 
     /// The edges taken on every path to this block.
-    pub(crate) fn path(&self, mut block: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+    pub(crate) fn path(
+        edges: &[Self],
+        mut block: usize,
+    ) -> impl Iterator<Item = (usize, usize)> + '_ {
         std::iter::from_fn(move || {
             while block != 0 {
                 let to = block;
-                let edge = self.incoming[to];
+                let edge = edges[to];
                 block = wide(edge.parent());
-                if matches!(edge, Incoming::One(_) | Incoming::Loop(_)) {
+                if matches!(edge, Self::One(_) | Self::Loop(_)) {
                     return Some((block, to));
                 }
             }

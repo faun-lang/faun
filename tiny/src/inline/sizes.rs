@@ -2,7 +2,7 @@
 //! have a bound on a parameter even when its callers pass different values.
 use super::{Args, Bin, Body, End, Functions, Host, Inst, Repr, Val, narrow, wide};
 use crate::check::{FAILED, KINDS, NATS, NUMS, payload};
-use crate::range::{Contents, FIELDS, Range};
+use crate::range::{Contents, FIELDS, Incoming, Range};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Size {
@@ -113,7 +113,7 @@ impl Size {
         changed
     }
 
-    fn combine(self, other: Self, op: fn(u32, u32) -> Option<u32>) -> Self {
+    fn combine(self, other: Self, op: impl FnOnce(u32, u32) -> Option<u32>) -> Self {
         match (self, other) {
             (Known(a), Known(b)) => op(a, b).map_or(Unknown, Known),
             (Open, _) | (_, Open) => Open,
@@ -130,7 +130,7 @@ enum Source {
     Length(Val),
     Limit(Val),
     Sub(Val, Val),
-    Min(Val, Val),
+    Min(Val, Val, bool),
     Slice(Val, Val, Val),
 }
 
@@ -172,10 +172,16 @@ impl Source {
             Self::Add(a, b) => get(a).combine(get(b), u32::checked_add),
             Self::Next(x) => get(x).combine(Known(1), u32::checked_add),
             Self::Sub(a, b) => get(a).combine(get(b), u32::checked_sub),
-            Self::Min(a, b) => match get(a).combine(get(b), min) {
-                Unknown => Size::one(get(a).most().min(get(b).most())),
-                size => size,
-            },
+            Self::Min(a, b, strict) => {
+                match get(a).combine(get(b), |x, y| min(x, y.saturating_sub(u32::from(strict)))) {
+                    Unknown => Size::one(
+                        get(a)
+                            .most()
+                            .min(get(b).most().saturating_sub(u64::from(strict))),
+                    ),
+                    size => size,
+                }
+            }
             Self::Slice(x, from, n) => get(x)
                 .combine(get(from), |a, b| Some(a.saturating_sub(b)))
                 .combine(get(n), min),
@@ -186,6 +192,8 @@ impl Source {
 #[derive(Default)]
 struct Lengths {
     contents: Contents,
+    incoming: Vec<Incoming>,
+    here: usize,
     /// The kind of each list of records that code changes, and a number that the new
     /// one is at most.
     stores: Vec<(usize, Val)>,
@@ -249,35 +257,16 @@ impl Lengths {
         }
     }
 
-    fn blocks(&mut self, f: Body<'_>, base: usize) {
-        let mut blocks = f.blocks.iter().enumerate();
-        while let Some((index, block)) = blocks.next() {
-            match block.end {
-                End::Jump(to, args) => {
-                    for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
-                        if f.repr[p.index()].number() {
-                            self.natural(p + base, x + base, f.repr[x.index()]);
-                        } else if f.repr[p.index()].pointer() {
-                            self.sources.push((p + base, Source::Value(x + base)));
-                        } else {
-                            self.sizes[base + p.index()] = Size::of_type(f.repr[p.index()]);
-                        }
-                    }
-                }
-                End::Branch(..) => {
-                    if let Some((p, a, b)) = minimum(f, index) {
-                        let (a, b) = (a + base, b + base);
-                        let least = if f.repr[p.index()] == Repr::INT {
-                            Source::Width(Bin::Max, a, b)
-                        } else {
-                            Source::Min(a, b)
-                        };
-                        self.sources.push((p + base, least));
-                        blocks.nth(1);
-                    }
-                }
-                End::Return(_) => {}
-            }
+    /// A jump and a call both pass the bounds from the arm they're in.
+    fn argument(&mut self, f: Body<'_>, base: usize, p: Val, x: Val) {
+        let ty = f.repr[x.index()];
+        if ty == Repr::NAT
+            && let Some((strict, limit)) = self.upper(f, x, |_| true)
+        {
+            self.sources
+                .push((p, Source::Min(x + base, limit + base, strict)));
+        } else {
+            self.natural(p, x + base, ty);
         }
     }
 
@@ -339,7 +328,7 @@ impl Lengths {
                 Some(Source::Width(op, self.operand(f, base, a), b + base))
             }
             (Bin::Mul | Bin::Add | Bin::Xor | Bin::Or | Bin::Max, Repr::NAT, _)
-            | (Bin::And, Repr::WORD, _) => Some(self.width(f, base, at, op, a, b)),
+            | (Bin::And, Repr::WORD, _) => Some(self.width(f, base, op, a, b)),
             (Bin::To, Repr::NAT, Repr::WORD)
             | (Bin::To, Repr::WORD, Repr::NAT)
             | (Bin::To, Repr::INT, Repr::NAT | Repr::INT | Repr::NUMERAL) => {
@@ -348,10 +337,11 @@ impl Lengths {
             (Bin::Min, Repr::NAT, _) => Some(Source::Min(
                 self.operand(f, base, a),
                 self.operand(f, base, b),
+                false,
             )),
             (Bin::Rem, Repr::WORD, _) => Some(Source::Width(op, a + base, b + base)),
             (Bin::Sub, Repr::WORD, _) => Some(Source::Sub(a + base, b + base)),
-            (Bin::Min, Repr::WORD, _) => Some(Source::Min(a + base, b + base)),
+            (Bin::Min, Repr::WORD, _) => Some(Source::Min(a + base, b + base, false)),
             // The bound leaves out the sign.
             (Bin::Add | Bin::Sub | Bin::Mul | Bin::Rem | Bin::Min | Bin::Max, Repr::INT, _) => {
                 let op = match op {
@@ -366,30 +356,26 @@ impl Lengths {
         }
     }
 
+    /// An upper bound for a natural at this use, and whether it's strict.
+    fn upper(&self, f: Body<'_>, x: Val, accept: impl Fn(Val) -> bool) -> Option<(bool, Val)> {
+        Incoming::path(&self.incoming, self.here).find_map(|(from, to)| {
+            let (op, a, b, yes, no) = f.blocks[from].test(f.code)?;
+            if yes == no || a != x && b != x {
+                return None;
+            }
+            let by = if a == x { b } else { a };
+            let op = op.on_edge(yes.index() == to, a != x);
+            (matches!(op, Bin::Lt | Bin::Le | Bin::Eq) && accept(by)).then_some((op == Bin::Lt, by))
+        })
+    }
+
     /// Under i < limit, i + 1 can reach limit but can't pass it.
-    fn width(&self, f: Body<'_>, base: usize, at: usize, op: Bin, a: Val, b: Val) -> Source {
-        if op == Bin::Add
-            && f.repr[a.index()] == Repr::NAT
-            && self.sizes[base + b.index()] == Known(1)
-            && let Some(limit) = upper(f, at, a, |op, _| matches!(op, Bin::Lt | Bin::Gt))
-        {
-            return Source::Limit(limit + base);
-        }
-        // After an early return on a >= limit or a > limit, the
-        // surviving arm keeps the bound across all its joins.
+    fn width(&self, f: Body<'_>, base: usize, op: Bin, a: Val, b: Val) -> Source {
         if matches!(op, Bin::Add | Bin::Mul)
-            && a.index() < f.arity()
             && f.repr[a.index()] == Repr::NAT
-            && let Some((test, left, limit, yes, no)) = f.blocks[0].test(f.code)
-            && a == left
-            && yes.index() == 1
-            && no.index() == 2
-            && matches!(f.blocks[1].end, End::Jump(to, _) if to.index() + 1 == f.blocks.len())
-            && at >= f.blocks[2].range().start
-            && at < f.blocks.last().unwrap().range().start
-            && matches!(test, Bin::Ge | Bin::Gt)
+            && let Some((strict, limit)) = self.upper(f, a, |_| true)
         {
-            if test == Bin::Ge && op == Bin::Add && self.sizes[base + b.index()] == Known(1) {
+            if strict && op == Bin::Add && self.sizes[base + b.index()] == Known(1) {
                 return Source::Limit(limit + base);
             }
             return Source::Width(op, limit + base, b + base);
@@ -498,6 +484,12 @@ impl Lengths {
             .collect()
     }
 
+    /// A store runs only if its index fits. In `if x <= i then xs.set(i, x)`,
+    /// `x` must therefore fit too.
+    fn at_most_index(&self, f: Body<'_>, index: Val, x: Val) -> bool {
+        x == index || self.upper(f, x, |bound| bound == index).is_some()
+    }
+
     fn write(&mut self, f: Body<'_>, base: usize, code: usize, at: usize) {
         let (v, inst) = f.code[at];
         let list = match inst {
@@ -522,7 +514,7 @@ impl Lengths {
                 let ty = f.repr[x.index()];
                 if matches!(inst, Inst::Replace(..)) && (list.packed() || kind == NATS) {
                     self.rewrites.push((code + at, target));
-                    if ty == Repr::NAT && at_most_index(f, at, index, x) {
+                    if ty == Repr::NAT && self.at_most_index(f, index, x) {
                         self.sizes[target.index()].join(INDEX);
                         return;
                     }
@@ -561,21 +553,17 @@ impl Lengths {
         self.natural(target, x + base, f.repr[x.index()]);
     }
 
-    fn function(&mut self, fs: &Functions, id: usize, body: usize) {
+    fn code(&mut self, fs: &Functions, f: Body<'_>, base: usize, code: usize) {
         let mut callee = 0;
-        let f = fs.all.get(body);
-        let [base, _, code, ..] = fs.all.start(body);
-        if id == 0 || fs.table[id].constant {
-            self.sizes[base..base + f.arity()].fill(Unknown);
-        }
-        for (i, &(v, inst)) in f.code.iter().enumerate() {
+        for i in f.blocks[self.here].range() {
+            let (v, inst) = f.code[i];
             if let Inst::Call(to, args) = inst {
                 callee = to.index();
                 let to = wide(fs.table[callee].body);
                 let target = Val::new(fs.all.start(to)[0]);
                 for (j, &x) in f.args(args).iter().enumerate() {
                     if fs.all.all.repr[target.index() + j].exact() {
-                        self.natural(target + j, x + base, f.repr[x.index()]);
+                        self.argument(f, base, target + j, x);
                     } else {
                         self.sources.push((target + j, Source::Value(x + base)));
                     }
@@ -600,7 +588,49 @@ impl Lengths {
                 }
             }
         }
-        self.blocks(f, base);
+    }
+
+    fn function(&mut self, fs: &Functions, id: usize, body: usize) {
+        let f = fs.all.get(body);
+        let [base, _, code, ..] = fs.all.start(body);
+        if id == 0 || fs.table[id].constant {
+            self.sizes[base..base + f.arity()].fill(Unknown);
+        }
+        self.incoming.clear();
+        self.incoming.resize(f.blocks.len(), Incoming::None);
+        let mut skip = 0;
+        for (index, block) in f.blocks.iter().enumerate() {
+            self.here = index;
+            self.code(fs, f, base, code);
+            let mut end = block.end;
+            end.each_target(|to| Incoming::edge(&mut self.incoming, index, to.index()));
+            match end {
+                End::Jump(to, args) if index >= skip => {
+                    for (p, &x) in f.blocks[to.index()].params().zip(f.args(args)) {
+                        if f.repr[p.index()].number() {
+                            self.argument(f, base, p + base, x);
+                        } else if f.repr[p.index()].pointer() {
+                            self.sources.push((p + base, Source::Value(x + base)));
+                        } else {
+                            self.sizes[base + p.index()] = Size::of_type(f.repr[p.index()]);
+                        }
+                    }
+                }
+                End::Branch(..) => {
+                    if let Some((p, a, b)) = minimum(f, index) {
+                        let (a, b) = (a + base, b + base);
+                        let least = if f.repr[p.index()] == Repr::INT {
+                            Source::Width(Bin::Max, a, b)
+                        } else {
+                            Source::Min(a, b, false)
+                        };
+                        self.sources.push((p + base, least));
+                        skip = index + 3;
+                    }
+                }
+                End::Return(_) | End::Jump(..) => {}
+            }
+        }
     }
 }
 
@@ -634,31 +664,6 @@ const fn quiet(inst: Inst) -> bool {
             | Inst::Store(..)
             | Inst::Host(Host::Array | Host::ArgNat, _)
     )
-}
-
-/// Follow the tests on the way into this arm. Stop at a join.
-fn upper(f: Body<'_>, at: usize, x: Val, accept: impl Fn(Bin, Val) -> bool) -> Option<Val> {
-    let mut block = f.blocks.partition_point(|b| b.range().end <= at);
-    while block != 0 {
-        let (op, a, b, yes, no) = f.blocks[block - 1].test(f.code)?;
-        if yes.index() != block || yes == no {
-            break;
-        }
-        if a == x && matches!(op, Bin::Le | Bin::Lt | Bin::Eq) && accept(op, b) {
-            return Some(b);
-        }
-        if b == x && matches!(op, Bin::Ge | Bin::Gt | Bin::Eq) && accept(op, a) {
-            return Some(a);
-        }
-        block -= 1;
-    }
-    None
-}
-
-/// A store runs only if its index fits. In `if x <= i then xs.set(i, x)`,
-/// `x` must therefore fit too.
-fn at_most_index(f: Body<'_>, at: usize, index: Val, x: Val) -> bool {
-    x == index || upper(f, at, x, |_, bound| bound == index).is_some()
 }
 
 // Each item of the result already belonged to a list or comes from an
