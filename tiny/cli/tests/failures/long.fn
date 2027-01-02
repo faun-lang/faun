@@ -1,0 +1,18 @@
+Odd : [Odd(Nat)].(
+  equals : (Odd, Odd) -> Bool
+  equals(_, _) -> False
+  inspect : Odd -> Str
+)
+
+expect [Odd(1)] == [Odd(1)].reverse()
+
+user : (Str, Nat) -> {name: Str, age: Nat, bio: Str}
+user(name, age) -> {name: name, age: age, bio: "${name} has written a rather long biography for all of us to read one day, which has ${age} words."}
+squares = List.range(40).map(|n| n * n)
+text = "a long line of text that goes on and on, to the very end"
+
+expect [user("Ann", 30), user("Bo", 41), user("Cy", 52)] == [user("Bo", 41), user("Cy", 53)]
+expect Map.of_list([("apples", 3), ("pears", 4), ("plums", 9)]) == Map.of_list([("pears", 5), ("apples", 3)])
+expect squares == squares.map(|n| if n % 3 == 0 then n + 1 else n)
+expect text == "a long line of text that goes on and off, to the very end"
+expect Ok(List.range(30)) == Error(text)

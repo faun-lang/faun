@@ -1,8 +1,13 @@
 //! The command line that every compiler shares.
 mod args;
 mod image;
+mod test;
 
-use crate::{Diagnostic, Emitter, FunId, Ssa, Target, modules};
+use crate::{
+    Diagnostic, Emitter, FunId, Ssa, Target,
+    index::Trace,
+    modules::{self, Package},
+};
 use args::{Command, Invocation};
 use faun_diagnostics::colors;
 use faun_syntax::highlight::highlight;
@@ -53,10 +58,13 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
     let (source, text) = read(source)?;
     let read = start.elapsed();
     let mut package = modules::load(target.name(), &source, &text)?;
-    package.trace = command == Command::Run;
-    for warning in package.debug_warnings() {
-        report_error(&warning);
+    if command == Command::Test {
+        return test::run(package, target, &source);
     }
+    if command == Command::Run {
+        package.trace = Trace::Values;
+    }
+    warn(&package);
     let loaded = start.elapsed();
     if command == Command::Check {
         package.check(|| Unwritten)?;
@@ -75,6 +83,13 @@ fn run(invocation: Invocation<'_>) -> Result<ExitCode> {
         report_times([read, loaded, compiled, finished, start.elapsed()]);
     }
     print(format_args!("wrote {}\n", output.display()))
+}
+
+fn warn(package: &Package<'_>) {
+    for warning in package.debug_warnings() {
+        report_error(&warning);
+        report("\n");
+    }
 }
 
 /// Prints how long each stage took, from the times at which they ended.

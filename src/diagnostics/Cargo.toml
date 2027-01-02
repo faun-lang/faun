@@ -6,6 +6,7 @@ license.workspace = true
 description = "What the Faun compiler says: every message, and how it is shown"
 
 [dependencies]
+rustc-hash.workspace = true
 serde.workspace = true
 unicode-width = "0.2"
 

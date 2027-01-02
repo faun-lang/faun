@@ -30,7 +30,7 @@ fn report_failure(failure: Failure) {
         None => failure,
     };
     if colors_stderr() {
-        report_line(failure.colored());
+        report_line(failure.colored(highlight));
     } else {
         report_line(failure);
     }

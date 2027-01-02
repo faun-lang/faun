@@ -1,0 +1,58 @@
+
+Shape : [Dot, Circle(Nat), Named({name: Str, size: Nat})].(
+  inspect : Shape -> Str
+  equals : (Shape, Shape) -> Bool
+)
+Tree(a) : [Leaf, Node(Tree(a), a, Tree(a))].(
+  insert : (Tree(a), a) -> Tree(a) where a.compare : (a, a) -> Order
+  insert(Leaf, x) -> Node(Leaf, x, Leaf)
+  insert(Node(l, y, r), x) -> if x < y then Node(l.insert(x), y, r) else Node(l, y, r.insert(x))
+  size : Tree(a) -> Nat
+  size(Leaf) -> 0
+  size(Node(l, _, r)) -> l.size() + 1 + r.size()
+  inspect : Tree(a) -> Str where Printable(a)
+  equals : (Tree(a), Tree(a)) -> Bool where Equatable(a)
+)
+area(Dot) -> 0
+area(Circle(r)) -> 3 * r * r
+area(Named({size, *})) -> size
+
+parse : Str -> Result(Nat, [Malformed, TooBig])
+parse(text) -> Nat.from_str(text)
+
+expect Circle(2) == Dot
+expect Named({name: "a\nb", size: 3}) == Named({name: "a\nb", size: 4})
+expect area(Circle(2)) < 3
+expect parse("12") == Ok(13)
+expect parse("x") == Ok(13)
+expect parse("x") is Ok(_)
+expect parse("3").map(|n| n + 1).ok_or(0) != 4
+expect 1.5 + 2.0 == 3.25
+expect U8.wrap(200) + U8.wrap(100) == 45
+expect -3 < Int.of_nat(2) - 7
+expect Leaf.insert(3).insert(1) == Leaf.insert(1).insert(3)
+expect Leaf.insert(3).size() == 2
+expect ["a", "b"].map(.size()) == [1, 2]
+expect (1, "x", [True]) == (1, "y", [False])
+expect (
+  (a, b) = (3, [4])
+  b.map(|x| x + a) == [a]
+)
+expect [3, 1, 2].sort() == [3, 2, 1]
+expect [1, 2].sum() == 3 & [1, 2].is_empty() | False == True
+expect True & False
+expect 'a' == 'b'
+expect !True
+expect (
+  r = {x: 1, y: {z: 2}}
+  {x: 2, *r}.y.z == r.x
+)
+expect [Ok(1), Error(Bad)] == [Ok(1), Ok(2)]
+expect [1, 2, 3].map(.add(1)) == [1, 2,
+  3]
+expect Map.of_list([("a", 1)]).get("b").ok_or(3) == 4
+expect "é${1 + 1}".size() == 2 # comment
+expect [
+  1 + 1,
+  2
+] == [3]

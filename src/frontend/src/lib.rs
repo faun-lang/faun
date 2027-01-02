@@ -34,8 +34,6 @@ mod coverage;
 mod debug;
 pub mod declarations;
 mod derive;
-mod diagram;
-pub mod examples;
 mod expectations;
 mod first_order;
 pub mod hir;
@@ -76,10 +74,10 @@ mod workers;
 pub use analysis::{
     CheckedProgram, ResolvedPackage, analyze_package, check_resolved, checked, resolve_package,
 };
-pub use diagram::Failure;
 pub use expectations::{Reporting, Selection};
 pub use faun_diagnostics::closest;
-pub use faun_diagnostics::{Diagnostic, diagnostic};
+pub use faun_diagnostics::{Diagnostic, Expectation, Failure, diagnostic};
+pub use faun_syntax::examples;
 pub use faun_syntax::highlight;
 pub use modules::ModuleId;
 pub use parse::{ParseError, parse, parse_in, parse_module};
@@ -190,24 +188,6 @@ pub struct Tests {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Expectation {
-    pub location: diagnostic::Location,
-    pub source: String,
-    /// The byte offset of `source` in its file.
-    start: u32,
-    /// The definition that this is an example of, as a caller writes it, such
-    /// as `trim` or `Str.trim`.
-    pub example_of: Option<String>,
-}
-
-impl Expectation {
-    fn lines(&self) -> std::ops::Range<usize> {
-        let first = self.location.line;
-        first..first + self.source.lines().count()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TestResults {
     /// The number of records read. It counts every expectation that ran only
     /// with [`Reporting::Each`], since [`Reporting::Failures`] prints no record
@@ -296,7 +276,7 @@ impl Explained {
     pub fn read(self, printed: &[u8]) -> Vec<Failure> {
         let mut failures = self.failures;
         for (failure, record) in failures.iter_mut().zip(expectations::records(printed)) {
-            failure.read(&record, &self.marks);
+            expectations::read(failure, &record, &self.marks);
         }
         failures
     }

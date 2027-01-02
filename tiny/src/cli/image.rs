@@ -7,7 +7,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
-    process::{self, Command, ExitCode, ExitStatus},
+    process::{self, Child, Command, ExitCode, ExitStatus, Output, Stdio},
 };
 
 /// The name of a program's executable: the folder's for a `main.fn`, and the
@@ -94,6 +94,43 @@ pub(super) fn run(
     image: &[u8],
     args: &[OsString],
 ) -> Result<ExitCode> {
+    let status = start(target, source, image, |command| command.args(args))?.status;
+    if let Some(signal) = stopping_signal(status) {
+        report(format_args!("signal {signal} stopped the program\n"));
+        return Ok(ExitCode::from(
+            u8::try_from(128 + signal).unwrap_or(u8::MAX),
+        ));
+    }
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
+}
+
+/// Runs an executable and returns what it writes to standard output.
+pub(super) fn stdout(
+    target: &dyn Target,
+    source: &Path,
+    image: &[u8],
+) -> Result<(ExitStatus, Vec<u8>)> {
+    let output = start(target, source, image, |command| {
+        command.stdout(Stdio::piped())
+    })?;
+    Ok((output.status, output.stdout))
+}
+
+/// Runs an executable and returns what it writes to standard error, even if it stops early.
+pub(super) fn stderr(target: &dyn Target, source: &Path, image: &[u8]) -> Result<Vec<u8>> {
+    let output = start(target, source, image, |command| {
+        command.stdout(Stdio::null()).stderr(Stdio::piped())
+    })?;
+    Ok(output.stderr)
+}
+
+fn start(
+    target: &dyn Target,
+    source: &Path,
+    image: &[u8],
+    set_up: impl FnOnce(&mut Command) -> &mut Command,
+) -> Result<Output> {
     let folder =
         temporary_folder().map_err(|error| format!("cannot create a temporary folder: {error}"))?;
     let path = folder.join(name(target, source));
@@ -107,26 +144,18 @@ pub(super) fn run(
     };
     let child = create(&path)
         .and_then(|mut file| file.write_all(image))
-        .and_then(|()| command.args(args).spawn());
+        .and_then(|()| set_up(&mut command).spawn());
     // A running program doesn't need its file, and Ctrl-C would leave it here. Another
     // program may not have read it yet.
     if target.runner().is_empty() {
         fs::remove_dir_all(&folder).ok();
     }
-    let status = child.and_then(|mut child| child.wait());
+    let output = child.and_then(Child::wait_with_output);
     fs::remove_dir_all(&folder).ok();
-    let status = status.map_err(|error| {
+    output.map_err(|error| {
         let program = command.get_program().display();
-        format!("cannot run `{program}`: {error}")
-    })?;
-    if let Some(signal) = stopping_signal(status) {
-        report(format_args!("signal {signal} stopped the program\n"));
-        return Ok(ExitCode::from(
-            u8::try_from(128 + signal).unwrap_or(u8::MAX),
-        ));
-    }
-    let code = status.code().and_then(|code| u8::try_from(code).ok());
-    Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
+        format!("cannot run `{program}`: {error}").into()
+    })
 }
 
 /// Creates a folder that only this user can read.

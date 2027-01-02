@@ -1,0 +1,9 @@
+Level : Nat.(
+  equals : (Level, Level) -> Bool
+  next : Level -> Level
+  next(Level(n)) -> Level(n + 1)
+)
+level = Level(1)
+
+expect level.next() == Level(1)
+expect [level] == []

@@ -2035,6 +2035,23 @@ The build script lowers the [same helpers](targets/runtime) as for the other tar
 encodes them [for WebAssembly](targets/wasm32/src/helpers.rs). Each WASI function has a
 number, like a system call. A module imports only those that the program can call.
 
+### Testing expectations
+
+`tiny-core test` compiles every `expect` in the package into one program. It
+writes `+` or `-` for each, so the last one shows where a program stopped.
+
+If some are false, the compiler [changes their source](src/explain.rs) and runs just
+those again. `expect size(xs) == 3` becomes
+`expect dbg(2, 1, dbg(1, size(dbg(0, xs))) == 3)`. Here each `dbg` has a number for its place
+in the source, and the 1 after the first number asks for both sides of the comparison. The
+second program [writes the values](src/front/expectations.rs), and
+[`Failure`](../src/diagnostics/src/failure.rs) draws them below the code. `faun test`
+uses the same drawing. A program outside tests gets no extra code for this.
+
+The added calls can keep a type from being decided, as in
+`Map.empty.fold(7, |n, _, _| n) == 8`. Then each false expectation compiles
+on its own, and one that still doesn't compile appears without values.
+
 ### Checking changes
 
 Run the workspace formatter, then lint and test the crates in this directory.

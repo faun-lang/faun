@@ -1,0 +1,43 @@
+nums = [3, 1, 2]
+count = 2
+
+find : (List(Nat), Nat) -> Result(Nat, [Missing])
+find(xs, wanted) -> xs.find(|x| x == wanted)
+
+expect nums.map(|x| x + count).size() == nums.size() * 2
+expect Ok(count) == Ok(3)
+expect -5 + Int.of_nat(count) >= 0
+expect "${count} of ${nums}" == "2 of 3"
+expect {a: count, b: 1} == {b: 1, a: 3}
+expect find(nums, 7).is_ok() & nums.size() > 5
+expect !(count == 2 | nums.is_empty())
+expect find(nums, 9) is Ok(n) & n > 3
+expect find(nums, 3) is (
+  Ok(n) then n + count == 100
+  Error(_) then count == 2
+)
+expect (if count > 1 then count else 1) == 3
+expect (
+  find(nums, 3) is Ok(n) else return False
+  size = nums.size() # three
+  if n > 2 return size == n + 1
+  n == 3
+)
+
+Box : [Box(Nat)].(
+  get : Box -> Nat
+  get(Box(n)) -> n
+  expect (
+    n = Box(3).get()
+    n == 4
+  )
+)
+expect 1 + 1 == 2
+expect find(nums, 9) == Ok(3)
+expect find(nums, 9) == Error(Missing)
+expect Error(Missing) == find(nums, 2)
+expect [] == nums.reverse()
+expect {count, b: 1} == {b: 1, count: 3}
+expect (count, nums) == (3, nums)
+expect "abc".size() == 4
+expect nums is [3, *rest] & rest.size() == 3

@@ -272,6 +272,8 @@ struct Infer<'a> {
     aliases: FxHashMap<(Option<usize>, u32), T>,
     defs: Vec<Def<'a>>,
     expectations: Vec<(usize, Option<u32>, ast::Clause)>,
+    /// The literals and the empty values in them, and the file of each.
+    expected: Vec<(usize, Literals, Literals)>,
     /// The definitions in the order in which their bodies ended.
     order: Vec<usize>,
     /// Whether the pass has read each body.
@@ -295,6 +297,9 @@ struct Infer<'a> {
 
 /// A file, a place in it and what is wrong there.
 pub(super) type Error = (usize, ast::Span, String);
+
+/// Places in a file and the types of what is there.
+type Literals = Vec<(u32, T)>;
 
 /// Check the definitions that the code generator didn't reach.
 pub(super) fn check<'a>(
@@ -419,6 +424,7 @@ impl<'a> Infer<'a> {
             defs: Vec::new(),
             order: Vec::new(),
             expectations: Vec::new(),
+            expected: Vec::new(),
             seen: Vec::new(),
             used: FxHashSet::default(),
             bindings: FxHashMap::default(),
@@ -778,6 +784,9 @@ impl<'a> Infer<'a> {
         self.check_numbers();
         self.settle_defaults();
         self.check_receivers(Terms::CLOSED);
+        let literals = std::mem::take(&mut self.body.literals);
+        let empties = std::mem::take(&mut self.body.empties);
+        self.expected.push((file, literals, empties));
         self.body
             .error
             .take()
@@ -1205,7 +1214,12 @@ impl<'a> Infer<'a> {
 
     /// The literals in a definition, each with an integer type or one of the variables
     /// in its signature.
-    fn numbers(&self, def: &Def<'a>, variables: &[T]) -> Vec<(usize, u32, Number)> {
+    fn numbers(
+        &self,
+        file: usize,
+        literals: &[(u32, T)],
+        variables: &[T],
+    ) -> Vec<(usize, u32, Number)> {
         let binding = |t| {
             if let Some(ty) = self.integer(t) {
                 return Some(Number::Integer(ty));
@@ -1215,9 +1229,9 @@ impl<'a> Infer<'a> {
                 .position(|&v| self.terms.find(t) == v)
                 .map(Number::Parameter)
         };
-        let literals = def.literals.iter();
         literals
-            .filter_map(|&(at, t)| Some((def.file, at, binding(t)?)))
+            .iter()
+            .filter_map(|&(at, t)| Some((file, at, binding(t)?)))
             .collect()
     }
 
@@ -1234,16 +1248,23 @@ impl<'a> Infer<'a> {
         }
     }
 
-    /// Export the types of empty values such as `[]`.
-    fn project_empties(&self, def: &Def<'a>, all: &mut Signatures) {
-        for &(at, t) in &def.empties {
-            let mut projection = self.projection(def.file, true);
+    /// Export the types of the literals in a file and those of empty values such as `[]`.
+    fn export_values(
+        &self,
+        file: usize,
+        [literals, empties]: [&[(u32, T)]; 2],
+        variables: &[T],
+        all: &mut Signatures,
+    ) {
+        all.numbers.extend(self.numbers(file, literals, variables));
+        for &(at, t) in empties {
+            let mut projection = self.projection(file, true);
             let function = matches!(self.terms.get(t), Term::Apply(Head::Function, _));
             if !function
                 && let Some(shape) = projection.project(t)
                 && !projection.holes
             {
-                all.empties.push((def.file, at, shape));
+                all.empties.push((file, at, shape));
                 all.types.extend(projection.types);
             }
         }
@@ -1259,9 +1280,18 @@ impl<'a> Infer<'a> {
         projection.whole(ty, def.name.ends_with('!'), &def.scheme.constraints)
     }
 
+    /// The types of the literals and the empty values in expectations, when requested.
+    fn export_expected(&self, numbers: bool) -> Signatures {
+        let mut all = Signatures::default();
+        for (file, literals, empties) in self.expected.iter().filter(|_| numbers) {
+            self.export_values(*file, [literals, empties], &[], &mut all);
+        }
+        all
+    }
+
     /// Export each scheme and, when requested, the types of its literals.
     fn export(&self, numbers: bool) -> Signatures {
-        let mut all = Signatures::default();
+        let mut all = self.export_expected(numbers);
         for &id in &self.order {
             let (def, (index, at)) = (&self.defs[id], self.indexed(id));
             let key = index.base + at;
@@ -1295,8 +1325,8 @@ impl<'a> Infer<'a> {
                 all.varied.push((def.file, at));
             }
             if numbers {
-                all.numbers.extend(self.numbers(def, &projection.variables));
-                self.project_empties(def, &mut all);
+                let found = [&def.literals[..], &def.empties];
+                self.export_values(def.file, found, &projection.variables, &mut all);
             }
         }
         all.types.sort_unstable();

@@ -319,7 +319,7 @@ fn resolve_module(
         items: Vec::new(),
         expectations: Vec::new(),
         examples: Vec::new(),
-        written_examples: examples(&module.syntax, source),
+        written_examples: examples(&module.syntax.items, &module.syntax.tree, source),
     };
     let mut errors = PassErrors::default();
     for step in in_order(&module.syntax.items, tree) {

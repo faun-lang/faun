@@ -88,6 +88,10 @@ impl<'a> Front<'a, '_> {
         if self.frame.tokens[d.start()].kind == TypeIdent {
             return self.made(self.frame.tokens[d.start()].text(self.frame.file.source));
         }
+        if self.frame.tokens[d.start()].kind == Kind::KwExpect {
+            self.frame.at = d.start() + 1;
+            return self.expr(EXPR_DEPTH);
+        }
         if d.arity() == 0 {
             let value = self.expr(EXPR_DEPTH)?;
             return (self.frame.at == d.end()).then_some(value);
@@ -1863,6 +1867,7 @@ impl ExpressionParser for Reader<'_, '_, '_> {
         } else {
             operand(f, self.next, infix)?
         };
+        f.note_sides(left, b);
         f.infix(op, left, b).ok_or(())
     }
 }

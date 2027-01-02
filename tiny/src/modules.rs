@@ -2,15 +2,17 @@
 use crate::{
     Diagnostic, Emitter, Target,
     check::{ERRORS, RECORD, Ty},
+    explain::{Named, Plan, Rewriter},
     front::{self, Retry},
-    index::{Index, Prelude, SharedRecords, index},
+    index::{DefId, Index, Prelude, SharedRecords, Trace, index},
     infer::{self, Signatures},
     reach::Reach,
-    standard::{EXPORTS, HOST_FIELDS, Library, PRELUDE, module},
+    standard::{EXPORTS, HOST_FIELDS, Library, PRELUDE, lookup, module},
 };
-use faun_diagnostics::Source;
+use faun_diagnostics::{Expectation, Failure, Source, diagnostic::Location};
 use faun_syntax::SyntaxError;
 use faun_syntax::ast::{self, Export, Exposure, Imported, Item, Name};
+use faun_syntax::examples::{examples, whole_expectation};
 use faun_syntax::lex::{self, Kind, Token};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
@@ -41,7 +43,26 @@ pub(super) struct Package<'a> {
     /// Whether any file declares an alias such as `Mode = [Slow, Fast]`.
     sets: bool,
     resources: bool,
-    pub(super) trace: bool,
+    pub(super) trace: Trace,
+    /// The expectations to run in place of `main!`, by their number, if not all.
+    pub(super) tests: Option<Tests>,
+    /// The files of the program's own package, in the order of their imports.
+    own: Vec<usize>,
+}
+
+/// Which expectations to run.
+pub(super) enum Tests {
+    All,
+    Only(Vec<usize>),
+}
+
+/// False expectations and how to get the values of their parts.
+pub(super) struct Explained {
+    /// Each expectation, without values.
+    pub(super) failures: Vec<Failure>,
+    /// What the output of the package means.
+    pub(super) plan: Plan,
+    pub(super) package: Result<Package<'static>>,
 }
 
 struct File<'a> {
@@ -123,7 +144,37 @@ pub(super) fn source(path: &Path, text: &str) -> Source {
 pub(super) fn load<'a>(
     target: &str,
     root: impl Into<PathBuf>,
-    text: &'a str,
+    text: impl Into<Cow<'a, str>>,
+) -> Result<Package<'a>> {
+    let read =
+        |path: &Path| fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()));
+    load_from(target, root.into(), text.into(), read)
+}
+
+/// What a name in `scope` means, or a member of the type `ty`.
+fn named(scopes: &[Index<'_>], scope: &Index<'_>, ty: Option<&str>, name: &str) -> Option<Named> {
+    let function = |def: &DefId| scopes.iter().any(|f| f.is_function(*def));
+    if let Some(ty) = ty {
+        let mut types = scopes
+            .iter()
+            .flat_map(|f| &f.methods)
+            .filter(|m| m.name == ty);
+        let constant = types.any(|m| m.names.get(name).is_some_and(|def| !function(def)));
+        let built_in = lookup(ty, name).is_some_and(|entry| entry.arity == 0);
+        return (!constant && !built_in).then_some(Named::Function);
+    }
+    if scope.names.get(name).is_some_and(function) {
+        return Some(Named::Function);
+    }
+    scope.only_constructor(name).then_some(Named::Constructor)
+}
+
+/// Load a program whose other files come from `read`.
+fn load_from<'a>(
+    target: &str,
+    root: PathBuf,
+    text: Cow<'a, str>,
+    read: impl Fn(&Path) -> std::result::Result<String, String>,
 ) -> Result<Package<'a>> {
     let mut package = Package {
         target: Library::of(target),
@@ -138,16 +189,20 @@ pub(super) fn load<'a>(
         library: 0,
         sets: false,
         resources: false,
-        trace: false,
+        trace: Trace::Nothing,
+        tests: None,
+        own: vec![],
     };
-    package.paths.push(root.into());
+    package.paths.push(root);
     package.packages.push(0);
-    package.add(Cow::Borrowed(text))?;
+    package.add(text)?;
     while package.files.len() < package.paths.len() {
         let path = &package.paths[package.files.len()];
-        let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = read(path)?;
         package.add(Cow::Owned(text))?;
     }
+    let own = package.packages.iter().enumerate().filter(|p| *p.1 == 0);
+    package.own = own.map(|p| p.0).collect();
     if !package.edges.is_empty() {
         package.sort()?;
     }
@@ -155,7 +210,7 @@ pub(super) fn load<'a>(
 }
 
 impl<'a> Package<'a> {
-    pub(super) fn compile(mut self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
+    pub(super) fn compile(&mut self, target: &dyn Target) -> Result<Box<dyn Emitter>> {
         // The main file is the last one.
         let size = self.files.last().map_or(0, |f| f.source.len());
         self.check(|| target.begin(size))
@@ -170,6 +225,124 @@ impl<'a> Package<'a> {
                     .into_warning()
             })
         })
+    }
+
+    /// The file of each expectation and the place of its `expect`, in the order in which
+    /// they run.
+    fn expectations(&self) -> impl Iterator<Item = (usize, u32)> {
+        self.own.iter().flat_map(|&id| {
+            let tokens = self.files[id].tokens.iter();
+            let found = tokens.filter(|t| t.kind == Kind::KwExpect);
+            found.map(move |t| (id, t.start))
+        })
+    }
+
+    pub(super) fn has_expectations(&self) -> bool {
+        self.expectations().next().is_some()
+    }
+
+    fn choose(&self, scopes: &mut [Index<'_>], tests: &Tests) {
+        let all = self.expectations().enumerate();
+        let chosen = all.filter(|(i, _)| match tests {
+            Tests::All => true,
+            Tests::Only(numbers) => numbers.contains(i),
+        });
+        let defs = chosen.filter_map(|(_, (id, start))| {
+            let scope = &scopes[id];
+            let token = scope.tokens.partition_point(|t| t.start < start);
+            DefId::new(scope.base + scope.callback(token)?)
+        });
+        let defs = defs.collect();
+        if let Some(entry) = scopes.last_mut() {
+            entry.tests = Some(defs);
+        }
+    }
+
+    /// Where an expectation starts, if there are that many.
+    pub(super) fn expectation(&self, number: usize) -> Option<Location> {
+        let (id, start) = self.expectations().nth(number)?;
+        let source = source(&self.paths[id], &self.files[id].source);
+        let clause = self
+            .parsed(id)
+            .1
+            .into_iter()
+            .find(|c| c.span.start == start)?;
+        Some(Location::of(&source, clause.span))
+    }
+
+    /// The syntax of a file, and its expectations.
+    fn parsed(&self, id: usize) -> (ast::Module, Vec<ast::Clause>) {
+        let module = faun_syntax::parse(&self.files[id].source).unwrap_or_default();
+        let mut clauses = vec![];
+        for item in &module.items {
+            match item {
+                Item::Expect(c) => clauses.push(*c),
+                Item::Data(d) => {
+                    let methods = module.tree[d.methods].iter();
+                    clauses.extend(methods.filter_map(|m| match m {
+                        ast::MethodItem::Expect(c) => Some(*c),
+                        _ => None,
+                    }));
+                }
+                _ => {}
+            }
+        }
+        (module, clauses)
+    }
+
+    /// Change these expectations, which are false, so that they show their parts.
+    pub(super) fn explain(&self, numbers: &[usize]) -> Result<Explained> {
+        let (mut failures, mut plan) = (vec![], Plan::default());
+        let mut changed = FxHashMap::default();
+        let scopes = self.index(None)?;
+        let first = scopes.len() - self.files.len();
+        let all: Vec<_> = self.expectations().collect();
+        for of_file in numbers.chunk_by(|&a, &b| all[a].0 == all[b].0) {
+            let id = all[of_file[0]].0;
+            let (source, scope) = (&*self.files[id].source, &scopes[first + id]);
+            let (module, clauses) = self.parsed(id);
+            let examples = examples(&module.items, &module.tree, source);
+            let file = self::source(&self.paths[id], source);
+            let names = |ty: Option<&str>, name: &str| named(&scopes, scope, ty, name);
+            let mut rewriter = Rewriter::new(source, &module.tree, names, &mut plan);
+            for &number in of_file {
+                let start = all[number].1;
+                let Some(clause) = clauses.iter().find(|c| c.span.start == start) else {
+                    continue;
+                };
+                rewriter.expectation(failures.len(), clause.results);
+                let example = examples.iter().find(|e| e.expect == clause.span);
+                failures.push(Failure::of(Expectation {
+                    location: Location::of(&file, clause.span),
+                    source: whole_expectation(source, clause.span).to_owned(),
+                    start,
+                    example_of: example.map(|e| e.text(source)),
+                }));
+            }
+            changed.insert(self.paths[id].clone(), rewriter.finish());
+        }
+        let package = self.load_changed(&changed).map(|package| Package {
+            trace: Trace::Parts,
+            tests: Some(Tests::Only(numbers.to_vec())),
+            ..package
+        });
+        Ok(Explained {
+            failures,
+            plan,
+            package,
+        })
+    }
+
+    /// Load the package again with other text for some of its files.
+    fn load_changed(&self, changed: &FxHashMap<PathBuf, String>) -> Result<Package<'static>> {
+        let text = |path: &Path| {
+            let own = self.paths.iter().position(|p| p == path);
+            let own = own.map(|id| self.files[id].source.to_string());
+            let changed = changed.get(path).cloned();
+            changed.or(own).ok_or_else(|| path.display().to_string())
+        };
+        let root = self.paths.last().ok_or("no files")?;
+        load_from(self.target.name, root.clone(), text(root)?.into(), text)
     }
 
     /// Refuse a program that needs a part of the library for another target.
@@ -362,6 +535,9 @@ impl<'a> Package<'a> {
         let mut place = vec![0; order.len()];
         for (at, &id) in order.iter().enumerate() {
             place[id] = at;
+        }
+        for id in &mut self.own {
+            *id = place[*id];
         }
         let files = self.files.drain(..).zip(self.paths.drain(..));
         let mut files: Vec<_> = place.iter().zip(files).collect();
@@ -825,8 +1001,8 @@ impl<'a> Package<'a> {
             let parsed = file.parsed.as_deref();
             let mut scope = index(path, &file.source, tokens, parsed, next, &used)?;
             drop(used);
+            scope.trace = self.trace;
             for at in &file.debug {
-                scope.trace = self.trace;
                 scope.debug_call(at.start);
             }
             scope.share_errors(&mut prelude.tags);
@@ -841,6 +1017,9 @@ impl<'a> Package<'a> {
         scopes[0].declare_errors(prelude.tags);
         self.link_functions(&mut scopes, first)?;
         self.link(&mut scopes[first..])?;
+        if let Some(tests) = &self.tests {
+            self.choose(&mut scopes[first..], tests);
+        }
         Ok(scopes)
     }
 

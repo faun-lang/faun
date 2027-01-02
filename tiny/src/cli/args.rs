@@ -19,11 +19,13 @@ The Faun compiler
 Usage: tiny-core run [OPTIONS] [PATH] [ARGS]...
        tiny-core build [OPTIONS] [PATH]
        tiny-core check [PATH]
+       tiny-core test [OPTIONS] [PATH]
 
 Commands:
     run    Compile a program and run it with ARGS
     build  Compile a program into an executable
     check  Check a program for errors without building it
+    test   Run each `expect` in a package and show the values in those that fail
 
 PATH is the source file, or a folder with a `main.fn`. By default it's the
 folder you are in.
@@ -42,6 +44,7 @@ pub(super) enum Command {
     Run,
     Build,
     Check,
+    Test,
 }
 
 pub(super) struct Invocation<'a> {
@@ -104,8 +107,9 @@ fn command(name: &OsStr) -> Result<Command> {
         "run" => Command::Run,
         "build" => Command::Build,
         "check" => Command::Check,
+        "test" => Command::Test,
         _ => {
-            let help = closest(&name, ["run", "build", "check"]).map_or_else(
+            let help = closest(&name, ["run", "build", "check", "test"]).map_or_else(
                 || "see `tiny-core --help`".to_owned(),
                 |meant| format!("did you mean `{meant}`?"),
             );

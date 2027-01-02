@@ -346,13 +346,25 @@ impl<'a> Alias<'a> {
 /// The name of each error and how many fields it has.
 type ErrorSet<'a> = Vec<(&'a str, usize)>;
 
+/// What `dbg` writes.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Trace {
+    #[default]
+    Nothing,
+    Values,
+    /// The records of [`crate::explain`], and nothing for the calls in the source.
+    Parts,
+}
+
 #[derive(Default)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "facts that don't exclude each other"
 )]
 pub(crate) struct Index<'a> {
-    pub(crate) trace: bool,
+    pub(crate) trace: Trace,
+    /// The expectations to run in place of `main!`.
+    pub(crate) tests: Option<Vec<DefId>>,
     pub(crate) library: bool,
     pub(crate) prelude: Prelude<'a>,
     /// The file that `source` is from, unless `origin` is set.
@@ -403,6 +415,8 @@ pub(crate) struct Index<'a> {
     /// How many parts signatures leave out, as in `parse : Str -> _`.
     holes: usize,
     obligations: bool,
+    /// Each `expect`, until the lambdas are known. Then it is one of those.
+    expectations: Vec<Def>,
     /// The names of sets of errors.
     errors: Vec<(&'a str, u32)>,
     signatures: Vec<Type>,
@@ -1605,6 +1619,7 @@ impl<'a> Index<'a> {
                 c.fields.len().try_into().unwrap_or(0),
             ));
         }
+        lambdas.extend(&self.expectations);
         lambdas.sort_unstable_by_key(|d| d.start);
         self.lambda_start = self.defs.len();
         self.defs.extend(lambdas);
@@ -1658,8 +1673,8 @@ impl<'a> Index<'a> {
                     continue;
                 }
                 Item::Expect(c) => {
-                    self.clause_span(tree, cursor, c, None)?;
-                    self.obligations = true;
+                    let d = self.clause_span(tree, cursor, c, None)?.1;
+                    self.expectations.push(d);
                 }
                 Item::Constraints(a) if !self.in_library() => self.constraint_alias(tree, *a)?,
                 Item::Alias(a) => self.add_alias(tree, *a)?,
@@ -1865,7 +1880,14 @@ impl<'a> Index<'a> {
 
     /// Whether this file has expectations, derived members or signatures to check.
     pub(crate) fn needs_caller(&self) -> bool {
-        self.obligations || self.functions().iter().any(|d| d.needs_inference())
+        self.obligations
+            || !self.expectations.is_empty()
+            || self.functions().iter().any(|d| d.needs_inference())
+    }
+
+    pub(crate) fn is_function(&self, def: DefId) -> bool {
+        let d = self.functions().get(def.index().wrapping_sub(self.base));
+        d.is_some_and(|d| d.arity > 0)
     }
 
     /// Whether some function or constant needs an inferred signature.
@@ -2008,8 +2030,8 @@ impl<'a> Index<'a> {
                     signature = Some(*s);
                 }
                 MethodItem::Expect(c) => {
-                    self.clause_span(tree, cursor, c, None)?;
-                    self.obligations = true;
+                    let d = self.clause_span(tree, cursor, c, None)?.1;
+                    self.expectations.push(d);
                 }
                 MethodItem::Clause(c) => {
                     more = self.clause(batch, cursor, c, signature.take(), more)?;
@@ -2224,15 +2246,33 @@ impl<'a> Index<'a> {
         self.declares_type(name) || self.constructors.iter().any(|c| c.name == name)
     }
 
+    /// Whether this is a constructor's name and not the name of a type.
+    pub(crate) fn only_constructor(&self, name: &str) -> bool {
+        let Prelude {
+            types,
+            constructors,
+            ..
+        } = &self.prelude;
+        let own = self.constructors.iter().any(|c| c.name == name);
+        (own || constructors.iter().any(|c| c.0 == name))
+            && !self.declares_type(name)
+            && types.iter().all(|t| t.0 != name)
+            || matches!(name, standard::ty::TRUE | standard::ty::FALSE)
+    }
+
     /// The constructors of tuples and results.
     pub(crate) fn builtin() -> Self {
         // The front end writes the bodies of these methods.
-        let source = "equals compare hash_into inspect |a, b| (a, b), |a| Ok(a)";
+        let source = "equals compare hash_into inspect |a, b| (a, b), |a| Ok(a) expect";
         let methods = crate::front::Derived::ALL.len();
         let tokens = faun_syntax::lex::lex(source).unwrap_or_default();
-        let (end, ok) = (tokens.len() - 1, tokens.len() - 8);
+        let (end, ok) = (tokens.len() - 2, tokens.len() - 9);
         let defs = (0..methods).map(|i| Def::new(i, i, 2));
-        let lambdas = [Def::new(methods, ok - 1, 2), Def::new(ok, end, 1)];
+        let lambdas = [
+            Def::new(methods, ok - 1, 2),
+            Def::new(ok, end, 1),
+            Def::new(end, end + 1, 0),
+        ];
         let tuples = (0..=BUILTIN_FIELDS.len()).map(|n| (TUPLES + narrow(n), n));
         let tuples = tuples.chain([(PAIR, 2)]);
         let tuples = tuples.map(|(t, n)| Constructor::record(t, n, vec![]));

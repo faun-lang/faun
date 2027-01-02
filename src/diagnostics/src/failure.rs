@@ -14,11 +14,8 @@ use std::path::Path;
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::Expectation;
-use crate::diagnostic::{Paint, WIDTH, cells, painted, shown, visible};
-use crate::expectations::UNIT;
-use crate::highlight::highlight;
-use crate::observe::{Mark, MarkKind};
+use crate::Span;
+use crate::diagnostic::{Highlight, Location, Paint, WIDTH, cells, painted, shown, visible};
 use difference::{Change, Difference, differences};
 
 const TAB: &str = "    ";
@@ -43,27 +40,45 @@ const LISTED: usize = 10;
 
 const NOT_EVALUATED: &str = "(not evaluated)";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Expectation {
+    pub location: Location,
+    pub source: String,
+    /// The byte offset of `source` in its file.
+    pub start: u32,
+    /// The definition that this is an example of, as a caller writes it, such
+    /// as `trim` or `Str.trim`.
+    pub example_of: Option<String>,
+}
+
+impl Expectation {
+    #[must_use]
+    pub fn lines(&self) -> Range<usize> {
+        let first = self.location.line;
+        first..first + self.source.lines().count()
+    }
+}
+
 /// A false expectation and what its parts evaluated to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub expectation: Expectation,
-    seen: Vec<Seen>,
+    /// In the order of their places.
+    notes: Vec<(Range<usize>, Seen)>,
     left: Option<String>,
     right: Option<String>,
 }
 
+/// What running a part of an expectation showed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seen {
-    /// Bytes of the expectation's source.
-    at: Range<usize>,
-    what: What,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum What {
+pub enum Seen {
     Value(String),
-    Remark(String),
+    /// The value isn't shown because this type has no `inspect`.
+    Unshown(String),
     Skipped,
+    /// The sides of the `==` that made the expectation false.
+    Left(String),
+    Right(String),
 }
 
 impl Failure {
@@ -71,41 +86,33 @@ impl Failure {
     pub const fn of(expectation: Expectation) -> Self {
         Self {
             expectation,
-            seen: Vec::new(),
+            notes: Vec::new(),
             left: None,
             right: None,
         }
     }
 
-    pub(crate) fn read(&mut self, record: &str, marks: &[Mark]) {
-        for unit in record.split(char::from(UNIT)).skip(1) {
-            let (number, text) = unit.split_once(':').unwrap_or((unit, ""));
-            let Some(mark) = number.parse().ok().and_then(|at: usize| marks.get(at)) else {
-                continue;
-            };
-            let what = match &mark.kind {
-                MarkKind::Left => {
-                    self.left = Some(text.to_owned());
-                    continue;
-                }
-                MarkKind::Right => {
-                    self.right = Some(text.to_owned());
-                    continue;
-                }
-                MarkKind::Value => What::Value(text.to_owned()),
-                MarkKind::Unshown(ty) => What::Remark(format!("(`{ty}` has no `inspect`)")),
-                MarkKind::Skipped => What::Skipped,
-            };
-            let offset = |at: u32| {
-                usize::try_from(at.saturating_sub(self.expectation.start)).expect("u32 fits usize")
-            };
-            let at = offset(mark.span.start)..offset(mark.span.end);
-            // An enclosing expression is recorded after its parts. If a part
-            // starts at the same place, the enclosing expression replaces it.
-            self.seen.retain(|seen| seen.at.start != at.start);
-            self.seen.push(Seen { at, what });
+    /// Adds what the part at `span` of the file showed. An enclosing expression
+    /// comes after its parts. If a part starts at the same place, the enclosing
+    /// expression replaces it.
+    ///
+    /// # Panics
+    /// If `usize` is smaller than 32 bits.
+    pub fn add(&mut self, span: Span, seen: Seen) {
+        match seen {
+            Seen::Left(text) => self.left = Some(text),
+            Seen::Right(text) => self.right = Some(text),
+            seen => {
+                let offset = |at: u32| {
+                    usize::try_from(at.saturating_sub(self.expectation.start))
+                        .expect("u32 fits usize")
+                };
+                let at = offset(span.start)..offset(span.end);
+                self.notes.retain(|note| note.0.start != at.start);
+                let place = self.notes.partition_point(|note| note.0.start < at.start);
+                self.notes.insert(place, (at, seen));
+            }
         }
-        self.seen.sort_by_key(|seen| seen.at.start);
     }
 
     /// Makes the path of the expectation relative to `base`, if it's inside it.
@@ -116,8 +123,8 @@ impl Failure {
     }
 
     #[must_use]
-    pub const fn colored(&self) -> Colored<'_> {
-        Colored(self)
+    pub const fn colored(&self, highlight: Highlight) -> Colored<'_> {
+        Colored(self, highlight)
     }
 
     fn render(&self, f: &mut fmt::Formatter<'_>, paint: Paint) -> fmt::Result {
@@ -172,17 +179,17 @@ impl Failure {
     fn notes(&self, source: &str, line: &Range<usize>) -> Vec<Note> {
         let column = |at: usize| cells(&visible(&source[line.start..at]));
         let mut notes = Vec::new();
-        for seen in &self.seen {
-            let end = seen.at.end.min(line.end);
-            match &seen.what {
-                What::Skipped => {
-                    let begins = line.contains(&seen.at.start);
+        for (at, seen) in &self.notes {
+            let text = match seen {
+                Seen::Skipped => {
+                    let begins = line.contains(&at.start);
                     let start = if begins {
-                        seen.at.start
+                        at.start
                     } else {
                         line.start + leading_space(&source[line.clone()])
                     };
-                    if start < seen.at.start || start >= end {
+                    let end = at.end.min(line.end);
+                    if start < at.start || start >= end {
                         continue;
                     }
                     let start = column(start);
@@ -191,17 +198,20 @@ impl Failure {
                         skipped: Some(column(end) - start),
                         text: if begins { NOT_EVALUATED } else { "" }.to_owned(),
                     });
+                    continue;
                 }
-                What::Value(text) | What::Remark(text) if line.contains(&seen.at.start) => {
-                    let column = column(seen.at.start);
-                    let text = visible(&text.replace('\n', "\\n").replace('\t', "\\t"));
-                    notes.push(Note {
-                        column,
-                        skipped: None,
-                        text: cut(&text, WIDTH.saturating_sub(column).max(VALUE)),
-                    });
-                }
-                What::Value(_) | What::Remark(_) => {}
+                Seen::Value(text) => text.clone(),
+                Seen::Unshown(ty) => format!("(`{ty}` has no `inspect`)"),
+                Seen::Left(_) | Seen::Right(_) => continue,
+            };
+            if line.contains(&at.start) {
+                let column = column(at.start);
+                let text = visible(&text.replace('\n', "\\n").replace('\t', "\\t"));
+                notes.push(Note {
+                    column,
+                    skipped: None,
+                    text: cut(&text, WIDTH.saturating_sub(column).max(VALUE)),
+                });
             }
         }
         notes
@@ -215,11 +225,11 @@ impl fmt::Display for Failure {
 }
 
 #[derive(Debug)]
-pub struct Colored<'a>(&'a Failure);
+pub struct Colored<'a>(&'a Failure, Highlight);
 
 impl fmt::Display for Colored<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.render(f, Paint::Ansi(highlight))
+        self.0.render(f, Paint::Ansi(self.1))
     }
 }
 

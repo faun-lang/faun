@@ -1,7 +1,7 @@
 //! The types of patterns, expressions and the lines of a block.
 use super::terms::{Head, Kind, T, TagConflict, Term, Terms};
 use super::{Constraint, Infer};
-use crate::standard::ty;
+use crate::{index::Trace, standard::ty};
 use faun_syntax::ast::{
     self, BinaryOp, ExprId, ExprKind, Field, NumeralKind, Pattern, PatternId, Results, Run,
     Statement, UnaryOp,
@@ -849,10 +849,21 @@ impl<'a> Infer<'a> {
     fn call(&mut self, function: ExprId, args: Run<ExprId>) -> T {
         let (tree, source) = (self.body.tree, self.body.source);
         if let ExprKind::Name(name) = tree[function].kind
-            && let [value] = tree[args]
+            && let [form @ .., value] = &tree[args]
             && name.text(source) == "dbg"
         {
-            return self.printable(value);
+            let added = self.files[self.body.file].file.index.trace == Trace::Parts;
+            if form.is_empty() || added {
+                let locals = self.body.locals.len();
+                let t = if form.is_empty() {
+                    self.printable(*value)
+                } else {
+                    self.expr(*value)
+                };
+                // `dbg(r is Ok(x))` binds no names for the code after it.
+                self.body.locals.truncate(locals);
+                return t;
+            }
         }
         if let Some(name) = self.tag_name(function) {
             let args = self.exprs(args);
