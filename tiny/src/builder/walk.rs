@@ -424,8 +424,8 @@ impl Walk<'_> {
 
     /// The position `n` items after `start`.
     fn after(&mut self, start: Val, n: Val) -> Val {
-        match self.builder.ssa.code.last() {
-            Some(&(v, Inst::Num(0))) if v == n => start,
+        match self.builder.made(n) {
+            Some(Inst::Num(0)) => start,
             _ => self.builder.bind(Inst::Binary(Bin::Add, start, n), U64),
         }
     }
@@ -445,7 +445,7 @@ impl Walk<'_> {
         let words = self.builder.bind(Inst::Words(t, 1), super::NUM);
         let first = Inst::Binary(Bin::Mul, start, words);
         let first = self.builder.bind(first, U64);
-        let word = self.builder.bind(Inst::Binary(Bin::Add, first, at), U64);
+        let word = self.after(first, at);
         self.words = Some((t, start, at, word));
         word
     }

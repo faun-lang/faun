@@ -1,6 +1,8 @@
 //! The least and the greatest value that a number can have.
 use crate::check::{ERRORS, FAILED, NATS, NUMS, TRY, Ty, payload};
-use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, RESULTS, Repr, Ssa, Val, narrow, wide};
+use crate::ssa::{
+    Args, Bin, Block, BlockId, End, Host, Inst, RESULTS, Repr, Ssa, Val, narrow, wide,
+};
 
 pub(crate) type Results = [Range; RESULTS];
 
@@ -72,6 +74,91 @@ impl Ssa {
         self.tested[..reached]
             .iter()
             .any(|t| t.v == v && block < t.blocks.end)
+    }
+
+    /// Whether a test before the code that defines `v` rules out that `a` is less than `b`.
+    #[must_use]
+    pub fn covers(&self, v: Val, mut a: Val, mut b: Val) -> bool {
+        let Ok(at) = self.code.binary_search_by_key(&v, |c| c.0) else {
+            return false;
+        };
+        let mut blocks = self.blocks.iter();
+        let Some(mut block) = blocks.position(|b| b.range().contains(&at)) else {
+            return false;
+        };
+        loop {
+            let to = BlockId::new(block);
+            let mut from = (0..block).filter(|&i| {
+                let (mut end, mut found) = (self.blocks[i].end, false);
+                end.each_target(|t| found |= *t == to);
+                found
+            });
+            let (Some(only), None) = (from.next(), from.next()) else {
+                return false;
+            };
+            let params = || self.blocks[block].params();
+            let places = [a, b].map(|x| params().position(|p| p == x));
+            if let End::Jump(_, args) = self.blocks[only].end {
+                // A loop can change the values that its first block takes.
+                if places != [None; 2] && self.repeats(block) {
+                    return false;
+                }
+                let passed = |x, at: Option<usize>| at.map_or(x, |at| self.args(args)[at]);
+                (a, b) = (passed(a, places[0]), passed(b, places[1]));
+            } else if let Some((op, x, y, yes, no)) = self.blocks[only].test(&self.code)
+                && yes != no
+                && self.tells(op, yes == to, [x, y], [a, b])
+            {
+                return true;
+            }
+            block = only;
+        }
+    }
+
+    /// Whether a later block jumps back to this one.
+    fn repeats(&self, block: usize) -> bool {
+        let back = |b: &Block| matches!(b.end, End::Jump(to, _) if to.index() == block);
+        self.blocks[block..].iter().any(back)
+    }
+
+    /// Whether the answer to a comparison of `x` and `y` means that `a` is at least `b`.
+    fn tells(&self, op: Bin, yes: bool, [x, y]: [Val; 2], [a, b]: [Val; 2]) -> bool {
+        // What the answer says when it isn't a yes, and the same with the sides swapped.
+        let op = match (op, yes) {
+            (Bin::Eq, false) => Bin::Ne,
+            (Bin::Ne, false) => Bin::Eq,
+            (Bin::Lt, false) => Bin::Ge,
+            (Bin::Ge, false) => Bin::Lt,
+            (Bin::Le, false) => Bin::Gt,
+            (Bin::Gt, false) => Bin::Le,
+            _ => op,
+        };
+        let number = |v| match self.earlier(v) {
+            Some(Inst::Num(word)) => Some(word),
+            _ => None,
+        };
+        let (op, other) = if x == a {
+            (op, y)
+        } else if y == a {
+            let swapped = match op {
+                Bin::Lt => Bin::Gt,
+                Bin::Gt => Bin::Lt,
+                Bin::Le => Bin::Ge,
+                Bin::Ge => Bin::Le,
+                _ => op,
+            };
+            (swapped, x)
+        } else {
+            return false;
+        };
+        let least = match (op, number(other)) {
+            (Bin::Ne, Some(0)) => 1,
+            (Bin::Gt, Some(word)) => word.saturating_add(1),
+            (Bin::Eq | Bin::Ge, Some(word)) => word,
+            (Bin::Eq | Bin::Ge | Bin::Gt, None) => return other == b,
+            _ => return false,
+        };
+        number(b).is_some_and(|b| (0..=least).contains(&b))
     }
 }
 
@@ -512,12 +599,11 @@ fn repeated(f: &Ssa, all: &mut [Range], header: usize, last: usize, args: Args) 
                 let mut range = first.join(next);
                 let step = COUNT * walk.1.min(1);
                 range.max = range.max.saturating_add(step);
-                if f.repr[p.index()] == Repr::INT {
-                    range.min = range.min.saturating_sub(step);
-                }
+                let natural = f.repr[p.index()] == Repr::NAT;
+                let floor = if natural { 0 } else { i64::MIN };
+                range.min = range.min.saturating_sub(step).max(floor);
                 if range.small() {
-                    all[p.index()] = range;
-                    found |= f.repr[p.index()] == Repr::NAT;
+                    (all[p.index()], found) = (range, found | natural);
                 }
             }
         } else if let Some((counter, passes)) = passes

@@ -104,7 +104,7 @@ impl Code {
                 self.host_call(op, value, f.args(args), f.constants(code[index]));
             }
             _ if home == Loc::None || matches!(inst, Inst::Num(_)) => (),
-            Inst::Binary(op, a, b) => self.arithmetic(op, a, b, value, &code[..index]),
+            Inst::Binary(op, a, b) => self.arithmetic(f, op, [a, b], value, &code[..index]),
             Inst::Result(i) => self.result(home, wide(i)),
             Inst::Global(slot) => self.global(value, slot),
             Inst::Num(_) | Inst::Words(..) => unreachable!(),
@@ -254,13 +254,19 @@ impl Code {
         }
     }
 
-    fn arithmetic(&mut self, op: Bin, a: Val, b: Val, result: Val, before: Insts<'_>) {
+    /// Whether `result` could go below zero, where a natural stops.
+    fn saturates(&self, f: &Ssa, result: Val, from: Val, take: Val) -> bool {
+        let [least, most] = [from, take].map(|v| self.homes.ranges[v.index()]);
+        self.homes.ty(result) == Repr::NAT && least.min < most.max && !f.covers(result, from, take)
+    }
+
+    fn arithmetic(&mut self, ssa: &Ssa, op: Bin, [a, b]: [Val; 2], result: Val, before: Insts<'_>) {
         let home = self.homes.loc(result);
         // Numbers that can't be large are like machine words, except that
-        // subtracting naturals stops at zero.
+        // subtracting naturals can have to stop at zero.
         let plain = [a, b, result].iter().all(|&v| self.homes.small(v))
             && !matches!(op, Bin::Shl | Bin::Shr)
-            && (op, self.homes.ty(result)) != (Bin::Sub, Repr::NAT);
+            && (op != Bin::Sub || !self.saturates(ssa, result, a, b));
         self.operands(op, [a, b], result, plain, before);
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),
