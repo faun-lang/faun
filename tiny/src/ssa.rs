@@ -225,9 +225,17 @@ impl Repr {
         self.packed().then_some(wide(kind))
     }
 
-    /// Leave only this many fields in each packed item.
-    pub(crate) fn keep_fields(&mut self, n: u32) {
-        self.0 = self.0 & 0x8000 | Self::of(self.ty() & !7 | n).0;
+    /// Leave only the fields with these bits in each packed item.
+    pub(crate) fn keep_fields(&mut self, mask: u8) {
+        let n = mask.count_ones().max(1);
+        let ty = if self.pointers() == 0 {
+            self.ty() & !7 | n
+        } else {
+            let kept = (0..8).filter(|i| mask >> i & 1 != 0).zip(0..);
+            let pointers = kept.map(|(i, to)| Ty::from(self.pointers() >> i & 1) << to);
+            PACKED + (pointers.sum::<Ty>() << 3) + n
+        };
+        self.0 = self.0 & 0x8000 | Self::of(ty).0;
     }
 
     /// All fields of a packed item have the same width.
@@ -747,8 +755,9 @@ pub enum Inst {
     Replace(Val, Val, Val, u8),
     /// A small number, or the bits of a double.
     Num(i64),
-    /// The word offset of item i before choosing which fields to keep.
-    Words(u8, i64),
+    /// The word offset of item i in a list of this type, before choosing which fields
+    /// to keep.
+    Words(Ty, i64),
     /// The digits of a numeral of at least 2^61, in base 2^64 in `literals`.
     Numeral(u32, u32),
     /// The number of arguments of the process, with the program's name.

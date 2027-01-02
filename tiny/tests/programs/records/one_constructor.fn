@@ -1,0 +1,61 @@
+# The items of a list need no tag if all of them have the first constructor.
+# run: 1, 9
+
+Shape : [Dot(Nat), Box(Str, Nat), Gone]
+
+Entry(a) : [Kept(a, Nat), Dropped]
+
+grown : Entry(a) -> Entry(a)
+grown(Kept(x, n)) -> Kept(x, n + 1)
+grown(Dropped) -> Dropped
+
+described : Entry(Str) -> Str
+described(Kept(x, n)) -> "${x}=${n}"
+described(Dropped) -> "none"
+
+# Something else reads a default that no list holds.
+at : (List(Entry(Str)), Nat) -> Str
+at(entries, i) -> described(entries.get(i).ok_or(Dropped))
+
+size : Shape -> Nat
+size(Dot(n)) -> n
+size(Box(name, n)) -> name.size() * n
+size(Gone) -> 1000
+
+# These lists do hold another one, which comes from a call, an arm or an update.
+shape : Nat -> Shape
+shape(n) -> if n % 4 == 3 then Gone
+  if n % 2 == 0 then Dot(n)
+  else Box("box", n)
+
+emptied : List(Entry(Nat)) -> List(Entry(Nat))
+emptied(entries) -> entries.map(|entry| entry is (
+  Kept(x, n) if x % 2 == 0 then Dropped else Kept(x, n)
+  Dropped then Kept(0, 0)
+))
+
+total : List(Entry(Nat)) -> Nat
+total([]) -> 0
+total([Kept(x, n), *rest]) -> x * n + total(rest)
+total([Dropped, *rest]) -> 100 + total(rest)
+
+main!(host) -> (
+  n = host.args!().get(1).try_map(Nat.from_utf8).ok_or(5)
+  names = List.range(n).map(|i| Kept("n${i}", i)).append(Kept("last", 7)).map(grown)
+  names = names.update(0, grown).concat(names.keep(1))
+  host.println!("${at(names, 0)} ${at(names, n)} ${at(names, n + 1)} ${at(names, n + 9)}")
+  last = names.reverse().map(described).first().ok_or("")
+  host.println!("${names.map(described)} ${last}")
+  shapes = List.range(n).map(shape)
+  host.println!("${shapes.map(size)} ${shapes.set(0, Gone).map(size).sum()}")
+  pairs = List.range(n).map(|i| Kept(i, i + 1))
+  host.println!("${total(pairs)} ${total(emptied(pairs))} ${total(emptied(emptied(pairs)))}")
+  ages = List.range(n).fold(Map.empty, |map, i| map.insert("k${i % 5}", i))
+  older = ages.map_values(|age| age + 1).update("k0", |age| age * 2)
+  some = ["k0", "z"].map(|key| older.get(key).ok_or(0))
+  host.println!("${older.to_list()} ${some}")
+  seen = List.range(n).fold(Set.empty, |set, i| set.insert((U32.wrap(i % 3), "s")))
+  found = ["s", "t"].map(|text| seen.contains((1, text)))
+  host.println!("${seen.size()} ${found}")
+  host.exit!(0)
+)

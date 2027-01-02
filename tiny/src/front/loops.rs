@@ -48,7 +48,8 @@ impl Front<'_, '_> {
         let Some(n) = self.packed(ty) else {
             return Some(self.ssa.read(list, at, ty));
         };
-        let first = self.ssa.first_word(at, n);
+        let t = self.types.list(ty)?;
+        let first = self.ssa.first_word(at, n, t);
         let start = self.inputs.len();
         let (mut mixed, mut varied) = (0, false);
         for (i, word) in (0..).zip(&*self.item_words(ty)?) {
@@ -78,8 +79,9 @@ impl Front<'_, '_> {
             self.ssa.store(list, at, x.0);
             return Some(());
         };
+        let t = self.types.list(x.1)?;
         let x = self.fields_of(x)?;
-        let first = self.ssa.first_word(at, n);
+        let first = self.ssa.first_word(at, n, t);
         for i in 0..n {
             let field = self.ssa.word_of(x, i.into());
             self.ssa.store_field(list, first, i, field);
@@ -98,9 +100,11 @@ impl Front<'_, '_> {
         };
         let x = self.fields_of((x, t))?;
         let item = old.and_then(|old| self.ssa.item_of(old));
-        let first = match item {
-            Some(item) => item.first,
-            None => self.ssa.first_word(at, n),
+        let first = if let Some(item) = item {
+            item.first
+        } else {
+            let t = self.types.list(t)?;
+            self.ssa.first_word(at, n, t)
         };
         for (i, word) in (0..).zip(&*self.item_words(t)?) {
             let field = self.ssa.word_of(x, i.into());
