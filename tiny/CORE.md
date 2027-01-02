@@ -2033,7 +2033,10 @@ pipeline. A `sum`, `fold`, `any`, `all`, `count`, `find_index` or `size` takes e
 the same loop, so the items need no list. The builder reads the first state of a fold
 before the loop, and its callback after the others. A `find_index` after a filter still gets
 a list, because the filter changes the indexes. At any other end, the loop stores the
-accepted items in an output array and tracks their count. `map2` can also start a pipeline.
+accepted items in an output array and tracks their count. `map2` can also start a pipeline,
+and so can [`running_fold`](tests/programs/fusion/running_fold.fn), whose last item becomes
+another state of the loop. A `with_index` after a filter counts the items that passed it. If
+the chain has a second one of those, the items before it go to a list.
 A pipeline can use named callbacks or lambdas that capture scalars.
 Fusion assumes pure, terminating callbacks. It still relies on recognized
 operations.

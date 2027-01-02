@@ -1,0 +1,53 @@
+# A chain can start with a running fold, and count the items that a filter keeps.
+
+running : Nat -> U64
+running(n) -> List.range(n)
+  .running_fold(7, |state, i| state * 31 + U64.wrap(i))
+  .with_index()
+  .fold(0, |total, (i, x)| total * 3 + (x ^ U64.wrap(i)))
+
+numbered : List(Nat) -> Nat
+numbered(xs) -> xs
+  .keep_if(|x| x % 3 != 0)
+  .with_index()
+  .keep_if(|(i, _)| i % 2 == 0)
+  .map(|(i, x)| i * x)
+  .sum()
+
+# The second count needs a list, because a loop keeps only one.
+numbered_twice : List(Nat) -> List((Nat, (Nat, Nat)))
+numbered_twice(xs) -> xs
+  .keep_if(|x| x % 3 != 0)
+  .with_index()
+  .keep_if(|(i, _)| i % 2 == 0)
+  .with_index()
+
+first_late : List(Nat) -> Bool
+first_late(xs) -> xs.keep_if(|x| x % 4 == 1).with_index().any(|(i, x)| x > 20 & i < 5)
+
+words : List(Nat) -> List(Str)
+words(xs) -> xs.running_fold("", |text, x| "${text}${x}").keep_if(|text| text != "1")
+
+prefixes : List(Nat) -> List((Nat, List(Nat)))
+prefixes(xs) -> xs
+  .running_fold([], |before, x| before.append(x))
+  .keep_if(|before| before.size() != 2)
+  .with_index()
+
+nested : List(Nat) -> List(Nat)
+nested(xs) -> xs.flat_map(|x|
+  List.range(4).running_fold(x, |sum, i| sum + i).map(|sum| sum * 2)
+)
+
+main!(host) -> (
+  xs = [1, 2, 3, 4, 5, 9, 13, 17, 21, 22]
+  host.println!("${running(0)} ${running(1)} ${running(50)}")
+  host.println!("${numbered([])} ${numbered(xs)} ${first_late(xs)} ${first_late([1, 5])}")
+  host.println!("${numbered_twice(xs)}")
+  host.println!("${words(xs.keep(4))} ${xs.running_fold(0, |a, x| a + x).count(|x| x > 9)}")
+  host.println!("${prefixes(xs.keep(4))}")
+  host.println!("${nested([1, 10])} ${xs.running_fold(1, |a, x| a * x).all(|x| x > 0)}")
+  halves = xs.running_fold(0.5, |a, x| a / 2.0 + F64.round_of_nat(x))
+  host.println!("${halves.map(|x| x * 2.0)} ${xs.running_fold(0, |a, x| a + x).sum()}")
+  host.exit!(0)
+)

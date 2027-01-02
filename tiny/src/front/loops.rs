@@ -829,6 +829,29 @@ struct Input {
     collect: bool,
 }
 
+/// What follows in a chain of operations that one loop can run.
+struct Chain {
+    /// The operation that takes the items, and where its arguments start. It's the first
+    /// one itself if they have to go to a list.
+    last: Op,
+    at: usize,
+    /// Whether a `with_index` comes after a filter.
+    counted: bool,
+    /// Whether the loop runs more than the first operation.
+    chained: bool,
+}
+
+impl Chain {
+    const fn new(op: Op, at: usize) -> Self {
+        Self {
+            last: op,
+            at,
+            counted: false,
+            chained: false,
+        }
+    }
+}
+
 /// Each test that an item has to pass, and the block where it holds.
 type Filters = Vec<(Val, BlockId)>;
 
@@ -837,6 +860,25 @@ type Filters = Vec<(Val, BlockId)>;
 enum Seed {
     Single(Value),
     Fields(Value),
+}
+
+/// What else a loop needs, besides the state of its operation.
+#[derive(Clone, Copy, Default)]
+struct More {
+    output: Option<Val>,
+    stream: Option<Val>,
+    /// Whether a `with_index` comes after a filter.
+    counted: bool,
+    running: Option<Value>,
+}
+
+impl From<Option<Val>> for More {
+    fn from(output: Option<Val>) -> Self {
+        Self {
+            output,
+            ..Self::default()
+        }
+    }
 }
 
 // The values that cross a loop edge.
@@ -854,12 +896,32 @@ struct Loop {
     input: Option<(Val, Val)>,
     /// The error of a fold that can fail, if errors have values.
     error: Option<Value>,
+    /// How many items passed the filters before a `with_index`.
+    count: Option<Count>,
+    /// The last item of the `running_fold` that starts a chain, and this step's.
+    running: Option<(Value, Val)>,
+}
+
+/// The state that gives `xs.keep_if(f).with_index()` its indexes.
+#[derive(Clone, Copy)]
+struct Count {
+    slot: Val,
+    /// The filters before it, and the count after an item that passes those.
+    filters: usize,
+    next: Val,
+}
+
+/// What a step gives for an item that a filter skips.
+#[derive(Clone, Copy)]
+enum Skipped<'a> {
+    Same(&'a [Value]),
+    Test(bool),
 }
 
 impl Front<'_, '_> {
     fn pipeline(&mut self, mut input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
         let op = self.inputs_for_loop(&mut input, op, next)?;
-        if op.joins() {
+        if op.joins() || op == RunningFold && self.chain_end(op).chained {
             return self.fuse(input, ty, op, next);
         }
         let zero = self.ssa.int(0);
@@ -869,7 +931,7 @@ impl Front<'_, '_> {
         }
         let output = self.loop_output(op, input.bound);
         let seed = self.split_seed(init, op)?;
-        let mut body = self.begin_loop(seed, op, input.bound, zero, output, None)?;
+        let mut body = self.begin_loop(seed, op, input.bound, zero, output.into())?;
         let acc = self.loop_value(&body)?;
         let read @ (x, _) = (self.loop_item(input, op, body.i)?, self.ssa.mark());
         let result = match op {
@@ -924,10 +986,10 @@ impl Front<'_, '_> {
         self.method(ty::LIST)?;
         let bound = self.bound(list.0);
         let output = self.loop_output(Map, bound);
-        let outer = self.begin_loop(Seed::Single((zero, U64)), Map, bound, zero, output, None)?;
+        let outer = self.begin_loop(Seed::Single((zero, U64)), Map, bound, zero, output.into())?;
         let old = self.read(list, outer.i)?;
         let end = self.ssa.mark();
-        let mut inner = self.begin_loop(Seed::Fields(old), Times, n, zero, None, None)?;
+        let mut inner = self.begin_loop(Seed::Fields(old), Times, n, zero, More::default())?;
         let item = self.loop_value(&inner)?;
         let result = self.apply(&[item], next)?;
         self.end_args()?;
@@ -1028,9 +1090,9 @@ impl Front<'_, '_> {
         op: Op,
         bound: Val,
         zero: Val,
-        output: Option<Val>,
-        stream: Option<Val>,
+        more: More,
     ) -> Option<Loop> {
+        let count = more.counted.then_some((zero, U64));
         let (mut slots, whole) = match seed {
             Seed::Single(init) => (vec![self.boxed(init)?], None),
             Seed::Fields(value) => (self.state_fields(value, value)?, Some(value)),
@@ -1041,11 +1103,18 @@ impl Front<'_, '_> {
             let error = self.missing();
             slots.push(self.boxed(error)?);
         }
+        slots.extend(count.into_iter().chain(more.running));
         for slot in &mut slots {
             slot.1 = self.types.open(slot.1);
         }
-        let (header, i) = self.loop_header(&mut slots, (bound, zero, stream));
+        let (header, i) = self.loop_header(&mut slots, (bound, zero, more.stream));
         let line = i + 1 + slots.len();
+        let running = more.running.and_then(|_| slots.pop()).map(|x| (x, x.0));
+        let count = count.and_then(|_| slots.pop()).map(|(slot, _)| Count {
+            slot,
+            filters: 0,
+            next: slot,
+        });
         let error = if keeps { slots.pop() } else { None };
         Some(Loop {
             header,
@@ -1054,9 +1123,11 @@ impl Front<'_, '_> {
             zero,
             slots,
             whole,
-            output,
-            input: stream.map(|s| (s, line)),
+            output: more.output,
+            input: more.stream.map(|s| (s, line)),
             error,
+            count,
+            running,
         })
     }
 
@@ -1156,23 +1227,30 @@ impl Front<'_, '_> {
         Some(x)
     }
 
-    /// The operation that takes the items of the chain that starts with `op`, and where
-    /// its arguments start. It's `op` itself if they have to go to a list.
-    fn chain_end(&self, op: Op) -> (Op, usize) {
+    /// Look ahead in a chain that starts with `op`.
+    fn chain_end(&self, op: Op) -> Chain {
         let start = self.frame.at;
+        let mut chain = Chain::new(op, start);
         let (mut at, mut last, mut filtered) = (start, op, false);
         loop {
             match last {
                 Map => (),
-                // Only the first operation can have another list.
-                Map2 if at == start => (),
+                // Only the first operation can have another list or a state.
+                Map2 | RunningFold if at == start => (),
                 KeepIf => filtered = true,
+                WithIndex if !filtered => (),
+                WithIndex if !chain.counted => chain.counted = true,
                 // A filter changes the index, and nothing else changes the size.
                 FindIndex if filtered => break,
                 Size if !filtered => break,
-                Sum | Fold | Count | Any | All | FindIndex | Size => return (last, at),
+                Sum | Fold | Count | Any | All | FindIndex | Size => {
+                    (chain.last, chain.at) = (last, at);
+                    chain.chained = at != start;
+                    return chain;
+                }
                 _ => break,
             }
+            chain.chained = at != start;
             let Some(end) = super::pairs::closed(&self.frame.tokens[at..], 1) else {
                 break;
             };
@@ -1181,64 +1259,69 @@ impl Front<'_, '_> {
             };
             (last, at) = (next, at + end + 4);
         }
-        (op, start)
+        chain
+    }
+
+    /// What `fuse` runs in one loop, and the first state of a `running_fold` that starts
+    /// it. The next token is the first argument that a step reads.
+    fn chain(&mut self, input: Input, ty: Ty, op: Op, next: u16) -> Option<(Chain, Option<Value>)> {
+        let mut chain = if input.collect {
+            Chain::new(op, self.frame.at)
+        } else {
+            self.chain_end(op)
+        };
+        if op != RunningFold {
+            return Some((chain, None));
+        }
+        let (_, first, _) = self.loop_seed(op, ty, [Val::NONE; 2], next)?;
+        if chain.last == op {
+            (chain.last, chain.at) = (Map, self.frame.at);
+        }
+        Some((chain, Some(first)))
     }
 
     /// Run a chain such as `xs.map(f).keep_if(g).sum()` in one loop.
     fn fuse(&mut self, input: Input, ty: Ty, op: Op, next: u16) -> Option<Value> {
-        let start = self.frame.at;
-        let (last, at) = if input.collect {
-            (op, start)
-        } else {
-            self.chain_end(op)
-        };
+        let (chain, running) = self.chain(input, ty, op, next)?;
         let zero = self.ssa.int(0);
         // The first state of a fold comes before the loop.
-        self.frame.at = at;
-        let (last, init, wanted) = self.loop_seed(last, ty, [zero, input.bound], next)?;
+        let start = std::mem::replace(&mut self.frame.at, chain.at);
+        let (last, init, wanted) = self.loop_seed(chain.last, ty, [zero, input.bound], next)?;
         let output = last
             .length()
             .map(|_| self.ssa.host(Host::Array, &[input.bound], LONGS));
         let seed = self.split_seed(init, last)?;
-        let mut body = self.begin_loop(seed, last, input.bound, zero, output, None)?;
+        let more = More {
+            output,
+            stream: None,
+            counted: chain.counted,
+            running,
+        };
+        let mut body = self.begin_loop(seed, last, input.bound, zero, more)?;
         let after = std::mem::replace(&mut self.frame.at, start);
         let acc = self.loop_value(&body)?;
         let old = self.loop_item(input, op, body.i)?;
         let end = self.ssa.mark();
-        let (x, filters) = self.through((input, old), body.i, op, next)?;
+        let (x, filters) = self.through((input, old), &mut body, op, next)?;
         if output.is_some() {
             return self.finish_fusion(&body, (input, old, end), x, filters);
         }
         self.frame.at = after;
-        match last {
-            Sum => self.finish_sum(&body, x, filters),
-            Fold => {
-                let result = self.apply(&[acc, x], next)?;
-                self.end_args()?;
-                self.finish_fold(&mut body, result, filters, false)
-            }
-            _ => {
-                let test = match wanted {
-                    Some(y) => self.equal(x, (y, x.1))?,
-                    None if last == Size => self.ssa.bind(Inst::Num(1), BOOL),
-                    None => self.test(x, next)?,
-                };
-                self.end_args()?;
-                Some(self.search(&body, test, last, init, filters))
-            }
+        if last == Sum {
+            return self.finish_sum(&body, x, filters);
         }
-    }
-
-    /// A test that is `skipped` for the items that a filter skips.
-    fn passes(&mut self, filters: Filters, mut test: Val, skipped: bool) -> Val {
-        for (filter, yes) in filters.into_iter().rev() {
-            let no = self.ssa.start();
-            let skipped = self.ssa.bind(Inst::Num(i64::from(skipped)), BOOL);
-            test = self
-                .ssa
-                .join(filter, (yes, [test]), (no, [skipped]), [BOOL]);
+        if last == Fold {
+            let result = self.apply(&[acc, x], next)?;
+            self.end_args()?;
+            return self.finish_fold(&mut body, result, filters, false);
         }
-        test
+        let test = match wanted {
+            Some(y) => self.equal(x, (y, x.1))?,
+            None if last == Size => self.ssa.bind(Inst::Num(1), BOOL),
+            None => self.test(x, next)?,
+        };
+        self.end_args()?;
+        Some(self.search(&body, test, last, init, filters))
     }
 
     /// An item after the operations of a chain that change or skip it, and the tests of
@@ -1246,17 +1329,19 @@ impl Front<'_, '_> {
     fn through(
         &mut self,
         (input, mut x): (Input, Value),
-        i: Val,
+        body: &mut Loop,
         mut op: Op,
         next: u16,
     ) -> Option<(Value, Filters)> {
         let mut filters = Vec::new();
-        while !input.collect && matches!(op, Map | Map2 | KeepIf) {
-            let y = match input.other {
-                Some(other) if op == Map2 => {
-                    let y = self.read_at(other, i)?;
+        while !input.collect && matches!(op, Map | Map2 | KeepIf | WithIndex | RunningFold) {
+            let y = match (op, input.other) {
+                (Map2, Some(other)) => {
+                    let y = self.read_at(other, body.i)?;
                     self.apply(&[x, y], next)?
                 }
+                (WithIndex, _) => self.with_count(body, x, filters.len())?,
+                (RunningFold, _) => self.next_running(body, x, next)?,
                 _ => self.apply(&[x], next)?,
             };
             self.end_args()?;
@@ -1266,14 +1351,41 @@ impl Front<'_, '_> {
             } else {
                 x = y;
             }
-            if !matches!(self.peek_method(ty::LIST), Some(Map | KeepIf)) {
-                break;
+            let counts = filters.is_empty() || body.count.is_some_and(|c| c.filters == 0);
+            match self.peek_method(ty::LIST) {
+                Some(Map | KeepIf) => (),
+                Some(WithIndex) if counts => (),
+                _ => break,
             }
             op = self.method(ty::LIST)?;
             // A later operation can decide the type of a numeral for all of them.
             x.1 = self.types.open(x.1);
         }
         Some((x, filters))
+    }
+
+    /// An item and its index, which counts the items that passed the filters so far.
+    fn with_count(&mut self, body: &mut Loop, x: Value, filters: usize) -> Option<Value> {
+        let index = if filters > 0 {
+            let count = body.count.as_mut()?;
+            let one = self.ssa.int(1);
+            count.next = self.ssa.binary(Bin::Add, count.slot, one, U64);
+            count.filters = filters;
+            count.slot
+        } else {
+            body.i
+        };
+        self.tuple(&[(index, NAT), x])
+    }
+
+    /// The next item of a `running_fold`, which is also its state.
+    fn next_running(&mut self, body: &mut Loop, x: Value, next: u16) -> Option<Value> {
+        let (slot, _) = body.running?;
+        let result = self.apply(&[slot, x], next)?;
+        let result = self.boxed(result)?;
+        let ty = self.state(slot, result)?;
+        body.running = Some(((slot.0, ty), result.0));
+        Some((result.0, ty))
     }
 
     /// Let a loop over a whole list write its results to that list if the items
@@ -1319,21 +1431,46 @@ impl Front<'_, '_> {
         let sum = body.slots[0].0;
         self.ssa.refine(sum, ty);
         let step = self.ssa.binary(Bin::Add, sum, x, ty);
-        let step = self.skip(filters, vec![step], &[(sum, ty)]);
+        let step = self.skip(body, filters, vec![step], Skipped::Same(&[(sum, ty)]));
         self.ssa.loop_end(body.header, body.i, step);
         Some((sum, ty))
     }
 
-    /// The next state, or the same as before for an item that a filter skips.
-    fn skip(&mut self, filters: Filters, mut next: Vec<Val>, state: &[Value]) -> Vec<Val> {
-        for (test, yes) in filters.into_iter().rev() {
-            let no = self.ssa.start();
-            let same = state.iter().map(|s| s.0);
-            let first = self
-                .ssa
-                .join(test, (yes, next), (no, same), state.iter().map(|s| s.1));
-            next = (0..state.len()).map(|i| first + i).collect();
+    /// What a step gives, or the same as before for an item that a filter skips. The
+    /// states of the chain itself follow.
+    fn skip(
+        &mut self,
+        body: &Loop,
+        filters: Filters,
+        mut next: Vec<Val>,
+        skipped: Skipped<'_>,
+    ) -> Vec<Val> {
+        let mut types: Vec<_> = match skipped {
+            Skipped::Same(state) => state.iter().map(|s| s.1).collect(),
+            Skipped::Test(_) => vec![BOOL],
+        };
+        if let Some(count) = body.count {
+            next.push(count.next);
+            types.push(U64);
         }
+        for (i, (test, yes)) in filters.into_iter().enumerate().rev() {
+            let no = self.ssa.start();
+            let mut same: Vec<_> = match skipped {
+                Skipped::Same(state) => state.iter().map(|s| s.0).collect(),
+                Skipped::Test(x) => vec![self.ssa.bind(Inst::Num(i64::from(x)), BOOL)],
+            };
+            if let Some(count) = body.count {
+                same.push(if i < count.filters {
+                    count.slot
+                } else {
+                    count.next
+                });
+            }
+            let types = types.iter().copied();
+            let first = self.ssa.join(test, (yes, next), (no, same), types.clone());
+            next = (0..types.len()).map(|i| first + i).collect();
+        }
+        next.extend(body.running.map(|r| r.1));
         next
     }
 
@@ -1351,13 +1488,14 @@ impl Front<'_, '_> {
             let reuse = self.map_over(body, input, old, ty, end)?;
             self.set_length(output, Local(body.bound));
             self.put(output, body.i, (x, ty), reuse)?;
-            self.ssa.loop_end(body.header, body.i, [count]);
+            let states = self.skip(body, filters, vec![count], Skipped::Same(&[]));
+            self.ssa.loop_end(body.header, body.i, states);
             self.ssa.mapped = Some(body.header);
         } else {
             self.store(output, count, (x, ty))?;
             let one = self.ssa.int(1);
             let step = self.ssa.binary(Bin::Add, count, one, U64);
-            let step = self.skip(filters, vec![step], &[(count, U64)]);
+            let step = self.skip(body, filters, vec![step], Skipped::Same(&[(count, U64)]));
             self.ssa.loop_end(body.header, body.i, step);
             let length = self.ssa.int(-1);
             self.ssa.store(output, length, count);
@@ -1373,10 +1511,12 @@ impl Front<'_, '_> {
     }
 
     fn search(&mut self, body: &Loop, test: Val, op: Op, init: Value, filters: Filters) -> Value {
-        let test = self.passes(filters, test, op == All);
+        let mut states = self.skip(body, filters, vec![test], Skipped::Test(op == All));
+        let test = states.remove(0);
         if matches!(op, Count | Size) {
             let n = self.ssa.binary(Bin::Add, body.slots[0].0, test, U64);
-            self.ssa.loop_end(body.header, body.i, [n]);
+            states.insert(0, n);
+            self.ssa.loop_end(body.header, body.i, states);
             return (body.slots[0].0, NAT);
         }
         // A short-circuit stops the loop by setting the index to its bound. Only
@@ -1401,7 +1541,8 @@ impl Front<'_, '_> {
             _ => ([advance, result], [body.bound, zero]),
         };
         let step = self.ssa.join(test, (yes, a), (no, b), [U64, init.1]);
-        self.ssa.loop_jump(body.header, step, [step + 1]);
+        states.insert(0, step + 1);
+        self.ssa.loop_jump(body.header, step, states);
         self.set_errors(body.slots[0].0, self.errors_of(init.0));
         body.slots[0]
     }
@@ -1634,7 +1775,7 @@ impl Front<'_, '_> {
             return Some((sum, NAT));
         }
         let next = next.into_iter().map(|n| n.0).collect();
-        let next = self.skip(filters, next, &body.slots);
+        let next = self.skip(body, filters, next, Skipped::Same(&body.slots));
         self.step(body, next);
         self.loop_value(body)
     }
@@ -1661,7 +1802,11 @@ impl Front<'_, '_> {
         };
         // The index is whether there are no more lines.
         let seed = self.split_seed(init, Fold)?;
-        let mut body = self.begin_loop(seed, Fold, one, zero, None, Some(stream))?;
+        let more = More {
+            stream: Some(stream),
+            ..More::default()
+        };
+        let mut body = self.begin_loop(seed, Fold, one, zero, more)?;
         let line = (body.input?.1, TEXT);
         let state = self.loop_value(&body)?;
         let result = if op == ReadLines {
