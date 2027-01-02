@@ -13,7 +13,6 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
-use crate::Expectation;
 use crate::Symbol;
 use crate::analysis::ResolvedPackage;
 use crate::ast::Span;
@@ -21,9 +20,11 @@ use crate::context::Context;
 use crate::diagnostic::Diagnostic;
 use crate::hir as h;
 use crate::host::Main;
-use crate::lex::{self, Kind};
 use crate::modules::LoadedProgram;
+use crate::observe::{Mark, MarkKind};
 use faun_diagnostics::programs::{foreign_module, no_expectation_at};
+use faun_diagnostics::{Expectation, Failure, Seen};
+use faun_syntax::examples::whole_expectation;
 
 /// Select which expectation results to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +47,25 @@ pub(crate) fn records(printed: &[u8]) -> impl Iterator<Item = Cow<'_, str>> {
         .split_inclusive(|&byte| byte == RECORD)
         .filter_map(|record| record.strip_suffix(&[RECORD]))
         .map(String::from_utf8_lossy)
+}
+
+/// Adds the values in a record to the failure of its expectation.
+pub(crate) fn read(failure: &mut Failure, record: &str, marks: &[Mark]) {
+    for unit in record.split(char::from(UNIT)).skip(1) {
+        let (number, text) = unit.split_once(':').unwrap_or((unit, ""));
+        let Some(mark) = number.parse().ok().and_then(|at: usize| marks.get(at)) else {
+            continue;
+        };
+        let text = text.to_owned();
+        let seen = match &mark.kind {
+            MarkKind::Value => Seen::Value(text),
+            MarkKind::Unshown(ty) => Seen::Unshown(ty.clone()),
+            MarkKind::Skipped => Seen::Skipped,
+            MarkKind::Left => Seen::Left(text),
+            MarkKind::Right => Seen::Right(text),
+        };
+        failure.add(mark.span, seen);
+    }
 }
 
 /// The entry's name contains a space, so no source code can refer to it.
@@ -172,7 +192,7 @@ fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<Indexed> {
                 symbol: expectation,
                 expectation: Expectation {
                     location: cx.location(module.source, span),
-                    source: closed(cx.source(module.source).text(), span).to_owned(),
+                    source: whole_expectation(cx.source(module.source).text(), span).to_owned(),
                     start: span.start,
                     example_of,
                 },
@@ -180,39 +200,6 @@ fn collect_expectations(program: &h::Program, cx: &Context) -> Vec<Indexed> {
         }
     }
     expectations
-}
-
-/// Returns the code at `span`. If the span stops before the `)` that closes a
-/// block, the code continues up to that `)`.
-fn closed(source: &str, span: Span) -> &str {
-    let written = span.text(source);
-    let mut open = 0_usize;
-    for token in lex::lex(written).unwrap_or_default() {
-        match token.kind {
-            Kind::LParen | Kind::CallParen => open += 1,
-            Kind::RParen => open = open.saturating_sub(1),
-            _ => {}
-        }
-    }
-    if open == 0 {
-        return written;
-    }
-    let start = usize::try_from(span.start).expect("u32 fits usize");
-    let mut in_comment = false;
-    for (at, character) in source[start + written.len()..].char_indices() {
-        match character {
-            '#' => in_comment = true,
-            '\n' => in_comment = false,
-            ')' if !in_comment => {
-                open -= 1;
-                if open == 0 {
-                    return &source[start..=start + written.len() + at];
-                }
-            }
-            _ => {}
-        }
-    }
-    written
 }
 
 struct Record {

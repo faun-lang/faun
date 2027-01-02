@@ -124,6 +124,7 @@ impl<'a> Front<'a, '_> {
         let no = self.ssa.start();
         let error = self.error_text(value.0, error)?;
         let error = self.tagged(ty::ERROR, error);
+        self.known.truncate(known);
         Some(self.join(test, (yes, (ok, TEXT)), (no, (error, TEXT)))?.0)
     }
 

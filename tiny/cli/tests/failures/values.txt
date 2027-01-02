@@ -1,0 +1,190 @@
+── ✗ fail ──────────────────────────────────────────────────────── values.fn:7:1
+
+expect nums.map(|x| x + count).size() == nums.size() * 2
+       |    |                  |      |  |    |      |
+       |    [5, 3, 4]          3      |  |    3      6
+       [3, 1, 2]                      |  [3, 1, 2]
+                                      False
+
+── ✗ fail ──────────────────────────────────────────────────────── values.fn:8:1
+
+expect Ok(count) == Ok(3)
+       |  |      |
+       |  2      False
+       Ok(2)
+
+── ✗ fail ──────────────────────────────────────────────────────── values.fn:9:1
+
+expect -5 + Int.of_nat(count) >= 0
+          | |          |      |
+          | 2          2      False
+          -3
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:10:1
+
+expect "${count} of ${nums}" == "2 of 3"
+       |  |           |      |
+       |  2           |      False
+       |              [3, 1, 2]
+       "2 of [3, 1, 2]"
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:11:1
+
+expect {a: count, b: 1} == {b: 1, a: 3}
+       |   |            |
+       |   2            False
+       {a: 2, b: 1}
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:12:1
+
+expect find(nums, 7).is_ok() & nums.size() > 5
+       |    |        |       | ~~~~~~~~~~~~~~~
+       |    |        False   | (not evaluated)
+       |    [3, 1, 2]        False
+       Error(Missing)
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:13:1
+
+expect !(count == 2 | nums.is_empty())
+       | |     |    | ~~~~~~~~~~~~~~~
+       | 2     True | (not evaluated)
+       False        True
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:14:1
+
+expect find(nums, 9) is Ok(n) & n > 3
+       |    |        |        | ~~~~~
+       |    |        False    | (not evaluated)
+       |    [3, 1, 2]         False
+       Error(Missing)
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:15:1
+
+expect find(nums, 3) is (
+       |    |
+       |    [3, 1, 2]
+       Ok(3)
+
+  Ok(n) then n + count == 100
+             | | |     |
+             3 5 2     False
+
+  Error(_) then count == 2
+                ~~~~~~~~~~
+                (not evaluated)
+
+)
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:19:1
+
+expect (if count > 1 then count else 1) == 3
+           |     |        |          ~  |
+           2     True     2          |  False
+                                     (not evaluated)
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:20:1
+
+expect (
+  find(nums, 3) is Ok(n) else return False
+  |    |        |
+  |    |        True
+  |    [3, 1, 2]
+  Ok(3)
+
+  size = nums.size() # three
+         |
+         [3, 1, 2]
+
+  if n > 2 return size == n + 1
+     | |          |    |  | |
+     3 True       3    |  3 4
+                       False
+
+  n == 3
+  ~~~~~~
+  (not evaluated)
+
+)
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:30:3
+
+expect (
+  n = Box(3).get()
+  n == 4
+  | |
+  3 False
+
+)
+
+This is an example of `Box.get`.
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:36:1
+
+expect find(nums, 9) == Ok(3)
+       |    |        |
+       |    |        False
+       |    [3, 1, 2]
+       Error(Missing)
+
+This is an example of `Box`.
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:38:1
+
+expect Error(Missing) == find(nums, 2)
+                      |  |    |
+                      |  |    [3, 1, 2]
+                      |  Ok(2)
+                      False
+
+This is an example of `Box`.
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:39:1
+
+expect [] == nums.reverse()
+          |  |    |
+          |  |    [2, 1, 3]
+          |  [3, 1, 2]
+          False
+
+This is an example of `Box`.
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:40:1
+
+expect {count, b: 1} == {b: 1, count: 3}
+       ||            |
+       |2            False
+       {b: 1, count: 2}
+
+This is an example of `Box`.
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:41:1
+
+expect (count, nums) == (3, nums)
+       ||      |     |  |   |
+       |2      |     |  |   [3, 1, 2]
+       |       |     |  (3, [3, 1, 2])
+       |       |     False
+       |       [3, 1, 2]
+       (2, [3, 1, 2])
+
+This is an example of `Box`.
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:42:1
+
+expect "abc".size() == 4
+             |      |
+             3      False
+
+This is an example of `Box`.
+
+── ✗ fail ─────────────────────────────────────────────────────── values.fn:43:1
+
+expect nums is [3, *rest] & rest.size() == 3
+       |    |             | |    |      |
+       |    True          | |    2      False
+       [3, 1, 2]          | [1, 2]
+                          False
+
+This is an example of `Box`.
+
+error: 19 of 21 expectations fail

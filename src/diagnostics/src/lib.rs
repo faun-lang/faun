@@ -9,6 +9,7 @@ pub mod coverage;
 pub mod definitions;
 pub mod diagnostic;
 pub mod effects;
+mod failure;
 pub mod function_values;
 pub mod functions;
 pub mod literals;
@@ -34,6 +35,7 @@ pub mod warnings;
 
 pub use color::colors;
 pub use diagnostic::Diagnostic;
+pub use failure::{Expectation, Failure, Seen};
 pub use pass_errors::{ERRORS_SHOWN, PassErrors};
 pub use source::{BYTE_ORDER_MARK, ModuleId, Source, SourceId, Span};
 pub use spelling::closest;

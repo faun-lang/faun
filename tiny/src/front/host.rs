@@ -5,11 +5,13 @@ use crate::check::{
     BOOL, BYTES, F64, FAILED, HOST, LONGS, RECORD, STATUS, STRIDE, TEXT, TEXTS, TRY, Ty, U8, U16,
     U32, U64, integer, variable,
 };
+use crate::index::Trace;
 use crate::ssa::{Bin, Host, Inst, Val, wide};
 use crate::standard::{Op, ty};
 use faun_syntax::lex::Kind::{
     Bar, CallParen, Comma, Dot, EffectIdent, Ident, InterpolationEnd, InterpolationStart, KwElse,
-    KwIf, KwThen, LBrace, LParen, RBrace, RParen, Star, StrEnd, StrStart, StrText, TypeIdent,
+    KwIf, KwThen, LBrace, LParen, Number, RBrace, RParen, Star, StrEnd, StrStart, StrText,
+    TypeIdent,
 };
 
 impl Front<'_, '_> {
@@ -17,11 +19,16 @@ impl Front<'_, '_> {
     pub(super) fn debug_call(&mut self, next: u16) -> Option<Value> {
         self.eat(CallParen)?;
         let file = self.frame.file;
+        if file.trace == Trace::Parts && self.kind() == Number {
+            return self.traced(next);
+        }
         let start = self.frame.at;
+        let locals = self.locals.len();
         let value = self.expr(next)?;
+        self.locals.truncate(locals);
         let tokens = &self.frame.tokens[start..self.frame.at];
         self.end_args()?;
-        if file.trace {
+        if file.trace == Trace::Values {
             let text = file.source;
             let offset = wide(self.frame.tokens[start - 2].start);
             let line = text[..offset].bytes().filter(|&b| b == b'\n').count() + 1;
@@ -29,7 +36,7 @@ impl Front<'_, '_> {
             let expr = &text[wide(tokens.first()?.start)..wide(tokens.last()?.end)];
             let header = format!("[{path}:{line}] {expr} = ");
             let header = self.ssa.literal(header.bytes().map(i64::from), TEXT);
-            let shown = self.shown(value, false)?;
+            let shown = self.value_text(value)?;
             let mut line = self.ssa.host(Host::Concat, &[header, shown], TEXT);
             if tokens.len() > 1 {
                 line = self.debug_locals(line, tokens)?;
@@ -38,6 +45,15 @@ impl Front<'_, '_> {
             self.ssa.host(Host::ReportError, &[line], U64);
         }
         Some(value)
+    }
+
+    /// The text of a value, where nothing has to decide its type yet.
+    pub(super) fn value_text(&mut self, value: Value) -> Option<Val> {
+        self.resolve_argument(value)?;
+        if self.types.root(value.1) == TEXT {
+            return self.inspect(value);
+        }
+        self.shown(value, false)
     }
 
     fn debug_locals(&mut self, mut line: Val, tokens: &[faun_syntax::lex::Token]) -> Option<Val> {
@@ -520,10 +536,7 @@ impl Front<'_, '_> {
     /// Print a number with a fixed number of decimals, or return its text.
     pub(super) fn fixed(&mut self, v: Val, host: Host) -> Option<Val> {
         self.expect_method(ty::F64, Op::Fixed)?;
-        let digits = self
-            .take(faun_syntax::lex::Kind::Number)?
-            .parse::<u8>()
-            .ok()?;
+        let digits = self.take(Number)?.parse::<u8>().ok()?;
         self.end_args()?;
         let places = self.ssa.int(i64::from(digits));
         let t = if host == Host::PrintFixed { U64 } else { TEXT };

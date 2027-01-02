@@ -16,7 +16,8 @@ The Rust build includes the instructions for each target. Building Faun
 programs needs no C compiler, external assembler or linker.
 
 `run` compiles a program and runs it, `build` writes `./fib`, and `check` only
-looks for errors. The command line uses
+looks for errors. `test` runs every `expect` in a package. Below each one that is
+false it writes [the value of every part](CORE.md#testing-expectations). The command line uses
 [lexopt](https://docs.rs/lexopt), because setting up a larger parser such as
 bpaf takes a noticeable part of the time to compile a small program.
 
@@ -76,7 +77,8 @@ fail to compile, with the message that each one should give. The top of
 [programs.rs](cli/tests/programs.rs) describes the comments that set a program's
 arguments and input. To add a program, write its `.fn` file and let the full
 compiler write the output.
-[commands.rs](cli/tests/commands.rs) tests the command line.
+[commands.rs](cli/tests/commands.rs) tests the command line, and compares failed
+expectations with [what `faun test` writes](cli/tests/failures).
 [programs.rs](cli/tests/programs.rs) also runs the full compiler's fuzzer regressions
 with the argument and expected output from each .out file.
 [refused.rs](cli/tests/refused.rs) checks the full compiler's examples,

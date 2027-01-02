@@ -96,7 +96,7 @@ pub(crate) fn header_below_comment(source: &str) -> Option<Span> {
 
 /// The top-level definition of `module` named `name`, if it has one.
 pub(crate) fn definition(module: &Module, source: &str, name: &str) -> Option<Definition> {
-    let examples = examples(module, source);
+    let examples = examples(&module.items, &module.tree, source);
     let parts = module
         .items
         .iter()
@@ -112,7 +112,7 @@ pub(crate) fn type_definition(module: &Module, source: &str, name: &str) -> Opti
             module,
             source,
             data,
-            &examples(module, source),
+            &examples(&module.items, &module.tree, source),
         )),
         Item::Alias(alias) if alias.name.text(source) == name => {
             Some(plain_type(source, alias.span))

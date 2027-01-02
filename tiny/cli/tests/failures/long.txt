@@ -1,0 +1,88 @@
+── ✗ fail ────────────────────────────────────────────────────────── long.fn:7:1
+
+expect [Odd(1)] == [Odd(1)].reverse()
+                |           |
+                False       [Odd(1)]
+
+Both sides print the same.
+
+── ✗ fail ───────────────────────────────────────────────────────── long.fn:14:1
+
+expect [user("Ann", 30), user("Bo", 41), user("Cy", 52)] == [user("Bo", 41), user("Cy", 53)]
+       ||                |               |               |  ||               |
+       ||                |               |               |  ||               {age: 53, bio: "Cy has written a rather…
+       ||                |               |               |  |{age: 41, bio: "Bo has written a rather…
+       ||                |               |               |  [{age: 41, bio: "Bo has written a rathe…
+       ||                |               |               False
+       ||                |               {age: 52, bio: "Cy has written a rather…
+       ||                {age: 41, bio: "Bo has written a rather long biography…
+       |{age: 30, bio: "Ann has written a rather long biography for all of us t…
+       [{age: 30, bio: "Ann has written a rather long biography for all of us t…
+
+left → right
+[0]:     {age: 30, bio: "Ann has written a rather long biogr… (only on the left)
+[2].age: 52 → 53
+[2].bio:
+  left:  …one day, which has 52 words."
+  right: …one day, which has 53 words."
+                              ^
+
+── ✗ fail ───────────────────────────────────────────────────────── long.fn:15:1
+
+expect Map.of_list([("apples", 3), ("pears", 4), ("plums", 9)]) == Map.of_list([("pears", 5), ("apples", 3)])
+       |                                                        |  |
+       Map.of_list([("apples", 3), ("pears", 4), ("plums", 9)]) |  Map.of_list([("pears", 5), ("apples", 3…
+                                                                False
+
+left → right
+["pears"]: 4 → 5
+["plums"]: 9 (only on the left)
+
+── ✗ fail ───────────────────────────────────────────────────────── long.fn:16:1
+
+expect squares == squares.map(|n| if n % 3 == 0 then n + 1 else n)
+       |       |  |       |
+       |       |  |       [1, 1, 4, 10, 16, 25, 37, 49, 64, 82, 100, 121, 145, …
+       |       |  [0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196,…
+       |       False
+       [0, 1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196, 225, 256, …
+
+left → right
+[0]:  0 → 1
+[3]:  9 → 10
+[6]:  36 → 37
+[9]:  81 → 82
+[12]: 144 → 145
+[15]: 225 → 226
+[18]: 324 → 325
+[21]: 441 → 442
+[24]: 576 → 577
+[27]: 729 → 730
+and 4 more
+
+── ✗ fail ───────────────────────────────────────────────────────── long.fn:17:1
+
+expect text == "a long line of text that goes on and off, to the very end"
+       |    |
+       |    False
+       "a long line of text that goes on and on, to the very end"
+
+left:  "a long line of text that goes on and on, to the very end"
+right: "a long line of text that goes on and off, to the very end"
+                                              ^
+
+── ✗ fail ───────────────────────────────────────────────────────── long.fn:18:1
+
+expect Ok(List.range(30)) == Error(text)
+       |  |               |  |     |
+       |  |               |  |     "a long line of text that goes on and on, to…
+       |  |               |  Error("a long line of text that goes on and on, to…
+       |  |               False
+       |  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19…
+       Ok([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19…
+
+left:  Ok([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19…
+right: Error("a long line of text that goes on and on, to the very end")
+       ^
+
+error: 6 of 6 expectations fail

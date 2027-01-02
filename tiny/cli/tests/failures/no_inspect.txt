@@ -1,0 +1,15 @@
+── ✗ fail ──────────────────────────────────────────────────── no_inspect.fn:8:1
+
+expect level.next() == Level(1)
+             |      |
+             |      False
+             (`Level` has no `inspect`)
+
+── ✗ fail ──────────────────────────────────────────────────── no_inspect.fn:9:1
+
+expect [level] == []
+       |       |
+       |       False
+       (`Level` has no `inspect`)
+
+error: 2 of 2 expectations fail

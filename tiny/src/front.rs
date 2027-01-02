@@ -6,6 +6,7 @@ mod builders;
 mod cases;
 mod chains;
 mod derive;
+mod expectations;
 mod host;
 mod inspect;
 mod library;
@@ -198,6 +199,10 @@ struct Front<'a, 's> {
     /// How many files come before the library definitions.
     sources: usize,
     frame: Frame<'a>,
+    /// The expectations to run in place of `main!`.
+    tests: Option<&'a [DefId]>,
+    /// The sides of the last comparison, if the program writes them.
+    sides: Option<(Value, Value)>,
     /// The types of the numbers that calls of one instance share.
     shared: Vec<Ty>,
     /// The records that got a declared type from the names of their fields: the first
@@ -304,8 +309,14 @@ pub(super) fn check(
 ) -> (Result<Vec<u32>, Diagnostic>, Retry) {
     let file = super::modules::entry(files);
     let entry = file.names.get("main!");
-    let Some(&entry) = entry.filter(|id| id.index().wrapping_sub(file.base) < file.defs.len())
-    else {
+    let entry = entry.filter(|id| id.index().wrapping_sub(file.base) < file.defs.len());
+    let start = match (&file.tests, entry) {
+        (None, Some(&entry)) => Some(entry),
+        (None, None) => None,
+        // The last built-in definition stands for the function that runs them.
+        (Some(_), _) => DefId::new(files[0].defs.len() - 1),
+    };
+    let Some(start) = start else {
         return (Err("missing main!".into()), Retry::default());
     };
     // The process ends soon and frees all of this at once.
@@ -316,7 +327,7 @@ pub(super) fn check(
     let shared = ManuallyDrop::new((library::Library::new(), layouts));
     let mut p = ManuallyDrop::new(Front::new(files, emitter, &shared.0, &shared.1));
     let valued = p.valued;
-    if p.resolve_fields().and_then(|()| p.run(entry)).is_none() {
+    if p.resolve_fields().and_then(|()| p.run(start)).is_none() {
         let retry = Retry {
             guesses: vec![],
             mixed: true,
@@ -367,6 +378,8 @@ impl<'a, 's> Front<'a, 's> {
             files: files.iter().collect(),
             sources: files.len(),
             frame: Frame::new(super::modules::entry(files), 0, 0, 0, 0),
+            tests: super::modules::entry(files).tests.as_deref(),
+            sides: None,
             shared: vec![],
             guesses: vec![],
             inputs: vec![],
@@ -514,7 +527,11 @@ impl<'a, 's> Front<'a, 's> {
 
     fn run(&mut self, entry: DefId) -> Option<()> {
         self.pack_records();
-        self.instance(entry, &mut [Arg::Data(HOST)])?;
+        if self.tests.is_some() {
+            self.register(0, entry, &[])?;
+        } else {
+            self.instance(entry, &mut [Arg::Data(HOST)])?;
+        }
         let mut next = 0;
         let mut id = 0;
         while next < self.instances.len() {
@@ -1002,6 +1019,7 @@ impl<'a, 's> Front<'a, 's> {
         self.active.push(id);
         self.begin_function(id, file, d)?;
         let value = match Derived::of(self.instances[id].def) {
+            _ if id == 0 && self.tests.is_some() => self.expectations()?,
             Some(derived) => self.derive(id, derived)?,
             None => self.clauses(d)?,
         };

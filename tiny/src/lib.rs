@@ -44,6 +44,7 @@ mod catalogue;
 mod check;
 mod clauses;
 pub mod cli;
+mod explain;
 mod front;
 mod hash;
 mod index;

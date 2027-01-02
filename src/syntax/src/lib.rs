@@ -32,6 +32,7 @@ mod block_line;
 mod code;
 mod discarded;
 mod error;
+pub mod examples;
 mod grammar;
 pub use grammar::operators::have_no_order;
 pub use grammar::{ExpressionParser, Infix, expression, module_header};

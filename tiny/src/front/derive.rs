@@ -155,7 +155,7 @@ impl<'a> Front<'a, '_> {
     }
 
     /// Give two values of one type the same form.
-    fn alike(&mut self, a: Value, b: Value) -> Option<(Value, Value)> {
+    pub(super) fn alike(&mut self, a: Value, b: Value) -> Option<(Value, Value)> {
         let (a, b) = (self.materialize(a), self.materialize(b));
         let b = self.agree(a, b)?;
         let a = self.agree(b, a)?;

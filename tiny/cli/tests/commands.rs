@@ -510,7 +510,7 @@ fn dbg_writes_during_run_and_is_silent_in_the_executable() {
     let (status, out, err) = folder.run(&["run"]);
     assert_eq!((status, out.as_str()), (0, "8\n"));
     assert!(
-        err.ends_with("[main.fn:5] \"started\" = started\n[main.fn:2] n * 2 = 8  (n = 4)\n"),
+        err.ends_with("[main.fn:5] \"started\" = \"started\"\n[main.fn:2] n * 2 = 8  (n = 4)\n"),
         "{err}"
     );
     let (status, _, warnings) = folder.run(&["build", "-o", "built"]);
@@ -536,4 +536,81 @@ fn dbg_needs_inspect_in_an_unused_definition() {
         assert_eq!(status, 1, "{err}");
         assert!(err.contains("no member inspect"), "{err}");
     }
+}
+
+/// `faun test` wrote the text beside each file.
+#[test]
+fn failed_expectations_show_their_values() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/failures");
+    for name in ["values", "types", "long", "no_inspect", "dbg"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tiny-core"))
+            .current_dir(&folder)
+            .args(["test", &format!("{name}.fn")])
+            .output()
+            .unwrap();
+        let expected = fs::read_to_string(folder.join(name).with_extension("txt")).unwrap();
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
+        assert_eq!((output.status.code(), output.stdout.len()), (Some(1), 0));
+    }
+}
+
+#[test]
+fn test_runs_each_file_of_a_package() {
+    let folder = Folder::new("expectations");
+    let main = "import halves {half}\n\nexpect half(6) == 3\n\nmain!(host) -> host.exit!(7)\n";
+    folder.write("main.fn", main);
+    let halves = "export {half}\n\nhalf : Nat -> Nat\nhalf(n) -> n / 2\n\nexpect half(7) == ";
+    folder.write("halves.fn", &format!("{halves}3\n"));
+    let passed = (0, "2 expectations pass\n".to_owned(), String::new());
+    assert_eq!(folder.run(&["test"]), passed);
+
+    folder.write("halves.fn", &format!("{halves}4\n"));
+    let (status, _, drawn) = folder.run(&["test"]);
+    assert_eq!(status, 1);
+    assert!(
+        drawn.ends_with(
+            " halves.fn:6:1
+
+expect half(7) == 4
+       |       |
+       3       False
+
+error: 1 of 2 expectations fails
+"
+        ),
+        "{drawn}"
+    );
+}
+
+#[test]
+fn test_names_the_expectation_that_stops_the_program() {
+    let folder = Folder::new("stopped");
+    let text = "first : List(Nat) -> Nat
+first([]) -> first([]) + 1
+first([x, *_]) -> x
+
+expect first([1]) == 2
+
+expect first([]) == 2
+
+expect 1 == 2
+";
+    folder.write("main.fn", text);
+    let (status, _, message) = folder.run(&["test"]);
+    assert_eq!(status, 1);
+    assert!(message.contains("expect first([1]) == 2\n       |          |\n"));
+    let stopped = "error: this expectation stops the program\n --> main.fn:7:1\n";
+    assert!(message.contains(stopped), "{message}");
+}
+
+/// A call that gives `Map.empty` no type for its keys can't show it.
+#[test]
+fn a_failure_without_values_says_why() {
+    let folder = Folder::new("unexplained");
+    let text = "expect Map.empty.fold(7, |n, _, _| n) == 8\n\nexpect 1 + 1 == 3\n";
+    folder.write("main.fn", text);
+    let (status, _, message) = folder.run(&["test"]);
+    assert_eq!(status, 1);
+    assert!(message.contains("       2   False\n"), "{message}");
+    assert!(message.contains("so no values are shown"), "{message}");
 }

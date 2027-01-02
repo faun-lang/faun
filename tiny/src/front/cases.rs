@@ -1994,6 +1994,9 @@ impl<'a> Front<'a, '_> {
                 self.types.unify(value.1, TUPLES)?;
             } else if !self.effects() {
                 let line = &self.frame.tokens[start..self.frame.at];
+                if line[1].kind == CallParen && line[0].text(self.frame.file.source) == "dbg" {
+                    continue;
+                }
                 let branch = line[0].kind == KwIf || line.iter().any(|t| t.kind == KwIs);
                 if !branch || self.types.root(value.1) != TUPLES {
                     return Some(value);

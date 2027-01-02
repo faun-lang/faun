@@ -317,6 +317,7 @@ dependencies = [
 name = "faun-diagnostics"
 version = "0.1.0"
 dependencies = [
+ "rustc-hash",
  "serde",
  "unicode-width",
 ]
@@ -356,7 +357,6 @@ dependencies = [
  "postcard",
  "rustc-hash",
  "serde",
- "unicode-width",
 ]
 
 [[package]]

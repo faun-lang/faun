@@ -1,0 +1,116 @@
+warning: this `dbg` is left in
+ --> dbg.fn:6:34
+  |
+6 | total(xs) -> xs.fold(0, |sum, x| dbg(sum + x * 2))
+  |                                  ^^^
+  |
+  = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+  = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:10:3
+   |
+10 |   dbg(text.size())
+   |   ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:11:3
+   |
+11 |   dbg((suit, "${any}", xs))
+   |   ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:12:3
+   |
+12 |   dbg(xs.map(|x| x + text.size()))
+   |   ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:13:3
+   |
+13 |   dbg(found is Ok(n) & n > text.size())
+   |   ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:14:3
+   |
+14 |   dbg(dbg(text.size() + 1) + xs.size())
+   |   ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:14:7
+   |
+14 |   dbg(dbg(text.size() + 1) + xs.size())
+   |       ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:25:3
+   |
+25 |   dbg(n + 1) == 4
+   |   ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+warning: this `dbg` is left in
+  --> dbg.fn:28:8
+   |
+28 | expect dbg(Nat.from_str("5").map_error(|reason| Bad(reason))) == Ok(6)
+   |        ^^^
+   |
+   = note: it writes its value in `faun run` and `faun test`, and nothing in a built program
+   = help: remove it
+
+[dbg.fn:6] sum + x * 2 = 2  (sum = 0, x = 1)
+[dbg.fn:6] sum + x * 2 = 6  (sum = 2, x = 2)
+[dbg.fn:6] sum + x * 2 = 12  (sum = 6, x = 3)
+[dbg.fn:10] text.size() = 3  (text = "abc")
+[dbg.fn:11] (suit, "${any}", xs) = (Hearts, "7", [1])  (suit = Hearts)
+[dbg.fn:12] xs.map(|x| x + text.size()) = [4]  (text = "abc")
+[dbg.fn:13] found is Ok(n) & n > text.size() = True  (text = "abc")
+[dbg.fn:14] text.size() + 1 = 4  (text = "abc")
+[dbg.fn:14] dbg(text.size() + 1) + xs.size() = 5  (text = "abc")
+[dbg.fn:10] text.size() = 39
+[dbg.fn:11] (suit, "${any}", xs) = (Clubs, "7", [])  (suit = Clubs)
+[dbg.fn:12] xs.map(|x| x + text.size()) = []
+[dbg.fn:13] found is Ok(n) & n > text.size() = False
+[dbg.fn:14] text.size() + 1 = 40
+[dbg.fn:14] dbg(text.size() + 1) + xs.size() = 40
+[dbg.fn:25] n + 1 = 3  (n = 2)
+[dbg.fn:28] Nat.from_str("5").map_error(|reason| Bad(reason)) = Ok(5)
+── ✗ fail ────────────────────────────────────────────────────────── dbg.fn:23:1
+
+expect (
+  n = [1, 2].size()
+  dbg(n + 1) == 4
+  |   | |    |
+  3   2 3    False
+
+)
+
+── ✗ fail ────────────────────────────────────────────────────────── dbg.fn:28:1
+
+expect dbg(Nat.from_str("5").map_error(|reason| Bad(reason))) == Ok(6)
+       |   |                 |                                |
+       |   Ok(5)             Ok(5)                            False
+       Ok(5)
+
+error: 2 of 5 expectations fail

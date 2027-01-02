@@ -1,0 +1,28 @@
+Suit : [Clubs, Hearts].(
+  inspect : Suit -> Str
+)
+
+total : List(Nat) -> Nat
+total(xs) -> xs.fold(0, |sum, x| dbg(sum + x * 2))
+
+shown : (Str, Suit, List(Nat), Result(Nat, [Lost]), a) -> Nat where Printable(a)
+shown(text, suit, xs, found, any) -> (
+  dbg(text.size())
+  dbg((suit, "${any}", xs))
+  dbg(xs.map(|x| x + text.size()))
+  dbg(found is Ok(n) & n > text.size())
+  dbg(dbg(text.size() + 1) + xs.size())
+)
+
+expect total([1, 2, 3]) == 12
+
+expect shown("abc", Hearts, [1], Ok(4), 7) == 5
+
+expect shown("a".repeat(39), Clubs, [], Error(Lost), 7) == 40
+
+expect (
+  n = [1, 2].size()
+  dbg(n + 1) == 4
+)
+
+expect dbg(Nat.from_str("5").map_error(|reason| Bad(reason))) == Ok(6)

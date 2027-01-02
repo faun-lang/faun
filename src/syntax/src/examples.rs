@@ -10,7 +10,8 @@
 //! page. The parser doesn't record blank lines, so this module looks for them
 //! in the source.
 
-use crate::ast::{Item, MethodItem, Module, Name, Span};
+use crate::ast::{Item, MethodItem, Name, Span, Tree};
+use crate::lex::{self, Kind};
 
 /// An `expect` that is an example of the definition `name`. For a method,
 /// `owner` is the type that contains it.
@@ -34,14 +35,14 @@ impl Example {
     }
 }
 
-/// The examples in `module`, including those in method blocks.
+/// The examples in a module, including those in method blocks.
 #[must_use]
-pub fn examples(module: &Module, source: &str) -> Vec<Example> {
+pub fn examples(items: &[Item], tree: &Tree, source: &str) -> Vec<Example> {
     let mut found = Vec::new();
-    let top = module.items.iter().map(|item| match item {
+    let top = items.iter().map(|item| match item {
         Item::Clause(clause) => Written::Definition(clause.name, clause.span),
         Item::Data(data) => {
-            let methods = module.tree[data.methods].iter().map(|method| match method {
+            let methods = tree[data.methods].iter().map(|method| match method {
                 MethodItem::Clause(clause) => Written::Definition(clause.name, clause.span),
                 MethodItem::Expect(clause) => Written::Expect(clause.span),
                 MethodItem::Signature(_) | MethodItem::Error(_) => Written::Other,
@@ -107,6 +108,43 @@ fn adjacent(source: &str, end: u32, start: u32) -> bool {
         .is_some_and(|inner| inner.iter().all(|line| !line.trim().is_empty()))
 }
 
+/// Returns the code of the `expect` at `span`. If the span stops before the `)` that closes a
+/// block, the code continues up to that `)`.
+///
+/// # Panics
+/// If `usize` is smaller than 32 bits.
+#[must_use]
+pub fn whole_expectation(source: &str, span: Span) -> &str {
+    let written = span.text(source);
+    let mut open = 0_usize;
+    for token in lex::lex(written).unwrap_or_default() {
+        match token.kind {
+            Kind::LParen | Kind::CallParen => open += 1,
+            Kind::RParen => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if open == 0 {
+        return written;
+    }
+    let start = usize::try_from(span.start).expect("u32 fits usize");
+    let mut in_comment = false;
+    for (at, character) in source[start + written.len()..].char_indices() {
+        match character {
+            '#' => in_comment = true,
+            '\n' => in_comment = false,
+            ')' if !in_comment => {
+                open -= 1;
+                if open == 0 {
+                    return &source[start..=start + written.len() + at];
+                }
+            }
+            _ => {}
+        }
+    }
+    written
+}
+
 #[cfg(test)]
 mod tests {
     use super::examples;
@@ -115,7 +153,7 @@ mod tests {
     /// writes it.
     fn named(source: &str) -> Vec<String> {
         let module = crate::parse(source).unwrap_or_else(|error| panic!("{error}"));
-        let examples = examples(&module, source);
+        let examples = examples(&module.items, &module.tree, source);
         examples
             .iter()
             .map(|example| example.text(source))
