@@ -97,6 +97,10 @@ fn write_small(end, number, exact) {
     return write_word(end, number);
 }
 
+# A number below this has up to eight digits, which fit in a word. It's never a large or
+# a negative one.
+const SHORT_NUMBER = 100000000;
+
 fn number_text(number, exact) {
     if exact && is_large(number) {
         digits = digits_of(number);
@@ -110,27 +114,56 @@ fn number_text(number, exact) {
         copy(text + 8, at, end - at);
         return text;
     }
-    size = number_size(number, exact);
+    size = 8;
+    if number >= SHORT_NUMBER { size = 24; }
     text = array(size, 1);
-    write_small(text + 8 + size, number, exact);
-    return text;
+    store(text, 0);
+    return append_number(text, number, exact);
 }
 
 # The same at the end of a text, which this takes.
 fn append_number(text, number, exact) {
+    if number < SHORT_NUMBER && load32(text - 8) == 1 {
+        rest = number;
+        size = load(text);
+        at = text + 8 + size;
+        digits = 0;
+        while 1 {
+            # This rounds to the right tenth for a short number.
+            q = rest * 0x1999999a >> 32;
+            digits = (digits << 8) | (48 + rest - q * 10);
+            size = size + 1;
+            if !q { break; }
+            rest = q;
+        }
+        if slt(size + 23, load(text - 16)) {
+            store(text, size);
+            if slt(at - text + 23, load(text - 16)) {
+                store(at, digits);
+                return text;
+            }
+            while digits {
+                store8(at, digits);
+                digits = digits >> 8;
+                at = at + 1;
+            }
+            return text;
+        }
+    }
+    return append_longer(text, number, exact);
+}
+
+fn append_longer(text, number, exact) {
     if exact && is_large(number) {
         digits = number_text(number, 1);
+        # An empty text can give way to the digits.
         text = concat(text, digits, 1);
-        discard(digits);
+        drop(digits);
         return text;
     }
     n = load(text);
     size = number_size(number, exact);
-    if load32(text - 8) == 1 && slt(n + size + 23, load(text - 16)) {
-        store(text, n + size);
-    } else {
-        text = move_items(text, size, 1);
-    }
+    text = move_items(text, size, 1);
     write_small(text + 8 + n + size, number, exact);
     return text;
 }

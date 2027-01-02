@@ -439,9 +439,10 @@ A private list keeps its buffer. A traversal such as `xs.reverse().map(f)`
 can just read the items backwards.
 
 An interpolated string adds each part to the text so far. A number after the first part
-goes there digit by digit, so it never has a text of its own. `xs.join(separator)` passes
-the separator to the routine that flattens a list, which counts the items first and then
-copies every piece once.
+goes there without a text of its own. A piece of up to 16 bytes, or a number of up to
+eight digits, is written as one or two whole words when there is room.
+`xs.join(separator)` passes the separator to the routine that flattens a list, which
+counts the items first and then copies every piece once.
 
 Two tests in [catalogue.rs](build/catalogue.rs) change the library before
 reading it. One renames its functions and types and expects the same operations

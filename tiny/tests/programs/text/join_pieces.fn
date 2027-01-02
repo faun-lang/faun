@@ -1,0 +1,23 @@
+# Join texts and numbers of every length around the sizes that the runtime treats apart.
+
+numbers : List(Int)
+numbers = [
+  0, 7, 9, 10, 99, 100, 9999, 10000, 9999999, 10000000, 99999998, 99999999, 100000000,
+  4294967295, 1000000000000, 1152921504606846975, 1152921504606846976,
+  123456789012345678901234567890, -1, -10, -99999999, -100000000, -1152921504606846977,
+]
+
+filled : (Str, Nat) -> Str
+filled(letter, size) -> List.range(size).map(|_| letter).join("")
+
+main!(host) -> host.run!(|{args}| (
+  _ = args
+  starts = [0, 1, 7, 8, 9, 15, 16, 17, 24].map(|size| filled("a", size))
+  counted = starts.map(|start| numbers.map(|n| "${start}${n}").join(" "))
+  both = starts.map(|start| numbers.map(|n| "${n}${start}${n}.").join(" "))
+  pieces = starts.flat_map(|start| starts.map(|piece| "${start}${piece}|${start}"))
+  twice = starts.map(|start| "${start}${start}${start}")
+  kept = starts.map(|start| ("${start}x", "${start}${start.size()}", start))
+  lines = [*counted, *both, *pieces, *twice, "${kept}"]
+  lines.join("\n")
+))
