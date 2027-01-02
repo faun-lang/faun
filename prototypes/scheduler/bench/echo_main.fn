@@ -1,0 +1,23 @@
+# The server on today's tasks.
+import faun {Ip}
+import faun.host {TcpStream, each_at_once!}
+
+main!(host) -> (
+  host.listeners.open!({ip: Ip.loopback, port: 9000}) is Ok(listener) else return host.exit!(1)
+  _ = each_at_once!(10000, |_| listener.accept!(), |stream| (
+    _ = echo!(stream)
+    _ = stream.close!()
+    {}
+  ))
+  _ = listener.close!()
+  host.exit!(1)
+)
+
+echo! : TcpStream => Result({}, _)
+echo!(stream) -> stream.read_some!(4096)? is (
+  Data(bytes) then (
+    stream.write!(bytes)?
+    echo!(stream)
+  )
+  End then Ok({})
+)

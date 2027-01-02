@@ -1,5 +1,5 @@
 # Tasks that wait, and are told to stop.
-import faun.host {Host, run_with!, Fifo, both!, first!, within!, sleep!, yield!}
+import faun.host {Host, run_with!, Fifo, both!, first!, within!, sleep!, yield!, each_at_once!}
 
 main!(host) -> (
   run_with!(Fifo.new, |_| program!(host))
@@ -19,6 +19,15 @@ program!(host) -> (
   host.println!("first: ${winner}")
   turns = both!(|_| count!(host, "a", 3), |_| count!(host, "b", 3))
   host.println!("turns: ${turns}")
+  each = within!(milliseconds(30), |_| each_at_once!(
+    2,
+    |_| sleep!(milliseconds(2)).map(|_| "each"),
+    |name| (
+      _ = named!(host, 20, name)
+      {}
+    ),
+  ))
+  host.println!("each: ${each}")
 )
 
 count! : (Host, Str, Nat) => Result({}, [Stopped, TimedOut])

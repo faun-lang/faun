@@ -1,8 +1,11 @@
 # What a program calls.
 
-import system {Step.*, Answer.*, start_task!, wrap, unwrap, sleep_for!, take_turn!, run_both!, exit!}
+import system {
+  Step.*, Answer.*, start_task!, wrap, unwrap, sleep_for!, take_turn!, run_both!, start!, settle!,
+  exit!,
+}
 
-export {both!, first!, within!, sleep!, yield!}
+export {both!, each_at_once!, first!, within!, sleep!, yield!}
 
 # Runs two functions at once. The first `Error` stops the other and is returned.
 both! : ({} => Result(a, e), {} => Result(b, e)) => Result((a, b), e)
@@ -39,6 +42,25 @@ within!(limit, work!) -> first!(
     sleep!(limit)?
     Error(TimedOut)
   ),
+)
+
+# Starts `run!(item)` for each item that `next!` returns, at most `limit` at once. Ends, once
+# the tasks have, with the error that `next!` returned.
+each_at_once! : (Nat, {} => Result(a, e), a => {}) => Result(r, e)
+each_at_once!(limit, next!, run!) -> next!({}) is (
+  Ok(item) then (
+    step = start_task!(item, |given| (
+      run!(given)
+      Gone
+    ))
+    start!(step)
+    settle!(limit.max(1) - 1)
+    each_at_once!(limit, next!, run!)
+  )
+  Error(error) then (
+    settle!(0)
+    Error(error)
+  )
 )
 
 sleep! : U64 => Result({}, [Stopped])

@@ -97,6 +97,14 @@ pause! : (s, Slots, Id, Step(Answer)) => Wrapped where Scheduler(s)
 pause!(scheduler, slots, id, step) -> step is (
   Done(stops, result) then
     tell!(scheduler, put(slots, id, Over(result)), Ended(id, stops))
+  Gone then
+    tell!(scheduler, {free: slots.free.append(id), *slots}, Ended(id, False))
+  Step.Start(first, task) then (
+    (child, more) = added(put(slots, id, Paused(task)), Began(first))
+    tell!(scheduler, more, Spawned(id, child))
+  )
+  Settle(most, task) then
+    tell!(scheduler, put(slots, id, Paused(task)), Settling(id, most))
   GoOn(_, task) then
     tell!(scheduler, put(slots, id, Paused(task)), Yielded(id))
   Sleep(duration, task) then

@@ -2,7 +2,7 @@
 
 export {
   Step.*, Answer.*, Task, Wrapped, Handle.*, Raw.*, Poller.*,
-  sleep_for!, take_turn!, run_both!,
+  sleep_for!, take_turn!, run_both!, start!, settle!,
   keep!, give_up!, take!, take_when_told!, put!, retry!,
   start_task!, resume_task!, wrap, unwrap,
   clock!, sleep!, exit!, socket!, option!, poller!,
@@ -12,6 +12,11 @@ export {
 # for an end that stops the task beside it.
 Step(answer) : [
   Done(Bool, Wrapped),
+  # The end of a task that `start!` started, which returns nothing.
+  Gone,
+  # Starts a task, and waits until at most so many of those started still run.
+  Start(Step(answer), Task(answer)),
+  Settle(Nat, Task(answer)),
   Sleep(U64, Task(answer)),
   GoOn({}, Task(answer)),
   # These have the number of a handle, which the task keeps.
@@ -73,6 +78,12 @@ take_turn!(_) -> NoTask
 
 run_both! : (Step(Answer), Step(Answer)) => Answer where Waits(Both)
 run_both!(_, _) -> NoTask
+
+start! : Step(Answer) => Answer where Waits(Start)
+start!(_) -> NoTask
+
+settle! : Nat => Answer where Waits(Settle)
+settle!(_) -> NoTask
 
 keep! : Wrapped => Answer where Waits(Keep)
 keep!(_) -> NoTask

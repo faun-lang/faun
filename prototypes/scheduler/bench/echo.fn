@@ -1,0 +1,22 @@
+# The server on the prototype.
+import faun.host {Stream, run_with!, Fifo, each_at_once!}
+
+main!(host) -> (
+  host.listen!(9000) is Ok(listener) else return host.exit!(1)
+  _ = run_with!(Fifo.new, |_| each_at_once!(10000, |_| listener.accept!(), |stream| (
+    _ = echo!(stream)
+    stream.close!()
+    {}
+  )))
+  listener.close!()
+  host.exit!(1)
+)
+
+echo! : Stream => Result({}, _)
+echo!(stream) -> stream.read!(4096)? is (
+  [] then Ok({})
+  bytes then (
+    stream.write!(bytes)?
+    echo!(stream)
+  )
+)

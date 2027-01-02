@@ -14,6 +14,9 @@ Event : [
   Slept(Id, U64),
   Yielded(Id),
   Forked(Id, Id, Id),
+  # A task started another beside itself, or waits until at most so many of those still run.
+  Spawned(Id, Id),
+  Settling(Id, Nat),
   Called(Id),
   # The call would have waited. The task continues once the system says that it is ready.
   Blocked(Id),
@@ -54,16 +57,18 @@ Doing : [
   Sleeps(U64),
   Blocks,
   Watches(StateId),
+  Settles(Nat),
   # The two tasks, how many of them still run, and whether the second ended first.
   Joins(Id, Id, Nat, Bool),
 ]
 
 Asking : [Nobody, Sleeper(Id, U64)]
 
-Info = {parent: Id, is_told: Bool, doing: Doing}
+# `running` counts the tasks that it spawned and that still run.
+Info = {parent: Id, is_spawned: Bool, running: Nat, is_told: Bool, doing: Doing}
 
 no_info : Info
-no_info = {parent: 0, is_told: False, doing: Free}
+no_info = {parent: 0, is_spawned: False, running: 0, is_told: False, doing: Free}
 
 # Tasks continue in the order in which they became ready.
 Fifo : {
@@ -95,7 +100,7 @@ Fifo : {
       (Fifo({asking: Sleeper(id, duration), *fifo}), Look)
     Forked(parent, one, two) then (
       is_told = fifo.info(parent).is_told
-      child = {parent, is_told, doing: Goes}
+      child = {parent, is_told, doing: Goes, *no_info}
       after = fifo
         .with_doing(parent, Joins(one, two, 2, False))
         .with_info(one, child)
@@ -104,6 +109,16 @@ Fifo : {
         .with_ready(two)
       next(after)
     )
+    Spawned(parent, child) then (
+      info = fifo.info(parent)
+      after = fifo
+        .with_info(parent, {running: info.running + 1, *info})
+        .with_info(child, {parent, is_spawned: True, is_told: info.is_told, doing: Goes, *no_info})
+        .with_ready(child)
+      at_once(after, parent)
+    )
+    Settling(id, most) if fifo.info(id).running <= most then at_once(fifo, id)
+    Settling(id, most) then next(fifo.with_doing(id, Settles(most)))
     Ended(0, _) then (fifo, Finish)
     Ended(id, stops) then ended(fifo, id, stops)
     Called(id) if fifo.info(id).is_told then (fifo, Stop(id))
@@ -221,9 +236,10 @@ woken(fifo, now) -> fifo.timers.first() is (
 
 ended : (Fifo, Id, Bool) -> (Fifo, Action)
 ended(fifo, id, stops) -> (
-  parent = fifo.info(id).parent
+  {parent, is_spawned, *} = fifo.info(id)
   fifo = fifo.with_info(id, no_info)
-  fifo.info(parent).doing is (
+  if is_spawned then next(left(fifo, parent))
+  else fifo.info(parent).doing is (
     Joins(one, two, 2, _) then (
       after = fifo.with_doing(parent, Joins(one, two, 1, id == two))
       next(if stops then told(after, if id == one then two else one) else after)
@@ -234,13 +250,31 @@ ended(fifo, id, stops) -> (
   )
 )
 
-# Tells a task to stop, and those that it waits for.
+# One of the tasks that a task spawned has ended.
+left : (Fifo, Id) -> Fifo
+left(fifo, id) -> (
+  info = fifo.info(id)
+  after = fifo.with_info(id, {running: info.running - 1, *info})
+  info.doing is (
+    Settles(most) if info.running <= most + 1 then after.with_doing(id, Goes).with_ready(id)
+    _ then after
+  )
+)
+
+# Tells a task to stop, those that it waits for and those that it spawned.
 told : (Fifo, Id) -> Fifo
 told(fifo, id) -> (
   info = fifo.info(id)
+  if info.running == 0 then told_alone(fifo, id, info)
+  else fifo.infos.with_index().fold(told_alone(fifo, id, info), |after, (child, {parent, is_spawned, *})|
+    if is_spawned & parent == id then told(after, child) else after)
+)
+
+told_alone : (Fifo, Id, Info) -> Fifo
+told_alone(fifo, id, info) -> (
   info.doing is (
     Free then fifo
-    Goes then fifo.with_info(id, {is_told: True, *info})
+    Goes | Settles(_) then fifo.with_info(id, {is_told: True, *info})
     Sleeps(time) then (
       after = fifo.with_info(id, {is_told: True, doing: Goes, *info}).with_ready(id)
       Fifo({timers: after.timers.remove((time, id)), *after})
