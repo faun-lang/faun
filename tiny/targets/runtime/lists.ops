@@ -131,9 +131,11 @@ fn drop_first(list, start, stride) {
         store(rest, count);
     } else {
         bytes = count * stride;
-        base = array(bytes + 8, 1);
-        copy(base + 16, rest + 8, bytes);
-        rest = base + 8;
+        # Two items often go in front, as in `[x, y, *rest]`.
+        base = array(bytes + 2 * stride + 8, 1);
+        start = rest + 8;
+        rest = base + 2 * stride + 8;
+        copy(rest + 8, start, bytes);
         store(rest - 8, 1);
         store(rest, count);
         if slt(0xffffffff, load(list - 8)) { share_copy(list, rest, 0, count); }
@@ -239,6 +241,7 @@ fn vacate(list, i, field) {
 
 # Leave room for the next few appends when starting a new buffer.
 const APPEND_SPARE = 4;
+const SHORT_GROWTH = 512;
 
 # Make room for more items. A private buffer transfers all its claims together.
 # A shared buffer needs a new claim on each item in the copy.
@@ -260,9 +263,12 @@ fn move_items(list, more, stride) {
                 # Enough items are gone to pay for the move to their place.
                 copy(base + 8, list + 8, bytes);
             } else {
-                base = extend(list, 2 * n * stride + 24);
+                # A short list often gets many more items.
+                more = 2 * n * stride;
+                if more < SHORT_GROWTH { more = 2 * more; }
+                base = extend(list, more + 24);
                 if !base {
-                    base = array(2 * n, stride);
+                    base = array(more, 1);
                     copy(base + 8, list + 8, bytes);
                     discard(list);
                 }
