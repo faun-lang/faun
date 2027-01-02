@@ -925,11 +925,13 @@ A function costing up to 14 is small and goes into every caller. A larger one
 goes where the copy removes enough to pay for the code it adds.
 
 - With one call, the original goes away, so the function can cost up to 100.
-- If that call repeats and the function makes two or more calls itself, it can
-  cost up to 220. It saves registers around those calls each time it runs, and
-  a copy leaves that to the caller. The loop in Richards takes in `run` this
-  way, with the code for all four kinds of task. A function without such calls
-  has nothing to save. In a large caller its values could spill.
+- If that call repeats and the function makes at most one call itself, it can have
+  any size. The loop over digits in Sudoku takes in the check of a row, a column
+  and a box this way.
+- If that call repeats and the function makes more calls, it can cost up to
+  220. It saves registers around those calls each time it runs, and a copy leaves
+  that to the caller. The loop in Richards takes in `run` this way, with the code
+  for all four kinds of task.
 - If every call repeats, all the copies together can cost up to 200.
 - If more than half of the calls pass a constant text, as in `token(input, "+")`,
   all the copies together can cost up to 400. Each copy knows the length and
