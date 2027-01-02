@@ -5,7 +5,8 @@
 //! long as its operands are defined.
 use crate::{
     check::payload,
-    ssa::{Args, Bin, BlockId, End, Expressions, Inst, Repr, Ssa, Val, narrow, wide},
+    range::Incoming,
+    ssa::{Args, Bin, End, Expressions, Inst, Repr, Ssa, Val, narrow, wide},
 };
 use std::cmp::Reverse;
 
@@ -20,8 +21,6 @@ pub(crate) struct Loops {
     pub(crate) often: bool,
     /// The loop around each block, counted from 1.
     around: Vec<u32>,
-    /// The last block that every path to a block goes through.
-    above: Vec<u32>,
     /// The lists and records that something writes to.
     written: Vec<Val>,
     /// The lists whose length something sets.
@@ -34,8 +33,7 @@ pub(crate) struct Loops {
     lengths: Vec<(Val, Val)>,
     /// The block that each instruction moves to, `NUMBERS` or `GONE`.
     places: Vec<u32>,
-    /// Before placing instructions, which block reaches each block.
-    /// Afterwards, where the next instruction of each block goes.
+    /// Where the next instruction of each block goes.
     next: Vec<u32>,
     code: Vec<(Val, Inst)>,
     repr: Vec<Repr>,
@@ -76,7 +74,7 @@ impl Loops {
             self.all
                 .sort_unstable_by_key(|l| (l.header, Reverse(l.last)));
             self.all.dedup_by_key(|l| l.header);
-            self.nest(f);
+            self.nest(f.blocks.len());
             let changed = self.place(f);
             self.arrange(f);
             if vectors {
@@ -88,13 +86,11 @@ impl Loops {
         false
     }
 
-    /// Find the loop around each block, and the block above it.
-    fn nest(&mut self, f: &Ssa) {
+    /// Find the loop around each block.
+    fn nest(&mut self, blocks: usize) {
         self.around.clear();
-        self.above.clear();
-        self.above.resize(f.blocks.len(), GONE);
         let (mut next, mut inside) = (0, 0);
-        for (i, block) in f.blocks.iter().enumerate() {
+        for i in 0..blocks {
             let at = narrow(i);
             while let Some(l) = self.enclosing(inside)
                 && l.last < at
@@ -109,14 +105,6 @@ impl Loops {
                 inside = narrow(next);
             }
             self.around.push(inside);
-            match block.end {
-                End::Jump(to, _) if to.index() > i => self.reach(to, at),
-                End::Branch(_, yes, no) => {
-                    self.reach(yes, at);
-                    self.reach(no, at);
-                }
-                _ => {}
-            }
         }
     }
 
@@ -124,22 +112,10 @@ impl Loops {
         Some(self.all[wide(l.checked_sub(1)?)])
     }
 
-    fn reach(&mut self, to: BlockId, mut from: u32) {
-        let mut old = self.above[to.index()];
-        while old != GONE && old != from {
-            if old > from {
-                old = self.above[wide(old)];
-            } else {
-                from = self.above[wide(from)];
-            }
-        }
-        self.above[to.index()] = from;
-    }
-
     /// Whether every path to `b` goes through `a`.
-    fn precedes(&self, a: u32, mut b: u32) -> bool {
+    fn precedes(f: &Ssa, a: u32, mut b: u32) -> bool {
         while b > a {
-            b = self.above[wide(b)];
+            b = f.incoming[wide(b)].parent();
         }
         a == b
     }
@@ -166,11 +142,6 @@ impl Loops {
             }
         }
         self.seen.clear();
-        // A block starts unreachable. One incoming edge records its source
-        // plus one. GONE means the block is live without a single source.
-        self.next.clear();
-        self.next.resize(f.blocks.len(), 0);
-        self.next[0] = GONE;
         self.wrapped.clear();
         self.lengths.clear();
     }
@@ -178,10 +149,17 @@ impl Loops {
     /// Choose a block for each instruction.
     fn place(&mut self, f: &mut Ssa) -> bool {
         self.begin(f);
+        f.start_paths();
         let mut changed = false;
         for i in 0..f.blocks.len() {
             let block = f.blocks[i].clone();
             let here = narrow(i);
+            // Keep dead arms intact until pruning. Their values must never
+            // move into a live block or stand for another expression.
+            if f.unreached(i) {
+                self.places[block.range()].fill(here);
+                continue;
+            }
             self.arrive(f, i, changed);
             for at in block.range() {
                 rename(&mut f.operands, &mut f.code[at].1, &self.values);
@@ -198,12 +176,8 @@ impl Loops {
             }
             rename_end(&mut f.operands, &mut f.blocks[i].end, &self.values);
             changed |= self.in_bounds(f, i);
-            if self.next[i] != 0 {
-                f.blocks[i].end.each_target(|to| {
-                    let from = &mut self.next[to.index()];
-                    *from = if *from == 0 { here + 1 } else { GONE };
-                });
-            }
+            let mut end = f.blocks[i].end;
+            end.each_target(|to| f.edge(i, to.index()));
         }
         changed
     }
@@ -212,14 +186,12 @@ impl Loops {
     /// Use its values directly. A loop header still has a back edge to come.
     fn arrive(&mut self, f: &Ssa, i: usize, changed: bool) {
         let params = f.blocks[i].params();
-        let from = self.next[i];
         if changed
-            && from != 0
-            && from != GONE
+            && let Incoming::One(from) = f.incoming[i]
             && self
                 .enclosing(self.around[i])
                 .is_none_or(|l| wide(l.header) != i)
-            && let End::Jump(_, args) = f.blocks[wide(from - 1)].end
+            && let End::Jump(_, args) = f.blocks[wide(from)].end
             && params
                 .clone()
                 .zip(f.args(args))
@@ -277,7 +249,7 @@ impl Loops {
             if let Some((Bin::Lt, counter, bound, yes, _)) = header.test(&f.code)
                 && limit == bound
                 && f.repr[counter.index()] == Repr::WORD
-                && self.precedes(narrow(yes.index()), narrow(index))
+                && Self::precedes(f, narrow(yes.index()), narrow(index))
             {
                 return Some(narrow(yes.index()));
             }
@@ -315,7 +287,7 @@ impl Loops {
             _ => return here,
         };
         if let Some(old) = self.seen.previous(v, inst, f.repr[v.index()])
-            && self.precedes(self.values[old.index()].1, here)
+            && Self::precedes(f, self.values[old.index()].1, here)
         {
             self.values[v.index()] = self.values[old.index()];
             return GONE;
@@ -341,10 +313,11 @@ impl Loops {
             inst.inputs(&f.operands, |x| {
                 inside |= self.values[x.index()].1 >= l.header;
             });
-            if inside || self.above[wide(l.header)] < earliest {
+            let before = f.incoming[wide(l.header)].parent();
+            if inside || before < earliest || before == l.header {
                 break;
             }
-            to = self.above[wide(l.header)];
+            to = before;
         }
         to
     }

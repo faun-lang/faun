@@ -155,7 +155,7 @@ pub enum Incoming {
 }
 
 impl Incoming {
-    const fn parent(self) -> u32 {
+    pub(crate) const fn parent(self) -> u32 {
         match self {
             Self::None => 0,
             Self::One(i) | Self::Loop(i) | Self::Join(i) => i,
