@@ -261,13 +261,14 @@ impl Tests {
         let Some((op, a, b, yes, no)) = f.blocks[wide(first)].test(&f.code) else {
             return;
         };
-        let taken = yes.index() == block;
+        if yes == no {
+            return;
+        }
+        let op = op.on_edge(yes.index() == block, false);
         let (v, by) = match op {
-            _ if yes == no => return,
-            Bin::Lt | Bin::Le if taken => (a, b),
-            Bin::Ge | Bin::Gt if !taken => (a, b),
-            Bin::Lt | Bin::Le | Bin::Ge | Bin::Gt => (b, a),
-            Bin::Eq | Bin::Ne if taken == (op == Bin::Eq) => {
+            Bin::Lt | Bin::Le => (a, b),
+            Bin::Gt | Bin::Ge => (b, a),
+            Bin::Eq => {
                 for (v, by) in [(a, b), (b, a)] {
                     if f.repr[v.index()] == Repr::WORD && !limits(f, all, v, by) {
                         continue;
@@ -282,7 +283,7 @@ impl Tests {
         let most = operand(f, all, by);
         let natural = f.repr[v.index()].unborrowed() == Repr::NAT;
         if most.small() && (natural || limits(f, all, v, by)) {
-            let step = i64::from(matches!(op, Bin::Lt | Bin::Gt) == taken);
+            let step = i64::from(matches!(op, Bin::Lt | Bin::Gt));
             self.narrow(f, all, block, v, Range::new(0, most.max.max(0) - step));
             // Inside a loop starting at zero, i < n also tells us n isn't zero.
             let least = all[v.index()].min;
