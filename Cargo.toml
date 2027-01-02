@@ -124,8 +124,10 @@ opt-level = 1
 opt-level = 3
 
 # The compiler in tiny, which should start and finish quickly.
+# Most of its code runs only a few times in each build, so smaller code is faster.
 [profile.tiny]
 inherits = "release"
+opt-level = 2
 lto = true
 codegen-units = 1
 panic = "abort"

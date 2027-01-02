@@ -34,9 +34,8 @@ pub(super) const RECORDS: Ty = RECORD + STRIDE;
 pub(super) const END_RECORDS: Ty = END_RECORD + STRIDE;
 pub(super) const END_LIST: Ty = TEXTS + 4 * STRIDE - 1;
 pub(super) const ROWS: Ty = END_LIST + 1;
-/// A result has the tag of its value plus this. -1 stands for an error.
-pub(super) const TRY: Ty = ROWS + 1;
-pub(super) const TRY_INT: Ty = TRY + INT;
+/// A result has the tag of its value with this bit. -1 stands for an error.
+pub(super) const TRY: Ty = 0x4000;
 pub(super) const TRY_NAT: Ty = TRY + NAT;
 /// The last record types are for tuples with 0 to 8 members, a pair of results,
 /// records with no declaration and a result whose value isn't known yet.
@@ -64,7 +63,7 @@ pub(super) const PLAIN: Ty = COMPACT + 0x20;
 pub(super) const KINDS: usize = 120;
 /// The most words that an item of such a list can have.
 pub(super) const MOST_WORDS: usize = 7;
-const _: () = assert!(LAST < PACKED);
+const _: () = assert!(ROWS < TRY && LAST < PACKED);
 
 /// The generic type of tuples with `n` members.
 pub(super) fn tuple(n: usize) -> Option<Ty> {
@@ -111,8 +110,8 @@ pub(super) const fn list_of(t: Ty) -> Option<Ty> {
     })
 }
 
-// Concrete types never need a union-find entry.
-const FIRST: Ty = LAST + 1;
+// Concrete types never need a union-find entry. All of them fit in 15 bits.
+const FIRST: Ty = 0x8000;
 pub(super) const fn variable(t: Ty) -> bool {
     t >= FIRST && t < OPEN
 }

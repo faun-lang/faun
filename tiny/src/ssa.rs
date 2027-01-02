@@ -5,8 +5,7 @@
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
     BOOL, BYTES, COMPACT, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NOTHING, NUM,
-    PACKED, PLAIN, RECORD, RESULT, SHORTS, TEXT, TEXTS, TRY_INT, TRY_NAT, Ty, U8, U16, U32, U64,
-    payload,
+    PACKED, PLAIN, RECORD, RESULT, SHORTS, TEXT, TEXTS, TRY, Ty, U8, U16, U32, U64, payload,
 };
 use std::ops::{Add, Range};
 
@@ -206,7 +205,7 @@ impl Repr {
     /// A number of any size, also as the value of a result.
     #[must_use]
     pub fn number(self) -> bool {
-        matches!(self.ty(), INT | NAT | TRY_INT | TRY_NAT)
+        matches!(self.ty() & !TRY, INT | NAT)
     }
 
     /// The type of a number, whether or not something else keeps it alive.
@@ -280,7 +279,7 @@ impl Repr {
             return self;
         }
         // Every list is a pointer.
-        let ty = crate::check::result(self.ty()).unwrap_or(crate::check::TRY + TEXTS);
+        let ty = crate::check::result(self.ty()).unwrap_or(TRY + TEXTS);
         let repr = Self::of(ty);
         if self.is_borrowed() {
             repr.borrowed()
