@@ -1281,6 +1281,42 @@ main!(h) -> (
 }
 
 #[test]
+fn forward_the_fields_of_a_tail_call_through_nested_joins() {
+    let text = "add : (Map(Nat, Nat), Nat) -> Map(Nat, Nat)
+add(m, n) -> if n > 100 then add(m, n - 100) else m.update_or(n, 0, .add(1))
+
+walk : (List(U8), Map(Nat, Nat)) -> Map(Nat, Nat)
+walk([], counts) -> counts
+walk([x, *rest], counts) ->
+  if x == 0 then walk(rest, counts)
+  else walk(rest, add(counts, x.to_nat()))
+
+main!(h) -> h.exit!(U8.wrap(walk([1, 0, 2], Map.empty).size()))";
+    let program = build("main.fn", text).unwrap();
+    let mut tails = 0;
+    for (&id, f) in &program.functions {
+        for block in &f.blocks {
+            let End::Jump(to, args) = block.end else {
+                continue;
+            };
+            let code = &f.code[block.range()];
+            let join = &f.blocks[to.index()];
+            if args.len() > 1
+                && matches!(join.end, End::Jump(..))
+                && code
+                    .iter()
+                    .any(|c| matches!(c.1, Inst::Call(g, _) if g.index() == id))
+            {
+                assert!(crate::ssa::returned_call(code, f.args(args)).is_some());
+                assert!(f.forwards(join));
+                tails += 1;
+            }
+        }
+    }
+    assert_eq!(tails, 2);
+}
+
+#[test]
 fn mutual_tail_calls_need_no_release_afterwards() {
     let text = "first : (List(Nat), Nat) -> Nat
 first(xs, 0) -> xs.size()
