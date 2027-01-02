@@ -29,7 +29,7 @@ pub(crate) struct Builder {
     /// its stores if the map itself is the result of the callback.
     pub(crate) mapped: Option<BlockId>,
     /// The last product of an index and a size, and its block.
-    word: Option<(Val, u8, BlockId, Val)>,
+    word: Option<(Val, Ty, BlockId, Val)>,
     /// A list that an operation took, a block after it, and the list's length.
     pub(crate) taken: Option<(Val, BlockId, Val)>,
     /// A successful lookup and the bounds check for its pattern.
@@ -221,28 +221,39 @@ impl Builder {
         Some(&mut self.ssa)
     }
 
+    fn pack_lists(&mut self, types: &mut Types) {
+        let mut last = (0, None);
+        for slot in &mut self.ssa.repr {
+            let ty = slot.ty();
+            if !(RECORD..=END_LIST).contains(&payload(ty).unwrap_or(ty)) {
+                continue;
+            }
+            if last.0 != ty {
+                last = (ty, types.packed(ty, true));
+            }
+            if let Some(stored) = last.1.filter(|&t| t != ty) {
+                let repr = Repr::of(stored);
+                *slot = if slot.is_borrowed() && repr.pointer() {
+                    repr.borrowed()
+                } else {
+                    repr
+                };
+            }
+        }
+        for (_, inst) in &mut self.ssa.code {
+            if let Inst::Words(t, _) = inst
+                && let Some(list) = types.packed(*t, true)
+            {
+                *t = list;
+            }
+        }
+    }
+
     /// Give the types that are numbers, and the lists whose items are side by side,
     /// their own representation.
     fn pack(&mut self, types: &mut Types) {
         if self.rows != 0 {
-            let mut last = (0, None);
-            for slot in &mut self.ssa.repr {
-                let ty = slot.ty();
-                if !(RECORD..=END_LIST).contains(&payload(ty).unwrap_or(ty)) {
-                    continue;
-                }
-                if last.0 != ty {
-                    last = (ty, types.packed(ty, true));
-                }
-                if let Some(stored) = last.1.filter(|&t| t != ty) {
-                    let repr = Repr::of(stored);
-                    *slot = if slot.is_borrowed() && repr.pointer() {
-                        repr.borrowed()
-                    } else {
-                        repr
-                    };
-                }
-            }
+            self.pack_lists(types);
         }
         for v in &self.optional {
             let slot = &mut self.ssa.repr[v.index()];
@@ -476,29 +487,30 @@ impl Builder {
         }
     }
 
-    /// The index of the first word of an item that takes several.
-    pub(crate) fn first_word(&mut self, at: Val, words: u8) -> Val {
+    /// The index of the first word of an item that takes several, in a list of type `t`.
+    pub(crate) fn first_word(&mut self, at: Val, words: u8, t: Ty) -> Val {
         if words == 1 {
             return at;
         }
-        if let Some((x, n, block, first)) = self.word
-            && (x, n, block) == (at, words, self.block())
+        if let Some((x, list, block, first)) = self.word
+            && (x, list, block) == (at, t, self.block())
         {
             return first;
         }
+        self.rows = t;
         if let Some(&(v, Inst::Num(i))) = self.ssa.code.last()
             && v == at
         {
             return if i == 0 {
                 self.int(0)
             } else {
-                self.bind(Inst::Words(words, i), NUM)
+                self.bind(Inst::Words(t, i), NUM)
             };
         }
         // The item is in bounds, so the word index is small too.
-        let n = self.bind(Inst::Words(words, 1), NUM);
+        let n = self.bind(Inst::Words(t, 1), NUM);
         let first = self.bind(Inst::Binary(Bin::Mul, at, n), NUM);
-        self.word = Some((at, words, self.block(), first));
+        self.word = Some((at, t, self.block(), first));
         first
     }
 

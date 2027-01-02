@@ -230,15 +230,14 @@ impl<'a> Body<'a> {
 
     fn offset(self, at: Val, index: Val, list: Val) -> bool {
         let repr = self.repr[list.index()];
-        let width = repr.stride() / repr.unit();
         let at = match self.op(at) {
             Some(Inst::Binary(Bin::Add, x, z)) if matches!(self.op(z), Some(Inst::Num(0))) => x,
             _ => at,
         };
-        if width == 1 {
+        if repr.stride() == repr.unit() {
             return at == index;
         }
-        matches!(self.op(at),Some(Inst::Binary(Bin::Mul,x,n)) if x==index && matches!(self.op(n),Some(Inst::Words(w,1)) if w==width))
+        matches!(self.op(at),Some(Inst::Binary(Bin::Mul,x,n)) if x==index && matches!(self.op(n),Some(Inst::Words(t,1)) if t==repr.ty()))
     }
 
     fn producer(self, build: FunId) -> Option<Producer<'a>> {

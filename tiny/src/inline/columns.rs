@@ -1,15 +1,41 @@
 //! A list can pass through records and calls. Give every item of the
-//! same width a slot for each field any of those functions reads.
-use super::{Body, Inst, Repr, Ssa};
+//! same type a slot for each field any of those functions reads.
+use super::{Body, Functions, Inst, Repr, Ssa};
+use crate::check::Ty;
 
 #[derive(Default)]
 pub(super) struct Columns {
-    read: [u8; 8],
+    types: Vec<Column>,
     headers: Vec<usize>,
-    sites: Vec<(usize, usize, u8)>,
+    sites: Vec<(usize, usize, usize)>,
+}
+
+/// The lists of one type.
+struct Column {
+    repr: Repr,
+    /// The fields that something reads.
+    read: u8,
+    /// What the program stores in the first field, by the value and its block. If that
+    /// isn't all that it can be, there's nothing.
+    first: Option<Vec<(usize, usize)>>,
 }
 
 impl Columns {
+    fn of(&mut self, ty: Ty) -> usize {
+        let known = self.types.iter().position(|t| t.repr.ty() == ty);
+        known.unwrap_or_else(|| {
+            let repr = Repr::of(ty);
+            // A field that is a pointer keeps the whole item.
+            let read = if repr.pointers() == 0 { 0 } else { u8::MAX };
+            self.types.push(Column {
+                repr,
+                read,
+                first: Some(vec![]),
+            });
+            self.types.len() - 1
+        })
+    }
+
     pub(super) fn note(
         &mut self,
         f: Body<'_>,
@@ -22,65 +48,82 @@ impl Columns {
         let list = match inst {
             Inst::Read(x, ..) | Inst::Store(x, ..) | Inst::Replace(x, ..) => x,
             Inst::Num(-1) => {
-                self.headers.push(base + v.index());
-                return;
+                return self.headers.push(base + v.index());
             }
-            Inst::Words(n, _) => {
-                self.sites.push((code + at, 0, n));
-                return;
+            Inst::Words(t, _) => {
+                let place = self.of(t);
+                return self.sites.push((code + at, 0, place));
             }
             Inst::Host(host, _) if !super::sizes::copies(host) => v,
             Inst::Literal(a, b) if a != b => v,
             _ => return,
         };
-        let r = f.repr[list.index()];
-        if !r.packed() || r.stride() <= 8 {
+        let repr = f.repr[list.index()];
+        if !repr.packed() || repr.stride() <= 8 {
             return;
         }
-        let n = r.stride() / 8;
-        let mask = &mut self.read[usize::from(n)];
-        if r.pointers() != 0 || list == v {
-            *mask = u8::MAX;
+        let place = self.of(repr.ty());
+        let column = &mut self.types[place];
+        if list == v {
+            column.read = u8::MAX;
+            column.first = None;
             return;
         }
-        if let Inst::Read(_, _, field) = inst {
-            if uses.get_or_insert_with(|| f.read_counts())[v.index()] != 0 {
-                *mask |= 1 << field;
+        match inst {
+            Inst::Read(_, _, field) => {
+                if uses.get_or_insert_with(|| f.read_counts())[v.index()] != 0 {
+                    column.read |= 1 << field;
+                }
             }
-        } else if let Inst::Store(_, index, _, 0) = inst
-            && self.headers.contains(&(base + index.index()))
-        {
-            return;
+            Inst::Store(_, index, ..) if self.headers.contains(&(base + index.index())) => return,
+            Inst::Store(_, _, x, 0) | Inst::Replace(_, _, x, 0) => {
+                let value = (base + x.index(), f.block(at));
+                column.first.iter_mut().for_each(|first| first.push(value));
+            }
+            _ => {}
         }
-        self.sites.push((code + at, base + v.index(), n));
+        self.sites.push((code + at, base + v.index(), place));
+    }
+
+    /// If no list has an item with another tag than the first, its tag needs no slot.
+    pub(super) fn leave_out_tags(&mut self, fs: &Functions) {
+        for t in &mut self.types {
+            if t.read & 1 != 0
+                && let Some(first) = t.first.take()
+                && fs.first_tag(t.repr, first)
+            {
+                t.read &= !1;
+            }
+        }
     }
 
     pub(super) fn apply(self, ssa: &mut Ssa) {
-        let mask = |n: u8| self.read[usize::from(n)] & ((1 << n) - 1);
-        let size = |n| mask(n).count_ones().max(1);
-        let mut changed = false;
-        for (at, v, n) in self.sites {
+        let all = |t: &Column| (1 << (t.repr.stride() / 8)) - 1;
+        let masks: Vec<u8> = self.types.iter().map(|t| t.read & all(t)).collect();
+        for (at, v, t) in self.sites {
+            let mask = masks[t];
             let op = &mut ssa.code[at].1;
-            changed |= size(n) != u32::from(n);
             let i = match op {
                 Inst::Words(_, factor) => {
-                    *op = Inst::Num(*factor * i64::from(size(n)));
+                    *op = Inst::Num(*factor * i64::from(mask.count_ones().max(1)));
                     continue;
                 }
                 Inst::Read(_, _, i) | Inst::Store(_, _, _, i) | Inst::Replace(_, _, _, i) => i,
                 _ => unreachable!(),
             };
-            if mask(n) >> *i & 1 == 0 {
+            if mask >> *i & 1 == 0 {
                 *op = Inst::Num(0);
                 ssa.repr[v] = Repr::NUMERAL;
             } else {
-                *i = (mask(n) & ((1 << *i) - 1)).count_ones().try_into().unwrap();
+                *i = (mask & ((1 << *i) - 1)).count_ones().try_into().unwrap();
             }
         }
-        if changed {
+        let changed = self.types.iter().zip(masks);
+        let changed: Vec<_> = changed.filter(|(t, mask)| *mask != all(t)).collect();
+        if !changed.is_empty() {
             for repr in &mut ssa.repr {
-                if repr.packed() && repr.pointers() == 0 {
-                    repr.keep_fields(size(repr.stride() / 8));
+                if let Some((_, mask)) = changed.iter().find(|(t, _)| t.repr.ty() == repr.ty()) {
+                    repr.keep_fields(*mask);
                 }
             }
         }

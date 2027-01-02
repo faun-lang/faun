@@ -1528,6 +1528,14 @@ field reserves a slot for it in all lists of that width. `Words` gives the
 offset of an item once we know the number of slots. A pointer field keeps the
 whole item.
 
+The tag of an item can go too. A map keeps its entries in a list of
+`[Filled(k, v), Removed]`. If a program never removes an entry, each item is `Filled`.
+[tags.rs](src/inline/tags.rs) goes back from each value that code stores as a tag, through
+the calls, the arms and the records that it can come from. If all of them are the tag of
+the first constructor, no list of that type has a word for it, and reading the tag gives a
+constant. In `Removed then Removed` the arm stores another tag, but the program only gets
+there from an item that has it. So that one counts only if a list can hold it already.
+
 A list with no pointer fields can use less space. Before inlining, the same
 bounds that check arithmetic give the largest number stored in any field.
 Each field takes one, two or four bytes if every store fits, with a bit more for the

@@ -3021,6 +3021,29 @@ fn keep_only_the_columns_read_across_calls() {
 }
 
 #[test]
+fn leave_out_a_tag_that_all_items_share() {
+    let build = |more: &str| {
+        let text = format!(
+            "main!(host) -> (
+  n = host.args!().size()
+  ages = List.range(n).fold(Map.empty, |map, i| map.insert(i, U64.wrap(i)))
+  older = ages.map_values(|age| age + 1).update(3, |age| age * 2){more}
+  host.println!(\"${{older.to_list()}} ${{older.get(3).ok_or(0)}}\")
+  host.exit!(0)
+)"
+        );
+        build("main.fn", &text).unwrap()
+    };
+    let widest = |program: &Program| {
+        let all = program.functions.values().flat_map(|f| &f.repr);
+        let lists = all.filter(|r| r.packed());
+        lists.map(|r| r.stride()).max()
+    };
+    assert_eq!(widest(&build("")), Some(16));
+    assert_eq!(widest(&build(".remove(2)")), Some(24));
+}
+
+#[test]
 fn fold_into_the_fields_of_a_recursive_reader() {
     let text = include_str!("../tests/programs/fusion/recursive_state.fn");
     let direct = text.replace("with_record(ps)", "scan(ps, {total: 3, last: 1})");

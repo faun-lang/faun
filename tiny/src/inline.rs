@@ -20,6 +20,7 @@ mod series;
 mod sizes;
 mod slices;
 mod streams;
+mod tags;
 mod trees;
 mod unpack;
 mod unroll;

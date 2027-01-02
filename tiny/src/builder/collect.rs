@@ -346,7 +346,7 @@ impl Builder {
                 Front::Item(made) => made,
             };
             let end = self.place(&mut list, room, i);
-            let first = self.first_word(end, words.unwrap_or(1));
+            let first = self.first_word(end, words.unwrap_or(1), ty);
             for at in code.clone() {
                 if let (_, Inst::Store(to, _, x, field)) = self.ssa.code[at]
                     && to == made

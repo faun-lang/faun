@@ -163,6 +163,7 @@ impl Functions {
         for id in 0..self.table.len() {
             reads.body(self, id);
         }
+        reads.columns.leave_out_tags(self);
         let f = &mut self.all.all;
         if !reads.tests.is_empty() {
             reads.names(f);

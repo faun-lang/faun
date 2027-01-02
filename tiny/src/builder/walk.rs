@@ -108,7 +108,7 @@ struct Walk<'b> {
     /// The views that this block has copied.
     copies: Vec<(Val, Val)>,
     /// The last index that `word` computed in this block, after what it's for.
-    words: Option<(Val, Val, Val)>,
+    words: Option<(Ty, Val, Val, Val)>,
     types: &'b mut Types,
 }
 
@@ -426,19 +426,21 @@ impl Walk<'_> {
 
     /// The index in a list for `at` in the items after `start`.
     fn word(&mut self, list: Val, start: Val, at: Val) -> Val {
-        let Some(words) = self.types.item_width(self.builder.ty(list)) else {
+        let t = self.builder.ty(list);
+        if self.types.item_width(t).is_none() {
             return self.after(start, at);
-        };
-        if let Some((s, a, word)) = self.words
-            && (s, a) == (start, at)
+        }
+        if let Some((list, s, a, word)) = self.words
+            && (list, s, a) == (t, start, at)
         {
             return word;
         }
-        let words = self.builder.bind(Inst::Words(words, 1), super::NUM);
+        self.builder.rows = t;
+        let words = self.builder.bind(Inst::Words(t, 1), super::NUM);
         let first = Inst::Binary(Bin::Mul, start, words);
         let first = self.builder.bind(first, U64);
         let word = self.builder.bind(Inst::Binary(Bin::Add, first, at), U64);
-        self.words = Some((start, at, word));
+        self.words = Some((t, start, at, word));
         word
     }
 
