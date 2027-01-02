@@ -1,0 +1,50 @@
+package {}
+
+import system {Raw.*, clock!, exit!: system_exit!}
+import scheduler {Id, Event.*, Action.*, Scheduler, Fifo}
+import descriptors {Descriptor, Ended.*, start_program!: started!}
+import loop {run_with!}
+import shared {with_shared!, Shared}
+import streams {Stream, Listener, connect!: connected!, listen!: listening!}
+import tasks {both!, each_at_once!, first!, within!, sleep!, yield!}
+
+export {
+  Host, run_with!, both!, each_at_once!, first!, within!, sleep!, yield!,
+  Scheduler, Fifo, Id, Event.*, Action.*,
+  Stream, Listener, Descriptor, Ended.*,
+  with_shared!, Shared,
+}
+
+start! : (Host => []) => []
+start!(main!) -> main!(Host)
+
+Host : [Host].(
+  # For `faun test`.
+  print! : (Host, Str) => {}
+  print!(_, text) -> (
+    Raw(1).write!(text.to_utf8())
+    {}
+  )
+
+  println! : (Host, Str) => {}
+  println!(_, text) -> (
+    Raw(1).write!("${text}\n".to_utf8())
+    {}
+  )
+
+  now! : Host => U64
+  now!(_) -> clock!(1)
+
+  listen! : (Host, U16) => Result(Listener, [Failed(Nat)])
+  listen!(_, port) -> listening!(port)
+
+  connect! : (Host, U16) => Result(Stream, [Failed(Nat)])
+  connect!(_, port) -> connected!(port)
+
+  # Starts a program, whose descriptor is readable once it has ended.
+  start_program! : (Host, Str, List(Str)) => Result(Descriptor, [Failed(Nat)])
+  start_program!(_, path, arguments) -> started!(path, arguments)
+
+  exit! : (Host, U8) => []
+  exit!(_, status) -> system_exit!(status)
+)

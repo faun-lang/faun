@@ -1,0 +1,31 @@
+# Waiting for a program, written as a library: all that the loop knows is that a descriptor
+# became readable.
+
+import faun.host {Host, Descriptor, Ended.*}
+
+export {Child}
+
+Child : [Child(Descriptor)].(
+  start! : (Host, Str, List(Str)) => Result(Child, [Failed(Nat)])
+  start!(host, path, arguments) -> host.start_program!(path, arguments).map(Child)
+
+  # Waits until the program has ended, while other tasks go on.
+  wait! : Child => Result(Ended, [Stopped, Failed(Nat)])
+  wait!(Child(program)) -> until_ended!(program)
+
+  # Kills the program if it still runs.
+  close! : Child => {}
+  close!(Child(program)) -> (
+    program.end_program!()
+    program.close!()
+  )
+)
+
+until_ended! : Descriptor => Result(Ended, [Stopped, Failed(Nat)])
+until_ended!(program) -> program.ended!()? is (
+  Running then (
+    program.until_readable!()?
+    until_ended!(program)
+  )
+  ended then Ok(ended)
+)

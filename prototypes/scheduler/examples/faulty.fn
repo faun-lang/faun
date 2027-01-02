@@ -1,0 +1,19 @@
+# A scheduler with a mistake. It has only numbers, so it can neither lose a task nor continue
+# one twice without the loop noticing.
+import faun.host {run_with!, both!, yield!, Fifo, Event.*, Action.*}
+
+main!(host) -> (
+  result = run_with!(Forgets(Fifo.new), |_| both!(|_| yield!({}), |_| yield!({})))
+  host.println!("${result}")
+  host.exit!(0)
+)
+
+# Never hears that task 2 asked for a turn.
+Forgets : [Forgets(Fifo)].(
+  decide : (Forgets, Event) -> (Forgets, Action)
+  decide(Forgets(fifo), Yielded(2)) -> Forgets(fifo).decide(Time(0))
+  decide(Forgets(fifo), event) -> (
+    (next, action) = fifo.decide(event)
+    (Forgets(next), action)
+  )
+)

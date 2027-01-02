@@ -1,0 +1,314 @@
+# The loop, which has the tasks and does what a scheduler decides.
+
+import system {
+  Step.*, Answer.*, Task, Wrapped, start_task!, resume_task!, wrap, unwrap, clock!, sleep!,
+  exit!, Raw.*, Poller.*, poller!,
+}
+import scheduler {Id, StateId, Event.*, Action.*, Scheduler}
+
+export {run_with!}
+
+# A task is away while it runs. One that began is at its first request, one that takes gets
+# the state of the number once it continues, and one that is over has what it returned.
+Slot : [
+  Away, Began(Step(Answer)), Paused(Task(Answer)), Calls(Call, Task(Answer)),
+  Takes(StateId, Task(Answer)), Over(Wrapped),
+]
+
+Call : [ReadCall(U32, Nat), WriteCall(U32, List(U8)), AcceptCall(U32), ReadyCall(U32, Bool)]
+
+Slots = {
+  tasks: List(Slot),
+  free: List(Id),
+  # The states that tasks share. Each is away while a task changes it.
+  states: List(Wrapped),
+  spare: List(StateId),
+  # Opened once a task waits for a socket.
+  queue: [Unopened, Opened(Poller)],
+  # By the number of the socket.
+  sockets: List(Socket),
+}
+
+# The tasks that wait to read and to write. `is_empty` is whether the last read took all there
+# was, so that the next has to wait, and `is_over` whether the other side ended or failed,
+# which the system does not report again.
+Socket = {is_watched: Bool, is_empty: Bool, is_over: Bool, reader: Waiter, writer: Waiter}
+Waiter : [Nobody, Waiter(Id)]
+
+unused : Socket
+unused = {
+  is_watched: False, is_empty: False, is_over: False, reader: Nobody, writer: Nobody
+}
+
+# Runs a function as the first task, and those it starts, in the order the scheduler decides.
+run_with! : (s, {} => a) => a where Scheduler(s)
+run_with!(scheduler, work!) -> (
+  step = start_task!({}, |_| Done(False, wrap(work!({}))))
+  slots = {tasks: [Began(step)], free: [], states: [], spare: [], queue: Unopened, sockets: []}
+  unwrap(tell!(scheduler, slots, Started(0)))
+)
+
+tell! : (s, Slots, Event) => Wrapped where Scheduler(s)
+tell!(scheduler, slots, event) -> (
+  (scheduler, action) = scheduler.decide(event)
+  do!(scheduler, slots, action)
+)
+
+do! : (s, Slots, Action) => Wrapped where Scheduler(s)
+do!(scheduler, slots, action) -> action is (
+  Resume(id) then continue!(scheduler, slots, id, Fine)
+  Stop(id) then continue!(scheduler, slots, id, StopNow)
+  Abandon(id) then continue!(scheduler, slots, id, Deserted)
+  Join(id, one, two, is_second_first) then (
+    (first, left) = result_out!(slots, one)
+    (second, left) = result_out!(left, two)
+    continue!(scheduler, left, id, Joined(first, second, is_second_first))
+  )
+  Look then tell!(scheduler, slots, Time(clock!(1)))
+  Wait then wait!(scheduler, slots, a_day)
+  WaitUntil(time) then (
+    now = clock!(1)
+    wait!(scheduler, slots, if time <= now then 0 else (time - now).to_nat())
+  )
+  Finish then finish!(slots)
+)
+
+continue! : (s, Slots, Id, Answer) => Wrapped where Scheduler(s)
+continue!(scheduler, slots, id, answer) -> (
+  (slot, tasks) = slots.tasks.replace(id, Away)
+  slots = {tasks, *slots}
+  slot is (
+    Paused(task) then
+      pause!(scheduler, slots, id, resume_task!(task, answer))
+    Calls(call, task) if answer is Fine then call!(scheduler, slots, id, call, task)
+    Calls(call, task) then
+      pause!(scheduler, unwatched(slots, call), id, resume_task!(task, answer))
+    Takes(at, task) if answer is Fine then (
+      (state, left) = state_out(slots, at)
+      pause!(scheduler, left, id, resume_task!(task, State(state)))
+    )
+    Takes(_, task) then pause!(scheduler, slots, id, resume_task!(task, answer))
+    Began(step) then pause!(scheduler, slots, id, step)
+    _ then fail!("the scheduler continued task ${id}, which does not wait")
+  )
+)
+
+pause! : (s, Slots, Id, Step(Answer)) => Wrapped where Scheduler(s)
+pause!(scheduler, slots, id, step) -> step is (
+  Done(stops, result) then
+    tell!(scheduler, put(slots, id, Over(result)), Ended(id, stops))
+  Gone then
+    tell!(scheduler, {free: slots.free.append(id), *slots}, Ended(id, False))
+  Step.Start(first, task) then (
+    (child, more) = added(put(slots, id, Paused(task)), Began(first))
+    tell!(scheduler, more, Spawned(id, child))
+  )
+  Settle(most, task) then
+    tell!(scheduler, put(slots, id, Paused(task)), Settling(id, most))
+  GoOn(_, task) then
+    tell!(scheduler, put(slots, id, Paused(task)), Yielded(id))
+  Sleep(duration, task) then
+    tell!(scheduler, put(slots, id, Paused(task)), Slept(id, duration))
+  Read(number, count, task) then
+    tell!(scheduler, put(slots, id, Calls(ReadCall(number, count), task)), Called(id))
+  Write(number, bytes, task) then
+    tell!(scheduler, put(slots, id, Calls(WriteCall(number, bytes), task)), Called(id))
+  Accept(number, task) then
+    tell!(scheduler, put(slots, id, Calls(AcceptCall(number), task)), Called(id))
+  Ready(number, writes, task) then
+    tell!(scheduler, put(slots, id, Calls(ReadyCall(number, writes), task)), Called(id))
+  Forget(number, task) then (
+    sockets = slots.sockets.set(number.to_nat(), unused)
+    pause!(scheduler, {sockets, *slots}, id, resume_task!(task, Fine))
+  )
+  Keep(state, task) then (
+    (at, kept) = slots.spare is (
+      [*spare, at] then (at, {states: slots.states.set(at, state), spare, *slots})
+      [] then (slots.states.size(), {states: slots.states.append(state), *slots})
+    )
+    pause!(scheduler, kept, id, resume_task!(task, Kept(at)))
+  )
+  GiveUp(at, task) then (
+    (state, left) = state_out(slots, at)
+    given = {spare: left.spare.append(at), *left}
+    pause!(scheduler, given, id, resume_task!(task, State(state)))
+  )
+  Take(at, task) then (
+    (state, left) = state_out(slots, at)
+    pause!(scheduler, left, id, resume_task!(task, State(state)))
+  )
+  TakeWhenTold(at, task) then
+    tell!(scheduler, put(slots, id, Takes(at, task)), Called(id))
+  Put(at, state, False, task) then
+    pause!(scheduler, with_state(slots, at, state), id, resume_task!(task, Fine))
+  Put(at, state, True, task) then
+    tell!(scheduler, put(with_state(slots, at, state), id, Paused(task)), Changed(id, at))
+  Retry(at, state, task) then
+    tell!(scheduler, put(with_state(slots, at, state), id, Takes(at, task)), Watched(id, at))
+  Both(first, second, task) then (
+    (one, more) = added(put(slots, id, Paused(task)), Began(first))
+    (two, more) = added(more, Began(second))
+    tell!(scheduler, more, Forked(id, one, two))
+  )
+)
+
+# Makes the system call that a task asked for, or has it wait until the socket is ready.
+call! : (s, Slots, Id, Call, Task(Answer)) => Wrapped where Scheduler(s)
+call!(scheduler, slots, id, ReadCall(number, count), task)
+  if slots.sockets.get(number.to_nat()) is Ok({is_empty: True, *}) then
+    block!(scheduler, slots, id, ReadCall(number, count), task)
+call!(scheduler, slots, id, call, task) -> (
+  (bytes, result) = call is (
+    ReadCall(number, count) then Raw(number).receive_now!([], count)
+    WriteCall(number, bytes) then ([], Raw(number).send_now!(bytes))
+    AcceptCall(number) then ([], Raw(number).accept_from!(0, 0, 526336))
+    ReadyCall(number, writes) then (
+      found = Raw(number).poll!(if writes then 4 else 1, 0)
+      ([], if found == 0 then would_wait else 0)
+    )
+  )
+  if result == would_wait then block!(scheduler, slots, id, call, task)
+  else (
+    left = if call is ReadCall(_, count) & 0 < result & result < count then
+      {sockets: .update(number_of(call), |socket| {
+        is_empty: socket.is_watched & !socket.is_over, *socket
+      }), *slots}
+    else slots
+    pause!(scheduler, left, id, resume_task!(task, Did(bytes, result)))
+  )
+)
+
+block! : (s, Slots, Id, Call, Task(Answer)) => Wrapped where Scheduler(s)
+block!(scheduler, slots, id, call, task) ->
+  tell!(scheduler, put(watched!(slots, id, call), id, Calls(call, task)), Blocked(id))
+
+# `EAGAIN`, negated.
+would_wait : Nat
+would_wait = 18446744073709551605
+
+number_of : Call -> Nat
+number_of(ReadCall(number, _)) -> number.to_nat()
+number_of(WriteCall(number, _)) -> number.to_nat()
+number_of(AcceptCall(number)) -> number.to_nat()
+number_of(ReadyCall(number, _)) -> number.to_nat()
+
+with_waiter : (Socket, Call, Waiter) -> Socket
+with_waiter(socket, WriteCall(_, _) | ReadyCall(_, True), writer) -> {writer, *socket}
+with_waiter(socket, _, reader) -> {reader, *socket}
+
+unwatched : (Slots, Call) -> Slots
+unwatched(slots, call) -> {
+  sockets: .update(number_of(call), |socket| with_waiter(socket, call, Nobody)), *slots
+}
+
+# The system reports each change of a socket from the first time on (`EPOLLET`). A task
+# waits only after a call that failed, so a change that nobody waited for is not missed.
+watched! : (Slots, Id, Call) => Slots
+watched!(slots, id, call) -> (
+  number = number_of(call)
+  sockets = sized(slots.sockets, number)
+  (socket, sockets) = sockets.replace(number, unused)
+  queue = if socket.is_watched then slots.queue else (
+    poller = opened!(slots.queue)
+    (a, b, c, d) = U32.wrap(number).to_le_bytes()
+    poller.watch!(1, number, [5, 32, 0, 128, a, b, c, d, 0, 0, 0, 0])
+    Opened(poller)
+  )
+  socket = with_waiter({is_watched: True, *socket}, call, Waiter(id))
+  {queue, sockets: sockets.set(number, socket), *slots}
+)
+
+sized : (List(Socket), Nat) -> List(Socket)
+sized(sockets, at) ->
+  if at < sockets.size() then sockets else sized(sockets.append(unused), at)
+
+opened! : [Unopened, Opened(Poller)] => Poller
+opened!(Opened(poller)) -> poller
+opened!(Unopened) -> Poller(U32.wrap(poller!(524288)))
+
+a_day : Nat
+a_day = 86400000000000
+
+# Waits for some nanoseconds at most.
+wait! : (s, Slots, Nat) => Wrapped where Scheduler(s)
+wait!(scheduler, slots, longest) -> (
+  events = slots.queue is (
+    Opened(poller) then (
+      (found, _) = poller.events!(longest, 768)
+      found
+    )
+    Unopened if longest == 0 then []
+    Unopened then (
+      _ = sleep!(1, clock!(1) + U64.wrap(longest))
+      []
+    )
+  )
+  (ids, sockets) = ready_in(slots.sockets, events, [])
+  tell!(scheduler, {sockets, *slots}, Woke(clock!(1), ids))
+)
+
+# An event has four bytes for its kind and eight for the number of the socket. An error or an
+# end is for both the reader and the writer.
+ready_in : (List(Socket), List(U8), List(Id)) -> (List(Id), List(Socket))
+ready_in(sockets, [kind, more, _, _, a, b, c, d, _, _, _, _, *events], ids) -> (
+  number = U32.of_le_bytes(a, b, c, d).to_nat()
+  socket = sockets.get(number).ok_or(unused)
+  ends = (kind & 24) != 0 | (more & 32) != 0
+  (reader, ids) = if ends | (kind & 1) != 0 then (Nobody, with_id(ids, socket.reader))
+    else (socket.reader, ids)
+  (writer, ids) = if ends | (kind & 4) != 0 then (Nobody, with_id(ids, socket.writer))
+    else (socket.writer, ids)
+  ready_in(sockets.set(number, {
+    is_empty: False, is_over: socket.is_over | ends, reader, writer, *socket
+  }), events, ids)
+)
+ready_in(sockets, _, ids) -> (ids, sockets)
+
+with_id : (List(Id), Waiter) -> List(Id)
+with_id(ids, Nobody) -> ids
+with_id(ids, Waiter(id)) -> ids.append(id)
+
+state_out : (Slots, StateId) -> (Wrapped, Slots)
+state_out(slots, at) -> (
+  (state, states) = slots.states.replace(at, wrap({}))
+  (state, {states, *slots})
+)
+
+with_state : (Slots, StateId, Wrapped) -> Slots
+with_state(slots, at, state) -> {states: slots.states.set(at, state), *slots}
+
+put : (Slots, Id, Slot) -> Slots
+put(slots, id, slot) -> {tasks: slots.tasks.set(id, slot), *slots}
+
+added : (Slots, Slot) -> (Id, Slots)
+added(slots, slot) -> slots.free is (
+  [*free, id] then (id, {tasks: slots.tasks.set(id, slot), free, *slots})
+  [] then (slots.tasks.size(), {tasks: slots.tasks.append(slot), *slots})
+)
+
+result_out! : (Slots, Id) => (Wrapped, Slots)
+result_out!(slots, id) -> (
+  (slot, tasks) = slots.tasks.replace(id, Away)
+  slot is (
+    Over(result) then (result, {tasks, free: slots.free.append(id), *slots})
+    _ then fail!("the scheduler joined task ${id}, which has not ended")
+  )
+)
+
+finish! : Slots => Wrapped
+finish!(slots) -> slots.tasks is (
+  [Over(result), *_] then result
+  _ then (
+    left = slots.tasks.with_index().keep_if(|(_, slot)| slot is (
+      Paused(_) | Began(_) | Calls(_, _) | Takes(_, _) then True
+      _ then False
+    )).map(|(id, _)| id)
+    fail!("the scheduler left tasks waiting: ${left}")
+  )
+)
+
+fail! : Str => []
+fail!(mistake) -> (
+  Raw(2).write!("${mistake}\n".to_utf8())
+  exit!(250)
+)

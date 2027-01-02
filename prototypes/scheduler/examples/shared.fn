@@ -1,0 +1,43 @@
+# Tasks that share a state: a queue between two of them, one that is told to stop, and one
+# that waits for a change that nobody is left to make.
+import faun.host {Host, run_with!, Fifo, both!, within!, with_shared!, Shared}
+
+main!(host) -> (
+  (result, left) = run_with!(Fifo.new, |_| with_shared!([], |queue| both!(
+    |_| produce!(host, queue, 5),
+    |_| consume!(host, queue, 0),
+  )))
+  host.println!("sum ${result.map(|(_, sum)| sum)}, left ${left}")
+  (stopped, _) = run_with!(Fifo.new, |_| with_shared!([], |queue|
+    within!(5000000, |_| consume!(host, queue, 0))))
+  host.println!("${stopped}")
+  (abandoned, count) = run_with!(Fifo.new, |_| with_shared!(0, |count| both!(
+    |_| (
+      count.change!(|old| (old + 1, {}))
+      Ok({})
+    ),
+    |_| count.read_when!(|now| if now < 2 then Error(NotYet) else Ok(now)),
+  )))
+  host.println!("${abandoned}, count ${count}")
+  host.exit!(0)
+)
+
+# At most two numbers wait in the queue.
+produce! : (Host, Shared(List(Nat)), Nat) => Result({}, _)
+produce!(host, queue, number) -> (
+  queue.change_when!(|waiting|
+    if waiting.size() < 2 then (waiting.append(number), Ok({}))
+    else (waiting, Error(NotYet)))?
+  host.println!("  put ${number}")
+  if number == 0 then Ok({}) else produce!(host, queue, number - 1)
+)
+
+consume! : (Host, Shared(List(Nat)), Nat) => Result(Nat, _)
+consume!(host, queue, sum) -> (
+  number = queue.change_when!(|waiting| waiting is (
+    [first, *rest] then (rest, Ok(first))
+    [] then ([], Error(NotYet))
+  ))?
+  host.println!("  got ${number}")
+  if number == 0 then Ok(sum) else consume!(host, queue, sum + number)
+)

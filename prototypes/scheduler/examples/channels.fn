@@ -1,0 +1,72 @@
+# A channel and a lock, written as a library on a shared state.
+import faun.host {run_with!, Fifo, both!, each_at_once!, yield!, with_shared!, Shared}
+
+main!(host) -> (
+  (result, _) = run_with!(Fifo.new, |_| with_shared!({waiting: [], is_closed: False}, |channel|
+    both!(
+      |_| (
+        send_all!(channel, 20)?
+        close!(channel)
+        Ok({})
+      ),
+      |_| Ok(received!(channel, 0)),
+    )))
+  host.println!("received ${result.map(|(_, sum)| sum)}")
+  ((_, most), _) = run_with!(Fifo.new, |_| with_shared!(False, |lock|
+    with_shared!({inside: 0, most: 0, left: 50}, |seen| each_at_once!(
+      50,
+      |_| seen.change!(|now| if now.left == 0 then (now, Error(NoMore))
+        else ({left: .sub(1), *now}, Ok({}))),
+      |_| (
+        _ = with_lock!(lock, |_| (
+          seen.change!(|now| (
+            inside = now.inside + 1
+            ({inside, most: now.most.max(inside), *now}, {})
+          ))
+          _ = yield!({})
+          seen.change!(|now| ({inside: .sub(1), *now}, {}))
+        ))
+        {}
+      ),
+    ))))
+  host.println!("at most ${most.most} inside")
+  host.exit!(0)
+)
+
+Channel = {waiting: List(Nat), is_closed: Bool}
+
+# Waits while three are on their way.
+send! : (Shared(Channel), Nat) => Result({}, _)
+send!(channel, item) -> channel.change_when!(|now|
+  if now.waiting.size() < 3 then ({waiting: .append(item), *now}, Ok({}))
+  else (now, Error(NotYet)))
+
+receive! : Shared(Channel) => Result(Nat, _)
+receive!(channel) -> channel.change_when!(|{waiting, is_closed}| waiting is (
+  [first, *rest] then ({waiting: rest, is_closed}, Ok(first))
+  [] then ({waiting, is_closed}, Error(if is_closed then Closed else NotYet))
+))
+
+close! : Shared(Channel) => {}
+close!(channel) -> channel.change!(|now| ({is_closed: True, *now}, {}))
+
+send_all! : (Shared(Channel), Nat) => Result({}, _)
+send_all!(_, 0) -> Ok({})
+send_all!(channel, left) -> (
+  send!(channel, left)?
+  send_all!(channel, left - 1)
+)
+
+received! : (Shared(Channel), Nat) => Nat
+received!(channel, sum) -> receive!(channel) is (
+  Ok(item) then received!(channel, sum + item)
+  Error(_) then sum
+)
+
+with_lock! : (Shared(Bool), {} => r) => Result(r, _)
+with_lock!(lock, work!) -> (
+  lock.change_when!(|is_held| if is_held then (True, Error(NotYet)) else (True, Ok({})))?
+  result = work!({})
+  lock.change!(|_| (False, {}))
+  Ok(result)
+)

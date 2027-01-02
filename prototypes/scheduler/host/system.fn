@@ -1,0 +1,151 @@
+# The requests of a task, and the routines that the target or the compiler writes.
+
+export {
+  Step.*, Answer.*, Task, Wrapped, Handle.*, Raw.*, Poller.*,
+  sleep_for!, take_turn!, run_both!, start!, settle!,
+  keep!, give_up!, take!, take_when_told!, put!, retry!,
+  start_task!, resume_task!, wrap, unwrap,
+  clock!, sleep!, exit!, socket!, option!, poller!,
+  start_program!,
+}
+
+# How far a task got: to its end, or to a request with the rest of the task. `Done` is true
+# for an end that stops the task beside it.
+Step(answer) : [
+  Done(Bool, Wrapped),
+  # The end of a task that `start!` started, which returns nothing.
+  Gone,
+  # Starts a task, and waits until at most so many of those started still run.
+  Start(Step(answer), Task(answer)),
+  Settle(Nat, Task(answer)),
+  Sleep(U64, Task(answer)),
+  GoOn({}, Task(answer)),
+  # These have the number of a handle, which the task keeps.
+  Read(U32, Nat, Task(answer)),
+  Write(U32, List(U8), Task(answer)),
+  Accept(U32, Task(answer)),
+  # Waits until a descriptor may be read, or for `True` written.
+  Ready(U32, Bool, Task(answer)),
+  Forget(U32, Task(answer)),
+  Both(Step(answer), Step(answer), Task(answer)),
+  # Keeps a state that tasks share, and gives it up.
+  Keep(Wrapped, Task(answer)),
+  GiveUp(Nat, Task(answer)),
+  # Takes the state at once, or when the scheduler continues the task.
+  Take(Nat, Task(answer)),
+  TakeWhenTold(Nat, Task(answer)),
+  # Puts it back, changed or not.
+  Put(Nat, Wrapped, Bool, Task(answer)),
+  # Puts it back, and takes it once it has changed.
+  Retry(Nat, Wrapped, Task(answer)),
+]
+
+Answer : [
+  # No task is running, so there is no loop to answer.
+  NoTask,
+  Fine,
+  StopNow,
+  # What two tasks returned, and whether the second ended first.
+  Joined(Wrapped, Wrapped, Bool),
+  # What a system call read, and what it returned.
+  Did(List(U8), Nat),
+  Kept(Nat),
+  State(Wrapped),
+  # Nothing is left that could change the state.
+  Deserted,
+]
+
+# An open descriptor.
+Handle : [Handle(U32)].(
+  read! : (Handle, Nat) => Answer where Waits(Read)
+  read!(_, _) -> NoTask
+
+  write! : (Handle, List(U8)) => Answer where Waits(Write)
+  write!(_, _) -> NoTask
+
+  accept! : Handle => Answer where Waits(Accept)
+  accept!(_) -> NoTask
+
+  until_ready! : (Handle, Bool) => Answer where Waits(Ready)
+  until_ready!(_, _) -> NoTask
+
+  # Says that another descriptor may have the number soon.
+  forget! : Handle => Answer where Waits(Forget)
+  forget!(_) -> NoTask
+
+  close! : Handle => Nat where Consumes(Handle)
+
+  # How the program of a handle ended, with the options of `waitid`, and a signal to it.
+  wait_program! : (Handle, Nat, Nat) => (List(U8), Nat)
+  signal! : (Handle, Nat) => Nat
+)
+
+sleep_for! : U64 => Answer where Waits(Sleep)
+sleep_for!(_) -> NoTask
+
+take_turn! : {} => Answer where Waits(GoOn)
+take_turn!(_) -> NoTask
+
+run_both! : (Step(Answer), Step(Answer)) => Answer where Waits(Both)
+run_both!(_, _) -> NoTask
+
+start! : Step(Answer) => Answer where Waits(Start)
+start!(_) -> NoTask
+
+settle! : Nat => Answer where Waits(Settle)
+settle!(_) -> NoTask
+
+keep! : Wrapped => Answer where Waits(Keep)
+keep!(_) -> NoTask
+
+give_up! : Nat => Answer where Waits(GiveUp)
+give_up!(_) -> NoTask
+
+take! : Nat => Answer where Waits(Take)
+take!(_) -> NoTask
+
+take_when_told! : Nat => Answer where Waits(TakeWhenTold)
+take_when_told!(_) -> NoTask
+
+put! : (Nat, Wrapped, Bool) => Answer where Waits(Put)
+put!(_, _, _) -> NoTask
+
+retry! : (Nat, Wrapped) => Answer where Waits(Retry)
+retry!(_, _) -> NoTask
+
+Task(answer) : [Task(answer)]
+start_task! : (s, s => Step(answer)) => Step(answer)
+resume_task! : (Task(answer), answer) => Step(answer)
+
+Wrapped : [Wrapped]
+wrap : a -> Wrapped where Consumes(a)
+unwrap : Wrapped -> a
+
+clock! : Nat => U64
+sleep! : (Nat, U64) => Nat
+socket! : (Nat, Nat, Nat) => Nat
+option! : (Raw, Nat, Nat, List(U8)) => Nat
+poller! : Nat => Nat
+exit! : U8 => []
+# See the same routine in the library's `system.fn`.
+start_program! : (List(U8), List(U64), Nat, Nat, Nat, Nat, Nat) => (List(U8), Nat)
+
+# A descriptor by its number. The calls with `now` fail where they would wait.
+Raw : [Raw(U32)].(
+  write! : (Raw, List(U8)) => Nat
+  receive_now! : (Raw, List(U8), Nat) => (List(U8), Nat)
+  send_now! : (Raw, List(U8)) => Nat
+  accept_from! : (Raw, Nat, Nat, Nat) => Nat
+  close! : Raw => Nat
+  bind! : (Raw, List(U8)) => Nat
+  listen! : (Raw, Nat) => Nat
+  connect! : (Raw, List(U8)) => Nat
+  # Waits for an event for some milliseconds. Returns zero if there was none.
+  poll! : (Raw, Nat, Nat) => Nat
+)
+
+# An `epoll`.
+Poller : [Poller(U32)].(
+  watch! : (Poller, Nat, Nat, List(U8)) => Nat
+  events! : (Poller, Nat, Nat) => (List(U8), Nat)
+)

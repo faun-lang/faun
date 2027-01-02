@@ -1,0 +1,30 @@
+# Programs that run at once, each waited for by a task.
+import faun.host {Host, Ended, run_with!, Fifo, both!, within!}
+import child {Child}
+
+main!(host) -> (
+  run_with!(Fifo.new, |_| (
+    both = both!(|_| shell!(host, "sleep 0.1; exit 3"), |_| shell!(host, "kill -15 $$"))
+    host.println!("both: ${both}")
+    late = within!(20000000, |_| shell!(host, "exec sleep 10"))
+    host.println!("late: ${late}")
+    missing = ended!(host, "/no/such/program", [])
+    host.println!("missing: ${missing}")
+  ))
+  host.exit!(0)
+)
+
+shell! : (Host, Str) => Result(Ended, _)
+shell!(host, script) -> (
+  ended = ended!(host, "/bin/sh", ["-c", script])
+  host.println!("  ${script}: ${ended}")
+  ended
+)
+
+ended! : (Host, Str, List(Str)) => Result(Ended, _)
+ended!(host, path, arguments) -> (
+  child = Child.start!(host, path, arguments)?
+  ended = child.wait!()
+  child.close!()
+  ended
+)

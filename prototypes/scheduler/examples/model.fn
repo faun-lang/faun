@@ -1,0 +1,90 @@
+# Tests the usual scheduler with no tasks, clock or loop. `decide` is pure, so what it does
+# with a list of events is a value to compare.
+import faun.host {Scheduler, Fifo, Id, Event.*, Action.*}
+
+# What a pretended task asks for, in order. `Fails` stops the task beside it.
+Ask : [
+  Turn, Nap(U64), Fork(List(Ask), List(Ask)), Start(List(Ask)), Settled(Nat), Watch, Change, Fails,
+]
+
+# Every action of the scheduler until the tasks are done.
+actions : List(Ask) -> List(Action)
+actions(asks) ->
+  play(Fifo.new, Map.empty.insert(0, asks), 0, Started(0), [])
+
+play : (s, Map(Id, List(Ask)), U64, Event, List(Action)) -> List(Action) where Scheduler(s)
+play(scheduler, tasks, now, event, past) -> (
+  (next, action) = scheduler.decide(event)
+  all = past.append(action)
+  action is (
+    Resume(id) | Abandon(id) | Join(id, _, _, _) then (
+      (asks, left) = asked(tasks, id)
+      play(next, left, now, asks, all)
+    )
+    Stop(id) then play(next, tasks, now, Ended(id, True), all)
+    Look then play(next, tasks, now, Time(now), all)
+    WaitUntil(time) then play(next, tasks, now.max(time), Woke(now.max(time), []), all)
+    Wait | Finish then all
+  )
+)
+
+asked : (Map(Id, List(Ask)), Id) -> (Event, Map(Id, List(Ask)))
+asked(tasks, id) -> tasks.get(id).ok_or([]) is (
+  [] then (Ended(id, False), tasks)
+  [Fails, *_] then (Ended(id, True), tasks)
+  [Turn, *rest] then (Yielded(id), tasks.insert(id, rest))
+  [Nap(time), *rest] then (Slept(id, time), tasks.insert(id, rest))
+  [Watch, *rest] then (Watched(id, 0), tasks.insert(id, rest))
+  [Change, *rest] then (Changed(id, 0), tasks.insert(id, rest))
+  [Settled(most), *rest] then (Settling(id, most), tasks.insert(id, rest))
+  [Start(one), *rest] then (
+    Spawned(id, tasks.size()), tasks.insert(id, rest).insert(tasks.size(), one)
+  )
+  [Fork(one, two), *rest] then (
+    (first, second) = (tasks.size(), tasks.size() + 1)
+    (
+      Forked(id, first, second),
+      tasks.insert(id, rest).insert(first, one).insert(second, two),
+    )
+  )
+)
+
+# Two tasks take turns.
+expect actions([Fork([Turn], [Turn])]) == [
+  Resume(0), Resume(1), Resume(2), Resume(1), Resume(2), Join(0, 1, 2, False), Finish
+]
+
+# The shorter sleep ends first, whichever began first.
+expect actions([Fork([Nap(9)], [Nap(5)])]) == [
+  Resume(0), Resume(1), Look, Resume(2), Look,
+  WaitUntil(5), Resume(2), WaitUntil(9), Resume(1), Join(0, 1, 2, True), Finish,
+]
+
+# A failure stops the task beside it, and both tasks that it started, before anything joins.
+expect actions([Fork([Fork([Nap(9)], [Nap(9)])], [Fails])]) == [
+  Resume(0), Resume(1), Resume(2), Stop(3), Stop(4), Join(1, 3, 4, False),
+  Join(0, 1, 2, True), Finish,
+]
+
+# A change continues the task that waits for it, after the one that made it.
+expect actions([Fork([Watch], [Change, Turn])]) == [
+  Resume(0), Resume(1), Resume(2), Resume(2), Resume(1), Resume(2), Join(0, 1, 2, False),
+  Finish,
+]
+
+# A task is abandoned once all that is left waits for changes, but not while one sleeps.
+expect actions([Fork([Watch], [Nap(5)])]) == [
+  Resume(0), Resume(1), Resume(2), Look, WaitUntil(5), Resume(2), Abandon(1),
+  Join(0, 1, 2, True), Finish,
+]
+
+# A task goes on beside one that it started, and waits for it only once it asks to.
+expect actions([Start([Nap(5)]), Turn, Settled(0)]) == [
+  Resume(0), Resume(0), Resume(1), Look, Resume(0), WaitUntil(5), Resume(1), Resume(0), Finish,
+]
+
+# Who stops a task stops those that it started.
+expect actions([Fork([Start([Nap(9)]), Settled(0)], [Turn, Fails])]) == [
+  Resume(0), Resume(1), Resume(1), Resume(2), Resume(3), Look, Resume(2), Stop(3), Stop(1),
+  Join(0, 1, 2, True), Finish,
+]

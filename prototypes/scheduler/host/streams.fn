@@ -1,0 +1,81 @@
+# Connections on the loopback address.
+
+import system {Handle.*, Raw.*, Answer.*, socket!, option!, exit!}
+
+export {Stream, Listener, connect!, listen!}
+
+Stream : [Stream(Handle)].(
+  # Waits for bytes and returns up to so many. The end is `[]`.
+  read! : (Stream, Nat) => Result(List(U8), [Stopped, Failed(Nat)])
+  read!(Stream(handle), count) -> handle.read!(count) is (
+    Did(bytes, result) then outcome(result).map(|_| bytes)
+    answer then outcome_of!(answer).map(|_| [])
+  )
+
+  write! : (Stream, List(U8)) => Result({}, [Stopped, Failed(Nat)])
+  write!(Stream(handle), bytes) -> write_all!(handle, bytes)
+
+  close! : Stream => {}
+  close!(Stream(handle)) -> (
+    handle.forget!()
+    handle.close!()
+    {}
+  )
+)
+
+Listener : [Listener(Handle)].(
+  accept! : Listener => Result(Stream, [Stopped, Failed(Nat)])
+  accept!(Listener(handle)) ->
+    outcome_of!(handle.accept!()).map(|number| Stream(Handle(U32.wrap(number))))
+
+  close! : Listener => {}
+  close!(Listener(handle)) -> (
+    handle.forget!()
+    handle.close!()
+    {}
+  )
+)
+
+write_all! : (Handle, List(U8)) => Result({}, [Stopped, Failed(Nat)])
+write_all!(_, []) -> Ok({})
+write_all!(handle, bytes) -> (
+  size = outcome_of!(handle.write!(bytes))?
+  write_all!(handle, bytes.drop(size))
+)
+
+outcome_of! : Answer => Result(Nat, [Stopped, Failed(Nat)])
+outcome_of!(answer) -> answer is (
+  Did(_, result) then outcome(result)
+  StopNow then Error(Stopped)
+  _ then exit!(249)
+)
+
+# The system returns an error as its number negated.
+outcome : Nat -> Result(Nat, _)
+outcome(result)
+  if result < 18446744073709547521 then Ok(result)
+  else Error(Failed(18446744073709551615 - (result - 1)))
+
+listen! : U16 => Result(Listener, [Failed(Nat)])
+listen!(port) -> (
+  number = outcome(socket!(2, 526337, 0))?
+  raw = Raw(U32.wrap(number))
+  option!(raw, 1, 2, [1, 0, 0, 0])
+  _ = outcome(raw.bind!(loopback(port)))?
+  _ = outcome(raw.listen!(128))?
+  Ok(Listener(Handle(U32.wrap(number))))
+)
+
+# Blocks, which on this address takes no time.
+connect! : U16 => Result(Stream, [Failed(Nat)])
+connect!(port) -> (
+  number = outcome(socket!(2, 524289, 0))?
+  _ = outcome(Raw(U32.wrap(number)).connect!(loopback(port)))?
+  Ok(Stream(Handle(U32.wrap(number))))
+)
+
+loopback : U16 -> List(U8)
+loopback(port) -> (
+  (high, low) = port.to_be_bytes()
+  [2, 0, high, low, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+)
