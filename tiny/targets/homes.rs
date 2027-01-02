@@ -4,7 +4,7 @@
 use crate::emit::{ARGS, Mask, REGS, RESULT, SPARE};
 use faun_tiny::{
     range::{Range, Tested},
-    ssa::{Block, End, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, Block, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +88,8 @@ struct Call {
     next: Val,
     /// The registers that it changes.
     changes: Mask,
+    /// Arguments that the callee leaves in place.
+    args: Args,
 }
 
 #[derive(Default)]
@@ -122,6 +124,7 @@ pub(super) struct Homes {
     pub(super) renew_kind: Option<i32>,
     arity: usize,
     calls: Vec<Call>,
+    pub(super) passed: Vec<(Val, Mask)>,
     /// The loops that start above that point, by their last block.
     loops: Vec<Loop>,
 }
@@ -238,7 +241,7 @@ impl Homes {
 
     /// Start at the end of a function. Constants need no register. `changes` gives
     /// the registers that an instruction changes if it's a call.
-    pub(super) fn begin(&mut self, f: &Ssa, changes: impl Fn(&Self, Inst) -> Mask) {
+    pub(super) fn begin(&mut self, f: &Ssa, changes: impl Fn(&mut Self, Inst) -> Mask) {
         self.renew_kind = None;
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
@@ -264,7 +267,9 @@ impl Homes {
             }
         }
         self.calls.clear();
+        self.passed.clear();
         for (at, &(v, inst)) in f.code.iter().enumerate() {
+            let start = self.passed.len();
             let mask = changes(self, inst);
             if mask != 0 {
                 let next = f.code[at..].iter().find(|c| c.0 != Val::NONE);
@@ -272,6 +277,7 @@ impl Homes {
                     at,
                     next: next.map_or(Val::NONE, |c| c.0),
                     changes: mask,
+                    args: Args::new(start..self.passed.len()),
                 });
             }
             if let Inst::Num(n) = inst {
@@ -646,14 +652,24 @@ impl Homes {
         let mut open = self.open(v, ty);
         let mut near_only = LOCAL;
         let mut fixed = false;
+        let mut prefer = 0;
         if open == 0 || self.outlives(v, open) || self.yields(v, open) {
             return self.spill(v);
         }
         // Avoid what the calls between the definition and this use change.
         for call in self.calls.iter().rev().take_while(|call| call.next > v) {
             near_only = 0;
-            if open & !call.changes != 0 {
-                open &= !call.changes;
+            // If the callee leaves an argument alone, its register can hold
+            // the value on both sides of the call.
+            let mut safe = !call.changes;
+            for &(x, r) in &self.passed[call.args.range()] {
+                if x == v {
+                    safe |= r;
+                    prefer |= r;
+                }
+            }
+            if open & safe != 0 {
+                open &= safe;
             } else if call.changes.is_power_of_two() {
                 // The last register is also the one an instruction needs,
                 // such as RDX for division. Spill once instead of saving it twice.
@@ -662,6 +678,9 @@ impl Homes {
                 }
                 fixed = true;
             }
+        }
+        if open & prefer != 0 {
+            open &= prefer;
         }
         let r = if open >> near & 1 != 0 {
             near
@@ -722,4 +741,26 @@ impl Homes {
         }
         self.take(p, 0)
     }
+}
+
+#[test]
+fn keep_an_argument_across_a_call() {
+    let register = REGS[0];
+    let x = Val::new(0);
+    let mut homes = Homes {
+        values: vec![Home {
+            ty: Repr::WORD,
+            ..Home::default()
+        }],
+        free: WORDS,
+        calls: vec![Call {
+            at: 0,
+            next: Val::new(1),
+            changes: 1 << register,
+            args: Args::new(0..1),
+        }],
+        passed: vec![(x, 1 << register)],
+        ..Homes::default()
+    };
+    assert_eq!(homes.read(x, REGS[1]), Loc::Reg(register));
 }

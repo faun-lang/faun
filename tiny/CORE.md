@@ -1926,8 +1926,10 @@ reads the old one any more. In `f(n - 1, b * 3)`, neither needs a move.
 Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the
 registers that the callee can change if the path after the call reads them. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.
-An argument that already is in its register doesn't count, unless the callee uses
-the register again. Each helper has its own list of registers too. The build
+In `f(x) + x` the caller needs `x` after the call. If `f` leaves its
+argument in place, the caller prefers that register for `x`. Other values
+must leave it free or be saved while the call uses it.
+Each helper has its own list of registers too. The build
 finds it, along with the helpers that it calls.
 A tail jump shuffles arguments into the registers and slots that the callee
 expects. A jump to another function discards the current frame. A jump to

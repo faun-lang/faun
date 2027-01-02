@@ -52,9 +52,9 @@ impl Code {
 
     /// The registers that an instruction changes if it's a call, including those
     /// of its arguments.
-    fn across(&self, f: &Ssa, homes: &Homes, inst: Inst) -> Mask {
+    fn across(&self, f: &Ssa, homes: &mut Homes, inst: Inst) -> Mask {
         let (callee, args) = match inst {
-            Inst::Call(to, args) => (Callee(to.index()), f.args(args).len()),
+            Inst::Call(to, args) => (Callee(to.index()), f.args(args)),
             Inst::Host(
                 Host::Floor
                 | Host::RotateRight
@@ -66,19 +66,26 @@ impl Code {
                 | Host::Private,
                 _,
             ) => return 0,
-            Inst::Host(routine, args) => (routine.into(), f.args(args).len()),
+            Inst::Host(routine, args) => (routine.into(), f.args(args)),
             Inst::Binary(op, _, b) => {
                 return Self::fixed(Op::Binary(op), matches!(homes.loc(b), Loc::Num(_)));
             }
             _ => return 0,
         };
-        let registers = self.functions.get(callee.0).and_then(|f| f.2.as_ref());
+        let changed = self.changes(callee);
         let mut arguments = 0;
-        for (i, &usual) in REGS[..ARGS].iter().take(args).enumerate() {
-            let r = registers.map_or(0, |rs| rs[i]);
-            arguments |= 1 << if r == 0 { usual } else { r };
+        for (i, &x) in args.iter().take(ARGS).enumerate() {
+            let r = self
+                .parameter(callee, i, homes.double(x))
+                .register()
+                .unwrap();
+            let register = 1 << r;
+            if changed & register == 0 {
+                homes.passed.push((x, register));
+            }
+            arguments |= register;
         }
-        self.changes(callee) | arguments
+        changed | arguments
     }
 
     /// Write a function. Give up and return false if it turns out to need a frame.
@@ -177,7 +184,10 @@ impl Code {
             self.functions[self.caller].2 = Some(registers);
         } else {
             for (i, (p, &to)) in params().zip(&places).enumerate() {
-                self.queue(to, self.parameter(Callee(self.caller), i, p));
+                self.queue(
+                    to,
+                    self.parameter(Callee(self.caller), i, self.homes.double(p)),
+                );
             }
             self.shuffle();
         }
