@@ -315,19 +315,9 @@ impl Code {
             return false; // The jump itself has to test the value.
         }
         let used = self.jump_needs(to, arm);
-        let in_place = |(p, &v)| {
-            let [home, from] = [p, v].map(|v| self.homes.loc(v));
-            !used(home) || from == home || from == Loc::None && home.register().is_some()
-        };
-        if !target.params().zip(values).all(in_place) {
-            return false;
-        }
         for (p, &v) in target.params().zip(values) {
-            // A value without a home can still get this one.
-            if let home @ (Loc::Reg(_) | Loc::Double(_)) = self.homes.loc(p)
-                && used(home)
-                && self.homes.read(v, home.register().unwrap()) != home
-            {
+            let home = self.homes.loc(p);
+            if used(home) && self.homes.read(v, home.register().unwrap_or(0)) != home {
                 return false;
             }
         }
