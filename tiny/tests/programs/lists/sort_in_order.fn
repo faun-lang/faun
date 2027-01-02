@@ -1,0 +1,23 @@
+# run: 2, 3, 41, 90
+# A list that is in order already, or in the opposite order, needs no passes. The
+# original stays as it was when the sorted list changes.
+changed : List(Nat) -> (List(Nat), List(Nat))
+changed(xs) -> (xs, xs.sort().set(0, 1000))
+
+named : List((Nat, Str)) -> Str
+named(pairs) -> pairs.sort_on(|(key, _)| key).map(|(_, name)| name).join(" ")
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  up = List.range(n).map(|i| i)
+  down = List.range(n).map(|i| n - i)
+  (kept, rest) = (changed(up), changed(down))
+  bytes = down.map(U8.wrap)
+  # Equal keys keep their order, so this isn't the opposite order.
+  ties = List.range(n).map(|i| ((n - i) / 2, "t${i}"))
+  rising = List.range(n).map(|i| (i / 2, "r${i}"))
+  falling = List.range(n).map(|i| (n - i, "f${i}"))
+  negative = down.map(|x| x.to_int() - 20)
+  almost = down.append(n + 1)
+  "${kept} ${rest}\n${bytes.sort()} ${bytes}\n${named(ties)}\n${named(rising)}\n${named(falling)}\n${negative.sort()} ${almost.sort()} ${down}"
+))

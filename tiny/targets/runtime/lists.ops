@@ -508,9 +508,24 @@ fn insertion_sort(order, keys, n) {
 
 # Radix sort skips each byte that is the same in every key. It reads a table for
 # every other one, so a short list takes less time to sort by insertion.
+#
+# Programs often sort what is in order already, or in the opposite order. Another list
+# usually shows at its first few keys that it isn't.
 fn sort(list, keys, stride) {
     n = load(list);
     if n <= 1 { return hold(list); }
+    i = 1;
+    while load(keys + i * 8) <= load(keys + 8 + i * 8) {
+        i = i + 1;
+        if i == n { return hold(list); }
+    }
+    if i == 1 {
+        # Equal keys have to keep their order.
+        while load(keys + 8 + i * 8) < load(keys + i * 8) {
+            i = i + 1;
+            if i == n { return reverse(hold(list), n, stride); }
+        }
+    }
     from = indices(n);
     if n <= 40 {
         insertion_sort(from + 8, keys + 8, n);
