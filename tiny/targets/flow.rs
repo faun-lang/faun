@@ -302,15 +302,10 @@ impl Code {
         let constant = |c: &(Val, Inst)| {
             matches!(c.1, Inst::Num(_)) && self.homes.loc(c.0).register().is_none()
         };
-        let in_place = |(p, &v)| {
-            let [home, from] = [p, v].map(|v| self.homes.loc(v));
-            home == Loc::None || from == home || from == Loc::None && home.register().is_some()
-        };
         let target = &f.blocks[to.index()];
         if to.index() <= index
             || !block.params.is_empty()
             || !f.code[block.range()].iter().all(constant)
-            || !target.params().zip(values).all(in_place)
             || matches!(target.end, End::Return(_)) && f.forwards(target)
         {
             return false;
@@ -319,10 +314,18 @@ impl Code {
         if arm.is_none() && question(f, to.index()).is_some() {
             return false; // The jump itself has to test the value.
         }
-        self.homes.live = self.needs[to.index()];
+        let used = self.jump_needs(to, arm);
+        let in_place = |(p, &v)| {
+            let [home, from] = [p, v].map(|v| self.homes.loc(v));
+            !used(home) || from == home || from == Loc::None && home.register().is_some()
+        };
+        if !target.params().zip(values).all(in_place) {
+            return false;
+        }
         for (p, &v) in target.params().zip(values) {
             // A value without a home can still get this one.
             if let home @ (Loc::Reg(_) | Loc::Double(_)) = self.homes.loc(p)
+                && used(home)
                 && self.homes.read(v, home.register().unwrap()) != home
             {
                 return false;
@@ -754,13 +757,22 @@ impl Code {
         (self.labels[dest.index()] != AWAY).then_some(dest)
     }
 
+    /// When a jump passes a known tag, only the chosen arm needs its
+    /// arguments. A call before the jump needn't save the other registers.
+    fn jump_needs(&mut self, to: BlockId, arm: Option<BlockId>) -> impl Fn(Loc) -> bool + use<> {
+        let read = arm.map_or(Mask::MAX, |dest| self.needs[dest.index()]);
+        self.homes.live = self.needs[to.index()] & read;
+        move |home| home != Loc::None && home.register().is_none_or(|r| read >> r & 1 != 0)
+    }
+
     fn edge(&mut self, f: &Ssa, index: usize, to: BlockId, values: &[Val]) {
         let target = &f.blocks[to.index()];
         if to.index() < index {
             return self.repeat(f, index, to.index(), values);
         }
-        let dest = self.arm(f, to, values).unwrap_or(to);
-        self.go_on(dest);
+        let arm = self.arm(f, to, values);
+        let used = self.jump_needs(to, arm);
+        self.go_on(arm.unwrap_or(to));
         let last = f.code[f.blocks[index].range()].last().map(|c| c.0);
         let own = |v| last == Some(v);
         let moves = || target.params().zip(values.iter().copied());
@@ -769,7 +781,7 @@ impl Code {
             .chain(moves().filter(|m| own(m.1)))
         {
             let to = self.homes.loc(p);
-            if to != Loc::None {
+            if used(to) {
                 if own(v) {
                     self.homes.borrow(v, to);
                 }
