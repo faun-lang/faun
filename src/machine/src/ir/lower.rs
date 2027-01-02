@@ -18,7 +18,7 @@ use barb::flow::{calls_of, reachable, tail_calls, tails, unbounded_callers};
 use loops::float_detected;
 use loops::float_here;
 use loops::is_intrinsic;
-use loops::written_where_called;
+use loops::{written_beside, written_where_called};
 mod externals;
 use barb::peeled;
 pub use externals::barb_target;
@@ -103,24 +103,24 @@ pub(crate) fn lower_reporting(
     );
     let demand = demand.with_bounded_fields(&stored)?;
     let (mut machine, main) = entry_program(program, &demand, routines)?;
-    let callees = declare(&demand, &mut machine, main)?;
+    let declared = declare(&demand, &mut machine, main)?;
     annotate_functions(
         optimized,
         &demand,
-        &callees,
+        &declared.callees,
         &mut machine,
         stored.has_bounded(),
     );
     if let Some(report) = report {
         super::data_layout::describe_values(report, &demand, &machine, routines.word());
-        describe_functions(optimized, &callees, &machine, report);
+        describe_functions(optimized, &declared.callees, &machine, report);
         report.note_host_reads(program, &optimized.host_reads());
         report.stored_lists = stored.describe(program);
     }
 
     let unread = barb::FloatRanges::default();
-    let splits = splits(optimized, &callees).unwrap_or(&unread);
-    let lowering = lowering(demand, splits, routines, callees, &mut machine, &stored);
+    let splits = splits(optimized, &declared.callees).unwrap_or(&unread);
+    let lowering = lowering(demand, splits, routines, declared, &mut machine, &stored);
     let mut batch = machine.batch();
     for ids in lowered_functions(program, &lowering.callees) {
         if let Some(body) = program.function(ids.source).body() {
@@ -226,7 +226,7 @@ fn lowering<'a>(
     demand: Demand<'a>,
     splits: &'a barb::FloatRanges,
     routines: &Routines,
-    callees: Vec<Callee>,
+    Declared { callees, beside }: Declared,
     machine: &mut Program,
     stored: &'a super::data_layout::StoredLists,
 ) -> Lowering<'a> {
@@ -257,6 +257,7 @@ fn lowering<'a>(
         looping: std::cell::RefCell::default(),
         round: std::cell::RefCell::default(),
         onward: std::cell::RefCell::default(),
+        beside,
     };
     lowering.emptied = emptied::Emptied::of(&lowering);
     lowering
@@ -457,6 +458,12 @@ enum HostArgument {
     Pieces,
 }
 
+/// How each function is called, and which is written beside it.
+struct Declared {
+    callees: Vec<Callee>,
+    beside: Vec<Option<barb::FnId>>,
+}
+
 fn describe_host_arguments(arguments: &[HostArgument]) -> String {
     if arguments.is_empty() {
         return "nothing".to_owned();
@@ -480,14 +487,18 @@ fn declare(
     demand: &Demand<'_>,
     machine: &mut Program,
     main: FunctionId,
-) -> Result<Vec<Callee>, String> {
+) -> Result<Declared, String> {
     let entry = demand.program.entry();
     let routines = demand.routines;
     let (program, facts) = (demand.program, demand.facts);
     let mut too_long = None;
     let mut never = None;
     let mut available = None;
-    let written = written_where_called(demand, entry);
+    let mut written = written_where_called(demand, entry);
+    let beside = written_beside(demand, entry, &written);
+    for id in beside.iter().flatten() {
+        written[id.index()] = true;
+    }
     let declare_one = |id: barb::FnId| {
         if id == entry {
             return Ok(Callee::Function(main));
@@ -642,7 +653,11 @@ fn declare(
             }
         })
     };
-    program.function_ids().map(declare_one).collect()
+    let callees = program
+        .function_ids()
+        .map(declare_one)
+        .collect::<Result<_, _>>()?;
+    Ok(Declared { callees, beside })
 }
 
 /// Declares a function that exits with status 2, as an allocation that is too
@@ -989,6 +1004,7 @@ struct LoopBody {
     body: barb::Body,
     tails: Vec<barb::ExprId>,
     nested: Vec<barb::FnId>,
+    beside: Option<barb::FnId>,
 }
 
 struct Round {
@@ -1118,6 +1134,8 @@ struct Lowering<'a> {
     looping: std::cell::RefCell<Vec<barb::ExprId>>,
     round: std::cell::RefCell<Vec<Round>>,
     onward: std::cell::RefCell<Vec<barb::ExprId>>,
+    /// The function that is written beside each one. See [`written_beside`].
+    beside: Vec<Option<barb::FnId>>,
 }
 
 /// The value of each source local, or `None` if it carries nothing.
@@ -1295,10 +1313,12 @@ impl Lowering<'_> {
         }
         let tails = self.tail_calls(id, body);
         let nested = self.nested_loops(id, body);
-        (!tails.is_empty() || !nested.is_empty()).then_some(LoopBody {
+        let beside = self.beside[id.index()];
+        (!tails.is_empty() || !nested.is_empty() || beside.is_some()).then_some(LoopBody {
             body,
             tails,
             nested,
+            beside,
         })
     }
 

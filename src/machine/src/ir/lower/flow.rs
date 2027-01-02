@@ -97,6 +97,7 @@ impl Lowering<'_> {
             body,
             tails,
             nested,
+            beside,
         }: LoopBody,
         destination: &ReturnTo,
     ) -> Result<(), String> {
@@ -109,6 +110,10 @@ impl Lowering<'_> {
                 params: held.clone(),
                 destination: destination.clone(),
             });
+            if let Some(beside) = beside {
+                self.in_turns(b, (id, body, &held), beside, params, destination);
+                return Ok(());
+            }
             let mut lowered = Ok(());
             self.source_loop(
                 b,
@@ -130,6 +135,54 @@ impl Lowering<'_> {
         defined
     }
 
+    /// Writes two functions that call each other in tail position as loops that
+    /// take turns. Each breaks with the arguments of the other.
+    fn in_turns(
+        &self,
+        b: &mut Builder,
+        (first, body, held): (barb::FnId, barb::Body, &[Class]),
+        second: barb::FnId,
+        params: &[ValueId],
+        destination: &ReturnTo,
+    ) {
+        let Callee::Inline { params: own, .. } = &self.callees[second.index()] else {
+            unreachable!("a function written beside another has no function of its own");
+        };
+        let after = self.barb.function(second).body().expect("it has a body");
+        let finish = |b: &mut Builder, result| {
+            if let Err(why) = returned(b, result, destination) {
+                self.record_error(why);
+            }
+        };
+        b.loop_at(held, params, &[], |b, state| {
+            b.ends(Termination::MayHang);
+            let start = LoopStart { held, args: state };
+            self.onward.replace(tail_calls(self.barb, second, body));
+            let passed = self.source_loop(b, first, body, start, own, finish);
+            if !b.loop_breaks() {
+                return;
+            }
+            self.looping.replace(self.tail_calls(second, after));
+            self.onward.replace(tail_calls(self.barb, first, after));
+            self.round.borrow_mut().push(Round {
+                id: second,
+                nested: self.nested_loops(second, after),
+                params: own.clone(),
+                destination: destination.clone(),
+            });
+            let start = LoopStart {
+                held: own,
+                args: &passed,
+            };
+            let next = self.source_loop(b, second, after, start, held, finish);
+            self.round.borrow_mut().pop();
+            if b.loop_breaks() {
+                b.continue_(&next);
+            }
+        });
+        self.onward.borrow_mut().clear();
+    }
+
     /// Returns the functions that `body` calls in tail position and that can be
     /// written as nested loops.
     ///
@@ -141,6 +194,7 @@ impl Lowering<'_> {
             .filter_map(|expr| match self.barb.expr(expr) {
                 barb::Expr::Call(callee, _)
                     if callee != id
+                        && self.beside[id.index()] != Some(callee)
                         && matches!(self.callees[callee.index()], Callee::Inline { .. }) =>
                 {
                     let nested_body = self.barb.function(callee).body()?;

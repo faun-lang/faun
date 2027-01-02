@@ -353,6 +353,7 @@ fn restores_local_scope_after_nonreturning_binding() {
         sequences: demand.sequences.into_values().collect(),
         takes: demand.takes,
         callees: vec![],
+        beside: vec![],
         error: std::cell::RefCell::default(),
         formed_calls: std::cell::RefCell::default(),
         byte_equalities: std::cell::RefCell::default(),

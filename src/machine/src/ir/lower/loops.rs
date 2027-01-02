@@ -1,4 +1,4 @@
-use super::{Demand, Routines};
+use super::{Demand, Routines, uninhabited};
 use barb::flow::{calls_of, outside_calls, tail_calls, tail_recursive, tails};
 
 /// Returns which loops to write inside their caller. A loop must have a single
@@ -44,6 +44,71 @@ pub(super) fn written_where_called(demand: &Demand<'_>, entry: barb::FnId) -> Ve
         .zip(hosts)
         .map(|(id, site)| site.is_some_and(|site| !needs_decimal_call(demand, site, id)))
         .collect()
+}
+
+/// Returns for each function the one to write beside it, if any. The two call
+/// each other in tail position, so they become loops that take turns inside one
+/// machine function. As two functions, they would pass everything that either
+/// needs at each turn, which is mostly on the stack if it is more than a few
+/// values.
+///
+/// Only the first is called from elsewhere, from any number of places. The
+/// second may be called from several places in the first, unlike one that
+/// [`written_where_called`] finds.
+pub(super) fn written_beside(
+    demand: &Demand<'_>,
+    entry: barb::FnId,
+    written: &[bool],
+) -> Vec<Option<barb::FnId>> {
+    let program = demand.program;
+    let is_plain =
+        |id: barb::FnId| id != entry && !written[id.index()] && has_plain_body(demand, id);
+    let mut beside = vec![None; program.functions().len()];
+    let mut paired = vec![false; beside.len()];
+    for (id, sites) in program
+        .function_ids()
+        .zip(outside_calls(program, &demand.reached))
+    {
+        let Some(&(first, _)) = sites.first() else {
+            continue;
+        };
+        if sites.iter().all(|&(caller, _)| caller == first)
+            && is_plain(first)
+            && is_plain(id)
+            && !paired[first.index()]
+            && !paired[id.index()]
+            && program
+                .function(id)
+                .body()
+                .is_some_and(|body| !calls_of(program, body, first).is_empty())
+            && [(first, first), (first, id), (id, first), (id, id)]
+                .into_iter()
+                .all(|(from, called)| only_ends_with(program, from, called))
+        {
+            beside[first.index()] = Some(id);
+            paired[first.index()] = true;
+            paired[id.index()] = true;
+        }
+    }
+    beside
+}
+
+/// Returns whether calls to `id` run its lowered body and nothing else.
+fn has_plain_body(demand: &Demand<'_>, id: barb::FnId) -> bool {
+    let (program, facts) = (demand.program, demand.facts);
+    demand.reached[id.index()]
+        && !is_intrinsic(facts, demand.routines, id)
+        && facts.truncation(id).is_none()
+        && float_detected(facts, demand.routines, id).is_none()
+        && program.function(id).body().is_some()
+        && !uninhabited(program, program.function(id).result)
+}
+
+/// Returns whether each call of `called` in `from` is in tail position.
+fn only_ends_with(program: &barb::Program, from: barb::FnId, called: barb::FnId) -> bool {
+    program.function(from).body().is_some_and(|body| {
+        calls_of(program, body, called).len() == tail_calls(program, called, body).len()
+    })
 }
 
 fn needs_decimal_call(
