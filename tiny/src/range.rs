@@ -1,8 +1,6 @@
 //! The least and the greatest value that a number can have.
 use crate::check::{ERRORS, FAILED, NATS, NUMS, TRY, Ty, payload};
-use crate::ssa::{
-    Args, Bin, Block, BlockId, End, Host, Inst, RESULTS, Repr, Ssa, Val, narrow, wide,
-};
+use crate::ssa::{Args, Bin, End, Host, Inst, RESULTS, Repr, Ssa, Val, narrow, wide};
 
 pub(crate) type Results = [Range; RESULTS];
 
@@ -76,49 +74,34 @@ impl Ssa {
             .any(|t| t.v == v && block < t.blocks.end)
     }
 
-    /// Whether a test before the code that defines `v` rules out that `a` is less than `b`.
     #[must_use]
-    pub fn covers(&self, v: Val, mut a: Val, mut b: Val) -> bool {
-        let Ok(at) = self.code.binary_search_by_key(&v, |c| c.0) else {
-            return false;
-        };
-        let mut blocks = self.blocks.iter();
-        let Some(mut block) = blocks.position(|b| b.range().contains(&at)) else {
-            return false;
-        };
-        loop {
-            let to = BlockId::new(block);
-            let mut from = (0..block).filter(|&i| {
-                let (mut end, mut found) = (self.blocks[i].end, false);
-                end.each_target(|t| found |= *t == to);
-                found
-            });
-            let (Some(only), None) = (from.next(), from.next()) else {
-                return false;
-            };
+    pub fn unreached(&self, block: usize) -> bool {
+        block != 0 && matches!(self.incoming.get(block), Some(Incoming::None))
+    }
+
+    /// Whether a test on the way to this block proves that `a` is at least `b`.
+    #[must_use]
+    pub fn covers(&self, mut block: usize, mut a: Val, mut b: Val) -> bool {
+        while let Incoming::One(from) | Incoming::Loop(from) = self.incoming[block] {
+            let only = wide(from);
             let params = || self.blocks[block].params();
             let places = [a, b].map(|x| params().position(|p| p == x));
             if let End::Jump(_, args) = self.blocks[only].end {
                 // A loop can change the values that its first block takes.
-                if places != [None; 2] && self.repeats(block) {
+                if places != [None; 2] && matches!(self.incoming[block], Incoming::Loop(_)) {
                     return false;
                 }
                 let passed = |x, at: Option<usize>| at.map_or(x, |at| self.args(args)[at]);
                 (a, b) = (passed(a, places[0]), passed(b, places[1]));
             } else if let Some((op, x, y, yes, no)) = self.blocks[only].test(&self.code)
                 && yes != no
-                && self.tells(op, yes == to, [x, y], [a, b])
+                && self.tells(op, yes.index() == block, [x, y], [a, b])
             {
                 return true;
             }
             block = only;
         }
-    }
-
-    /// Whether a later block jumps back to this one.
-    fn repeats(&self, block: usize) -> bool {
-        let back = |b: &Block| matches!(b.end, End::Jump(to, _) if to.index() == block);
-        self.blocks[block..].iter().any(back)
+        false
     }
 
     /// Whether the answer to a comparison of `x` and `y` means that `a` is at least `b`.
@@ -182,60 +165,47 @@ impl Ssa {
     }
 }
 
+/// The first block that jumps forward here. Only a single predecessor
+/// gives the bounds of the values it passes. A loop can change them.
+#[derive(Clone, Copy, Debug)]
+pub enum Incoming {
+    None,
+    One(u32),
+    Join(u32),
+    Loop(u32),
+}
+
+impl Incoming {
+    fn jump(&mut self, from: usize) {
+        *self = match *self {
+            Self::None => Self::One(narrow(from)),
+            Self::One(first) | Self::Join(first) => Self::Join(first),
+            Self::Loop(_) => unreachable!(),
+        };
+    }
+}
+
 /// The tests that lead to the block that `bound` has reached.
 #[derive(Default)]
 pub(crate) struct Tests {
-    /// The first and the last block that jumps forward to each block.
-    from: Vec<(u32, u32)>,
     /// The bounds in use, by their place in `Ssa::tested`, and the wider ones
     /// that they replace.
     open: Vec<(usize, Range)>,
 }
 
 impl Tests {
-    fn begin(&mut self, f: &mut Ssa) {
-        f.tested.clear();
-        f.unreached.clear();
-        self.from.clear();
-        self.from.resize(f.blocks.len(), (u32::MAX, 0));
-    }
-
-    /// Whether no block goes to this one, since the bounds of numbers decide a test.
-    fn misses(&self, f: &mut Ssa, block: usize) -> bool {
-        let misses = block != 0 && self.from[block].0 == u32::MAX;
-        if misses {
-            f.unreached.push(BlockId::new(block));
-        }
-        misses
-    }
-
-    fn jump(&mut self, from: usize, to: BlockId) {
-        let (first, last) = &mut self.from[to.index()];
-        *first = narrow(from).min(*first);
-        *last = narrow(from);
-    }
-
-    /// Go to the arms of a test, which are of no use without a large number.
-    /// If the bounds of its operands decide the test, go just to the arm it takes.
-    fn branch(&mut self, f: &mut Ssa, all: &[Range], from: usize) {
+    /// If the bounds decide a test, follow only the arm it takes.
+    fn branch(f: &mut Ssa, all: &[Range], from: usize) {
         let End::Branch(_, yes, no) = f.blocks[from].end else {
             return;
         };
         if let Some(answer) = f.decides(all, from) {
             let to = if answer { yes } else { no };
             f.blocks[from].end = End::Jump(to, Args::default());
-            return self.jump(from, to);
-        }
-        let large = |v: Val, by: Val| {
-            !all[v.index()].small() && (f.repr[v.index()].number() || limits(f, all, v, by))
-        };
-        let test = f.blocks[from].test(&f.code);
-        let useful = test.is_some_and(|(_, a, b, ..)| large(a, b) || large(b, a));
-        for to in [yes, no] {
-            self.jump(from, to);
-            if !useful {
-                self.from[to.index()].1 = u32::MAX;
-            }
+            f.incoming[to.index()].jump(from);
+        } else {
+            f.incoming[yes.index()].jump(from);
+            f.incoming[no.index()].jump(from);
         }
     }
 
@@ -250,11 +220,12 @@ impl Tests {
 
     /// Start a block with the bounds that the test before it gives.
     fn enter(&mut self, f: &mut Ssa, all: &mut [Range], block: usize) {
-        let (first, last) = self.from[block];
+        let first = match f.incoming[block] {
+            Incoming::One(first) => first,
+            Incoming::Join(first) => return self.close(f, all, block, first),
+            _ => return,
+        };
         self.close(f, all, block, first);
-        if first != last {
-            return;
-        }
         let Some((op, a, b, yes, no)) = f.blocks[wide(first)].test(&f.code) else {
             return;
         };
@@ -449,19 +420,21 @@ pub(crate) fn bound(
     tests: &mut Tests,
 ) -> Results {
     let mut all = parameters(f);
-    tests.begin(f);
+    f.tested.clear();
+    f.incoming.clear();
+    f.incoming.resize(f.blocks.len(), Incoming::None);
     for i in 0..f.blocks.len() {
-        if tests.misses(f, i) {
+        if f.unreached(i) {
             continue;
         }
         tests.enter(f, &mut all, i);
         follow(f, &mut all, i, results, globals, stored);
         let End::Jump(to, args) = f.blocks[i].end else {
-            tests.branch(f, &all, i);
+            Tests::branch(f, &all, i);
             continue;
         };
         if to.index() > i {
-            tests.jump(i, to);
+            f.incoming[to.index()].jump(i);
             let target = &f.blocks[to.index()];
             let passed = target.params().zip(f.args(args).iter().copied());
             if matches!(target.end, End::Return(_))
@@ -475,6 +448,9 @@ pub(crate) fn bound(
                 passed.for_each(|(p, v)| pass(f, &mut all, p, v));
             }
         } else {
+            if let Incoming::One(from) = f.incoming[to.index()] {
+                f.incoming[to.index()] = Incoming::Loop(from);
+            }
             // What follows looks at other blocks of the loop too.
             tests.close(f, &mut all, i + 1, narrow(to.index()));
             if repeated(f, &mut all, to.index(), i, args) {

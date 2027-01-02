@@ -156,7 +156,7 @@ impl Code {
             let code = &f.code[range.clone()];
             for i in (0..code.len()).rev() {
                 self.homes.reach(range.start + i);
-                self.instruction(f, code, i);
+                self.instruction(f, arm, code, i);
             }
         }
         before

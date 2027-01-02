@@ -86,7 +86,7 @@ pub(super) fn field(index: usize) -> i32 {
 const MORE: i32 = GLOBALS - 128;
 
 impl Code {
-    pub(super) fn instruction(&mut self, f: &Ssa, code: Insts<'_>, index: usize) {
+    pub(super) fn instruction(&mut self, f: &Ssa, block: usize, code: Insts<'_>, index: usize) {
         let (value, inst) = code[index];
         let home = self.destination(value);
         match inst {
@@ -110,7 +110,7 @@ impl Code {
                 self.host_call(op, value, f.args(args), f.constants(code[index]));
             }
             _ if home == Loc::None || matches!(inst, Inst::Num(_)) => (),
-            Inst::Binary(op, a, b) => self.arithmetic(f, op, [a, b], value, &code[..index]),
+            Inst::Binary(op, a, b) => self.arithmetic(f, block, op, [a, b], value, &code[..index]),
             Inst::Result(i) => self.result(home, wide(i)),
             Inst::Global(slot) => self.global(value, slot),
             Inst::Num(_) | Inst::Words(..) => unreachable!(),
@@ -261,18 +261,26 @@ impl Code {
     }
 
     /// Whether `result` could go below zero, where a natural stops.
-    fn saturates(&self, f: &Ssa, result: Val, from: Val, take: Val) -> bool {
+    fn saturates(&self, f: &Ssa, block: usize, result: Val, from: Val, take: Val) -> bool {
         let [least, most] = [from, take].map(|v| self.homes.ranges[v.index()]);
-        self.homes.ty(result) == Repr::NAT && least.min < most.max && !f.covers(result, from, take)
+        self.homes.ty(result) == Repr::NAT && least.min < most.max && !f.covers(block, from, take)
     }
 
-    fn arithmetic(&mut self, ssa: &Ssa, op: Bin, [a, b]: [Val; 2], result: Val, before: Insts<'_>) {
+    fn arithmetic(
+        &mut self,
+        ssa: &Ssa,
+        block: usize,
+        op: Bin,
+        [a, b]: [Val; 2],
+        result: Val,
+        before: Insts<'_>,
+    ) {
         let home = self.homes.loc(result);
         // Numbers that can't be large are like machine words, except that
         // subtracting naturals can have to stop at zero.
         let plain = [a, b, result].iter().all(|&v| self.homes.small(v))
             && !matches!(op, Bin::Shl | Bin::Shr)
-            && (op != Bin::Sub || !self.saturates(ssa, result, a, b));
+            && (op != Bin::Sub || !self.saturates(ssa, block, result, a, b));
         self.operands(op, [a, b], result, plain, before);
         match op {
             _ if op.compares() => self.comparison(op, a, b, result),

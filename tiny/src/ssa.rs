@@ -343,8 +343,8 @@ pub struct Ssa {
     pub ranges: Vec<crate::range::Range>,
     /// The tighter bounds that tests give, in the order of their first blocks.
     pub tested: Vec<crate::range::Tested>,
-    /// The blocks that the program can't get to, as the bounds of numbers show.
-    pub unreached: Vec<BlockId>,
+    /// How control reaches each block, once the bounds of numbers are known.
+    pub incoming: Vec<crate::range::Incoming>,
     /// Run once at startup and keep the result.
     pub constant: bool,
     /// Whether it has vectors.

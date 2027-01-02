@@ -260,7 +260,7 @@ impl Code {
 
     /// Whether a block needs no code.
     fn passes(&mut self, f: &Ssa, index: usize) -> bool {
-        if f.unreached.binary_search(&BlockId::new(index)).is_ok() {
+        if f.unreached(index) {
             (self.labels[index], self.needs[index]) = (self.position(), 0);
             return true;
         }
@@ -487,7 +487,7 @@ impl Code {
         };
         for i in (0..code.len()).rev() {
             self.homes.reach(block.range().start + i);
-            self.instruction(f, code, i);
+            self.instruction(f, index, code, i);
             self.homes.lent = 0;
         }
         self.vectors = false;
