@@ -14,9 +14,6 @@ faun-tiny.workspace = true
 faun-tiny-aarch64.workspace = true
 faun-tiny-x86-64.workspace = true
 
-[target.'cfg(target_os = "linux")'.dependencies]
-dlmalloc = { version = "0.2", features = ["global"] }
-
 [build-dependencies]
 faun-tiny-aarch64.workspace = true
 faun-tiny-x86-64.workspace = true
@@ -28,5 +25,12 @@ libtest-mimic = "0.8"
 name = "programs"
 harness = false
 
-[lints]
-workspace = true
+# The workspace forbids unsafe code, which no crate can lift. `heap` needs it.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+redundant_pub_crate = "allow"
+assert_is_empty = "allow"

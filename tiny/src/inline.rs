@@ -93,6 +93,17 @@ impl Bodies {
         n.checked_sub(1).map_or([0; 6], |n| self.ends[n])
     }
 
+    /// Where a function's values start, and what it returns. Each result names an
+    /// existing value.
+    fn results(&self, n: usize) -> (usize, &[Val]) {
+        let all = &self.all;
+        let from = self.start(n);
+        let End::Return(args) = all.blocks[self.ends[n][1] - 1].end else {
+            unreachable!("a function returns from its last block")
+        };
+        (from[0], &all.operands[from[3]..][args.range()])
+    }
+
     fn get(&self, n: usize) -> Body<'_> {
         let all = &self.all;
         let from = self.start(n);

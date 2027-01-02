@@ -5,7 +5,8 @@
 //! A value is one 64-bit word. [`Repr`] says how to read it.
 use crate::check::{
     BOOL, BYTES, COMPACT, END_PACKED, END_RECORD, F64, FLAGS, HALVES, INT, LAST, NAT, NOTHING, NUM,
-    PACKED, PLAIN, RECORD, RESULT, SHORTS, TEXT, TEXTS, Ty, U8, U16, U32, U64, payload,
+    PACKED, PLAIN, RECORD, RESULT, SHORTS, TEXT, TEXTS, TRY_INT, TRY_NAT, Ty, U8, U16, U32, U64,
+    payload,
 };
 use std::ops::{Add, Range};
 
@@ -143,11 +144,10 @@ impl Repr {
         Self(ty as u16)
     }
 
+    /// A packed list whose words have a width has a number of its own here.
+    #[inline]
     pub(crate) fn ty(self) -> Ty {
-        match Ty::from(self.0 & 0x7fff) {
-            t @ COMPACT..PLAIN => PACKED + (t & 7),
-            t => t,
-        }
+        Ty::from(self.0 & 0x7fff)
     }
 
     /// The image owns a literal. The caller owns a borrowed parameter.
@@ -206,8 +206,7 @@ impl Repr {
     /// A number of any size, also as the value of a result.
     #[must_use]
     pub fn number(self) -> bool {
-        let ty = self.ty();
-        matches!(payload(ty).unwrap_or(ty), INT | NAT)
+        matches!(self.ty(), INT | NAT | TRY_INT | TRY_NAT)
     }
 
     /// The type of a number, whether or not something else keeps it alive.
@@ -243,7 +242,7 @@ impl Repr {
     /// The size of an indexed field, or of a scalar list item.
     #[must_use]
     pub fn unit(self) -> u8 {
-        if let COMPACT..PLAIN = Ty::from(self.0 & 0x7fff) {
+        if let COMPACT..PLAIN = self.ty() {
             return 1 << (self.0 >> 3 & 3);
         }
         let ty = self.ty();

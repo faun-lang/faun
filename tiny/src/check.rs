@@ -36,6 +36,7 @@ pub(super) const END_LIST: Ty = TEXTS + 4 * STRIDE - 1;
 pub(super) const ROWS: Ty = END_LIST + 1;
 /// A result has the tag of its value plus this. -1 stands for an error.
 pub(super) const TRY: Ty = ROWS + 1;
+pub(super) const TRY_INT: Ty = TRY + INT;
 pub(super) const TRY_NAT: Ty = TRY + NAT;
 /// The last record types are for tuples with 0 to 8 members, a pair of results,
 /// records with no declaration and a result whose value isn't known yet.

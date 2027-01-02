@@ -707,15 +707,10 @@ fn minimum(f: Body<'_>, index: usize) -> Option<(Val, Val, Val)> {
 }
 
 impl Functions {
-    /// Every function has a single return. Each result names an existing
-    /// value, including the later fields of a tuple returned in registers.
+    /// A result, or a later field of a tuple returned in registers.
     fn result(&self, id: usize, index: usize) -> Source {
-        let body = wide(self.table[id].body);
-        let f = self.all.get(body);
-        let End::Return(args) = f.blocks.last().unwrap().end else {
-            unreachable!()
-        };
-        Source::Value(f.args(args)[index] + self.all.start(body)[0])
+        let (base, results) = self.all.results(wide(self.table[id].body));
+        Source::Value(results[index] + base)
     }
 
     /// Find the arguments of the program that it uses as the size of a list. If
