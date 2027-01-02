@@ -1,0 +1,100 @@
+# A state that tasks share.
+
+import system {
+  Answer.*, Wrapped, wrap, unwrap, keep!, give_up!, take!, take_when_told!, put!, retry!, exit!
+}
+
+export {with_shared!, Shared}
+
+# The list is always empty. It gives this the type of the state, and what is wrapped in it
+# has the checker reject a program that takes this out of the function it is passed to.
+Shared(s) : [Shared(Nat, List((s, Wrapped)))].(
+  # Replaces the state with the first of what the step returns, and returns the second.
+  change! : (Shared(s), s -> (s, r)) => r
+  change!(Shared(at, _), step) -> (
+    (next, result) = step(taken!(at))
+    put!(at, wrap(next), True)
+    result
+  )
+
+  read! : (Shared(s), s -> r) => r
+  read!(Shared(at, _), look) -> (
+    state = taken!(at)
+    result = look(state)
+    put!(at, wrap(state), False)
+    result
+  )
+
+  # Changes the state once the step returns something other than `Error(NotYet)`, trying
+  # again after each change. Fails with `Abandoned` once every task waits for a change.
+  change_when! : (Shared(s), s -> (s, Result(r, _))) => Result(r, _)
+  change_when!(Shared(at, _), step) -> change_from!(at, step, take_when_told!(at))
+
+  # Returns what the function makes of the state, once that is not `Error(NotYet)`.
+  read_when! : (Shared(s), s -> Result(r, _)) => Result(r, _)
+  read_when!(Shared(at, _), look) -> read_from!(at, look, take_when_told!(at))
+)
+
+change_from! : (Nat, s -> (s, Result(r, _)), Answer) => Result(r, _)
+change_from!(at, step, answer) -> answer is (
+  State(wrapped) then (
+    (next, result) = step(unwrap(wrapped))
+    result is (
+      Error(NotYet) then change_from!(at, step, retry!(at, wrap(next)))
+      Error(error) then (
+        put!(at, wrap(next), True)
+        Error(error)
+      )
+      Ok(value) then (
+        put!(at, wrap(next), True)
+        Ok(value)
+      )
+    )
+  )
+  Deserted then Error(Abandoned)
+  StopNow then Error(Stopped)
+  _ then exit!(249)
+)
+
+read_from! : (Nat, s -> Result(r, _), Answer) => Result(r, _)
+read_from!(at, look, answer) -> answer is (
+  State(wrapped) then (
+    state = unwrap(wrapped)
+    look(state) is (
+      Error(NotYet) then read_from!(at, look, retry!(at, wrap(state)))
+      Error(error) then (
+        put!(at, wrap(state), False)
+        Error(error)
+      )
+      Ok(value) then (
+        put!(at, wrap(state), False)
+        Ok(value)
+      )
+    )
+  )
+  Deserted then Error(Abandoned)
+  StopNow then Error(Stopped)
+  _ then exit!(249)
+)
+
+taken! : Nat => s
+taken!(at) -> take!(at) is (
+  State(state) then unwrap(state)
+  _ then exit!(249)
+)
+
+# Returns what `use!` did and the last state.
+with_shared! : (s, Shared(s) => r) => (r, s)
+with_shared!(state, use!) -> keep!(wrap(state)) is (
+  Kept(at) then (
+    result = use!(Shared(at, []))
+    (result, given_up!(at))
+  )
+  _ then exit!(249)
+)
+
+given_up! : Nat => s
+given_up!(at) -> give_up!(at) is (
+  State(last) then unwrap(last)
+  _ then exit!(249)
+)

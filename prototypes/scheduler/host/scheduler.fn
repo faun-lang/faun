@@ -1,21 +1,25 @@
 # What a scheduler is, and the usual one. Nothing here has an effect, and a task is only its
 # number.
 
-export {Id, Event.*, Action.*, Scheduler, Fifo}
+export {Id, StateId, Event.*, Action.*, Scheduler, Fifo}
 
 Id = Nat
+StateId = Nat
 
 # What happened.
 Event : [
   Started(Id),
   # A task asks: to wait for some nanoseconds, for a turn, for two tasks that it started, or
-  # for a system call.
+  # for a call that may not have to wait.
   Slept(Id, U64),
   Yielded(Id),
   Forked(Id, Id, Id),
   Called(Id),
   # The call would have waited. The task continues once the system says that it is ready.
   Blocked(Id),
+  # A task waits for a shared state to change, or changed one.
+  Watched(Id, StateId),
+  Changed(Id, StateId),
   # A task ended, and whether that stops the one beside it.
   Ended(Id, Bool),
   # What the clock reads, and after a wait also which tasks are ready.
@@ -28,6 +32,8 @@ Action : [
   # Continue a task, with the call it asked for if it did, or tell it to stop.
   Resume(Id),
   Stop(Id),
+  # Continue a task that waits for a change, as nothing is left that could make one.
+  Abandon(Id),
   # Continue a task with what two others returned, and whether the second ended first.
   Join(Id, Id, Id, Bool),
   Look,
@@ -47,6 +53,7 @@ Doing : [
   Goes,
   Sleeps(U64),
   Blocks,
+  Watches(StateId),
   # The two tasks, how many of them still run, and whether the second ended first.
   Joins(Id, Id, Nat, Bool),
 ]
@@ -67,12 +74,15 @@ Fifo : {
   asking: Asking,
   # How many tasks wait for the system.
   blocked: Nat,
+  # The tasks that wait for each shared state to change.
+  watchers: List(List(Id)),
   # How many turns there were since the last wait.
   turns: Nat,
 }.(
   new : Fifo
   new = Fifo({
-    infos: [], ready: [], timers: SortedMap.empty, asking: Nobody, blocked: 0, turns: 0,
+    infos: [], ready: [], timers: SortedMap.empty, asking: Nobody, blocked: 0, watchers: [],
+    turns: 0,
   })
 
   decide : (Fifo, Event) -> (Fifo, Action)
@@ -97,9 +107,10 @@ Fifo : {
     Ended(0, _) then (fifo, Finish)
     Ended(id, stops) then ended(fifo, id, stops)
     Called(id) if fifo.info(id).is_told then (fifo, Stop(id))
-    Called(id) if fifo.turns < most_turns then
-      (Fifo({turns: fifo.turns + 1, *fifo}), Resume(id))
-    Called(id) then next(fifo.with_ready(id))
+    Called(id) then at_once(fifo, id)
+    Watched(id, _) if fifo.info(id).is_told then (fifo, Stop(id))
+    Watched(id, at) then next(watching(fifo, id, at))
+    Changed(id, at) then at_once(changed(fifo, at), id)
     Blocked(id) then
       next(Fifo({blocked: fifo.blocked + 1, *fifo}).with_doing(id, Blocks))
     Time(now) then next(asked(fifo, now))
@@ -139,9 +150,44 @@ next(fifo) -> fifo.ready is (
   [] then fifo.timers.first() is (
     Ok(((time, _), _)) then (fifo, WaitUntil(time))
     Error(_) if fifo.blocked > 0 then (fifo, Wait)
+    Error(_) if fifo.watchers.find(|ids| !ids.is_empty()) is Ok([id, *_]) then
+      (unwatched(fifo, id), Abandon(id))
     # Nothing is left that could continue. If a task still waits, the loop reports it.
     Error(_) then (fifo, Finish)
   )
+)
+
+# Continues a task that need not wait, unless the others have waited for long.
+at_once : (Fifo, Id) -> (Fifo, Action)
+at_once(fifo, id) ->
+  if fifo.turns < most_turns then
+    (Fifo({turns: fifo.turns + 1, *fifo}), if fifo.info(id).is_told then Stop(id) else Resume(id))
+  else next(fifo.with_ready(id))
+
+watching : (Fifo, Id, StateId) -> Fifo
+watching(fifo, id, at) ->
+  if at < fifo.watchers.size() then Fifo({
+    watchers: fifo.watchers.update(at, |ids| ids.append(id)), *fifo
+  }).with_doing(id, Watches(at))
+  else watching(Fifo({watchers: fifo.watchers.append([]), *fifo}), id, at)
+
+unwatched : (Fifo, Id) -> Fifo
+unwatched(fifo, id) -> fifo.info(id).doing is (
+  Watches(at) then Fifo({
+    watchers: fifo.watchers.update(at, |ids| ids.drop_if(|other| other == id)), *fifo
+  }).with_doing(id, Goes)
+  _ then fifo
+)
+
+# Has each task that waits for the state try again.
+changed : (Fifo, StateId) -> Fifo
+changed(fifo, at) -> fifo.watchers.get(at) is (
+  Ok([_, *_]) then (
+    (ids, watchers) = fifo.watchers.replace(at, [])
+    ids.fold(Fifo({watchers, *fifo}), |after, id|
+      after.with_doing(id, Goes).with_ready(id))
+  )
+  _ then fifo
 )
 
 has_waits : Fifo -> Bool
@@ -200,6 +246,8 @@ told(fifo, id) -> (
       Fifo({timers: after.timers.remove((time, id)), *after})
     )
     Blocks then unblocked(fifo.with_info(id, {is_told: True, *info}), id)
+    Watches(_) then
+      unwatched(fifo, id).with_info(id, {is_told: True, doing: Goes, *info}).with_ready(id)
     Joins(one, two, _, _) then
       told(told(fifo.with_info(id, {is_told: True, *info}), one), two)
   )

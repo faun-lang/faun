@@ -4,19 +4,25 @@ import system {
   Step.*, Answer.*, Task, Wrapped, start_task!, resume_task!, wrap, unwrap, clock!, sleep!,
   exit!, Raw.*, Poller.*, poller!,
 }
-import scheduler {Id, Event.*, Action.*, Scheduler}
+import scheduler {Id, StateId, Event.*, Action.*, Scheduler}
 
 export {run_with!}
 
-# A task is away while it runs. One that began is at its first request, and one that is over
-# has what it returned.
-Slot : [Away, Began(Step(Answer)), Paused(Task(Answer)), Calls(Call, Task(Answer)), Over(Wrapped)]
+# A task is away while it runs. One that began is at its first request, one that takes gets
+# the state of the number once it continues, and one that is over has what it returned.
+Slot : [
+  Away, Began(Step(Answer)), Paused(Task(Answer)), Calls(Call, Task(Answer)),
+  Takes(StateId, Task(Answer)), Over(Wrapped),
+]
 
 Call : [ReadCall(U32, Nat), WriteCall(U32, List(U8)), AcceptCall(U32)]
 
 Slots = {
   tasks: List(Slot),
   free: List(Id),
+  # The states that tasks share. Each is away while a task changes it.
+  states: List(Wrapped),
+  spare: List(StateId),
   # Opened once a task waits for a socket.
   queue: [Unopened, Opened(Poller)],
   # By the number of the socket.
@@ -38,7 +44,7 @@ unused = {
 run_with! : (s, {} => a) => a where Scheduler(s)
 run_with!(scheduler, work!) -> (
   step = start_task!({}, |_| Done(False, wrap(work!({}))))
-  slots = {tasks: [Began(step)], free: [], queue: Unopened, sockets: []}
+  slots = {tasks: [Began(step)], free: [], states: [], spare: [], queue: Unopened, sockets: []}
   unwrap(tell!(scheduler, slots, Started(0)))
 )
 
@@ -52,6 +58,7 @@ do! : (s, Slots, Action) => Wrapped where Scheduler(s)
 do!(scheduler, slots, action) -> action is (
   Resume(id) then continue!(scheduler, slots, id, Fine)
   Stop(id) then continue!(scheduler, slots, id, StopNow)
+  Abandon(id) then continue!(scheduler, slots, id, Deserted)
   Join(id, one, two, is_second_first) then (
     (first, left) = result_out!(slots, one)
     (second, left) = result_out!(left, two)
@@ -76,6 +83,11 @@ continue!(scheduler, slots, id, answer) -> (
     Calls(call, task) if answer is Fine then call!(scheduler, slots, id, call, task)
     Calls(call, task) then
       pause!(scheduler, unwatched(slots, call), id, resume_task!(task, answer))
+    Takes(at, task) if answer is Fine then (
+      (state, left) = state_out(slots, at)
+      pause!(scheduler, left, id, resume_task!(task, State(state)))
+    )
+    Takes(_, task) then pause!(scheduler, slots, id, resume_task!(task, answer))
     Began(step) then pause!(scheduler, slots, id, step)
     _ then fail!("the scheduler continued task ${id}, which does not wait")
   )
@@ -99,6 +111,30 @@ pause!(scheduler, slots, id, step) -> step is (
     sockets = slots.sockets.set(number.to_nat(), unused)
     pause!(scheduler, {sockets, *slots}, id, resume_task!(task, Fine))
   )
+  Keep(state, task) then (
+    (at, kept) = slots.spare is (
+      [*spare, at] then (at, {states: slots.states.set(at, state), spare, *slots})
+      [] then (slots.states.size(), {states: slots.states.append(state), *slots})
+    )
+    pause!(scheduler, kept, id, resume_task!(task, Kept(at)))
+  )
+  GiveUp(at, task) then (
+    (state, left) = state_out(slots, at)
+    given = {spare: left.spare.append(at), *left}
+    pause!(scheduler, given, id, resume_task!(task, State(state)))
+  )
+  Take(at, task) then (
+    (state, left) = state_out(slots, at)
+    pause!(scheduler, left, id, resume_task!(task, State(state)))
+  )
+  TakeWhenTold(at, task) then
+    tell!(scheduler, put(slots, id, Takes(at, task)), Called(id))
+  Put(at, state, False, task) then
+    pause!(scheduler, with_state(slots, at, state), id, resume_task!(task, Fine))
+  Put(at, state, True, task) then
+    tell!(scheduler, put(with_state(slots, at, state), id, Paused(task)), Changed(id, at))
+  Retry(at, state, task) then
+    tell!(scheduler, put(with_state(slots, at, state), id, Takes(at, task)), Watched(id, at))
   Both(first, second, task) then (
     (one, more) = added(put(slots, id, Paused(task)), Began(first))
     (two, more) = added(more, Began(second))
@@ -217,6 +253,15 @@ with_id : (List(Id), Waiter) -> List(Id)
 with_id(ids, Nobody) -> ids
 with_id(ids, Waiter(id)) -> ids.append(id)
 
+state_out : (Slots, StateId) -> (Wrapped, Slots)
+state_out(slots, at) -> (
+  (state, states) = slots.states.replace(at, wrap({}))
+  (state, {states, *slots})
+)
+
+with_state : (Slots, StateId, Wrapped) -> Slots
+with_state(slots, at, state) -> {states: slots.states.set(at, state), *slots}
+
 put : (Slots, Id, Slot) -> Slots
 put(slots, id, slot) -> {tasks: slots.tasks.set(id, slot), *slots}
 
@@ -240,7 +285,7 @@ finish!(slots) -> slots.tasks is (
   [Over(result), *_] then result
   _ then (
     left = slots.tasks.with_index().keep_if(|(_, slot)| slot is (
-      Paused(_) | Began(_) | Calls(_, _) then True
+      Paused(_) | Began(_) | Calls(_, _) | Takes(_, _) then True
       _ then False
     )).map(|(id, _)| id)
     fail!("the scheduler left tasks waiting: ${left}")

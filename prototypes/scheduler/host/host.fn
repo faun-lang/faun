@@ -3,6 +3,7 @@ package {}
 import system {Raw.*, clock!, exit!: system_exit!}
 import scheduler {Id, Event.*, Action.*, Scheduler, Fifo}
 import loop {run_with!}
+import shared {with_shared!, Shared}
 import streams {Stream, Listener, connect!: connected!, listen!: listening!}
 import tasks {both!, first!, within!, sleep!, yield!}
 
@@ -10,6 +11,7 @@ export {
   Host, run_with!, both!, first!, within!, sleep!, yield!,
   Scheduler, Fifo, Id, Event.*, Action.*,
   Stream, Listener,
+  with_shared!, Shared,
 }
 
 start! : (Host => []) => []

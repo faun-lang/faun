@@ -3,6 +3,7 @@
 export {
   Step.*, Answer.*, Task, Wrapped, Handle.*, Raw.*, Poller.*,
   sleep_for!, take_turn!, run_both!,
+  keep!, give_up!, take!, take_when_told!, put!, retry!,
   start_task!, resume_task!, wrap, unwrap,
   clock!, sleep!, exit!, socket!, option!, poller!,
 }
@@ -19,6 +20,16 @@ Step(answer) : [
   Accept(U32, Task(answer)),
   Forget(U32, Task(answer)),
   Both(Step(answer), Step(answer), Task(answer)),
+  # Keeps a state that tasks share, and gives it up.
+  Keep(Wrapped, Task(answer)),
+  GiveUp(Nat, Task(answer)),
+  # Takes the state at once, or when the scheduler continues the task.
+  Take(Nat, Task(answer)),
+  TakeWhenTold(Nat, Task(answer)),
+  # Puts it back, changed or not.
+  Put(Nat, Wrapped, Bool, Task(answer)),
+  # Puts it back, and takes it once it has changed.
+  Retry(Nat, Wrapped, Task(answer)),
 ]
 
 Answer : [
@@ -30,6 +41,10 @@ Answer : [
   Joined(Wrapped, Wrapped, Bool),
   # What a system call read, and what it returned.
   Did(List(U8), Nat),
+  Kept(Nat),
+  State(Wrapped),
+  # Nothing is left that could change the state.
+  Deserted,
 ]
 
 # An open socket.
@@ -58,6 +73,24 @@ take_turn!(_) -> NoTask
 
 run_both! : (Step(Answer), Step(Answer)) => Answer where Waits(Both)
 run_both!(_, _) -> NoTask
+
+keep! : Wrapped => Answer where Waits(Keep)
+keep!(_) -> NoTask
+
+give_up! : Nat => Answer where Waits(GiveUp)
+give_up!(_) -> NoTask
+
+take! : Nat => Answer where Waits(Take)
+take!(_) -> NoTask
+
+take_when_told! : Nat => Answer where Waits(TakeWhenTold)
+take_when_told!(_) -> NoTask
+
+put! : (Nat, Wrapped, Bool) => Answer where Waits(Put)
+put!(_, _, _) -> NoTask
+
+retry! : (Nat, Wrapped) => Answer where Waits(Retry)
+retry!(_, _) -> NoTask
 
 Task(answer) : [Task(answer)]
 start_task! : (s, s => Step(answer)) => Step(answer)

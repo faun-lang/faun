@@ -3,7 +3,7 @@
 import faun.host {Scheduler, Fifo, Id, Event.*, Action.*}
 
 # What a pretended task asks for, in order. `Fails` stops the task beside it.
-Ask : [Turn, Nap(U64), Fork(List(Ask), List(Ask)), Fails]
+Ask : [Turn, Nap(U64), Fork(List(Ask), List(Ask)), Watch, Change, Fails]
 
 # Every action of the scheduler until the tasks are done.
 actions : List(Ask) -> List(Action)
@@ -15,7 +15,7 @@ play(scheduler, tasks, now, event, past) -> (
   (next, action) = scheduler.decide(event)
   all = past.append(action)
   action is (
-    Resume(id) | Join(id, _, _, _) then (
+    Resume(id) | Abandon(id) | Join(id, _, _, _) then (
       (asks, left) = asked(tasks, id)
       play(next, left, now, asks, all)
     )
@@ -32,6 +32,8 @@ asked(tasks, id) -> tasks.get(id).ok_or([]) is (
   [Fails, *_] then (Ended(id, True), tasks)
   [Turn, *rest] then (Yielded(id), tasks.insert(id, rest))
   [Nap(time), *rest] then (Slept(id, time), tasks.insert(id, rest))
+  [Watch, *rest] then (Watched(id, 0), tasks.insert(id, rest))
+  [Change, *rest] then (Changed(id, 0), tasks.insert(id, rest))
   [Fork(one, two), *rest] then (
     (first, second) = (tasks.size(), tasks.size() + 1)
     (
@@ -55,5 +57,17 @@ expect actions([Fork([Nap(9)], [Nap(5)])]) == [
 # A failure stops the task beside it, and both tasks that it started, before anything joins.
 expect actions([Fork([Fork([Nap(9)], [Nap(9)])], [Fails])]) == [
   Resume(0), Resume(1), Resume(2), Stop(3), Stop(4), Join(1, 3, 4, False),
+  Join(0, 1, 2, True), Finish,
+]
+
+# A change continues the task that waits for it, after the one that made it.
+expect actions([Fork([Watch], [Change, Turn])]) == [
+  Resume(0), Resume(1), Resume(2), Resume(2), Resume(1), Resume(2), Join(0, 1, 2, False),
+  Finish,
+]
+
+# A task is abandoned once all that is left waits for changes, but not while one sleeps.
+expect actions([Fork([Watch], [Nap(5)])]) == [
+  Resume(0), Resume(1), Resume(2), Look, WaitUntil(5), Resume(2), Abandon(1),
   Join(0, 1, 2, True), Finish,
 ]
