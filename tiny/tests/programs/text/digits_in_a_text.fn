@@ -1,0 +1,31 @@
+# Write numbers with every count of digits, on both sides of each power of ten,
+# alone and inside a text.
+
+shown : Int -> Str
+shown(n) -> "${n} <${n}> ${0 - n}, ${n}${n}."
+
+powers : List(Nat)
+powers = List.range(25).map(|i| List.range(i).fold(1, |n, _| n * 10))
+
+main!(host) -> (
+  powers.each!(|n| (
+    host.println!(shown(n.to_int() - 1))
+    host.println!(shown(n.to_int()))
+  ))
+  [60, 61, 62, 63, 64].each!(|bits| (
+    n = List.range(bits).fold(1, |n, _| n * 2)
+    host.println!(shown(n.to_int() - 1))
+    host.println!(shown(n.to_int()))
+    host.println!(shown(n.to_int() + 1))
+  ))
+  powers.keep_if(|n| n < 18446744073709551616).each!(|n| (
+    word = U64.wrap(n)
+    below = word - 1
+    host.println!("${word} <${word}> ${below}, ${word}${below}.")
+  ))
+  largest = U64.wrap(18446744073709551615)
+  host.println!("${largest} <${largest}>")
+  small = U8.wrap(255)
+  host.println!("${small} <${small}>")
+  host.exit!(0)
+)
