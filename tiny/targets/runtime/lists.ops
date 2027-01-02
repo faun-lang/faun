@@ -250,8 +250,6 @@ fn vacate(list, i, field) {
     return drop(value);
 }
 
-# Leave room for the next few appends when starting a new buffer.
-const APPEND_SPARE = 4;
 const SHORT_GROWTH = 512;
 
 # Make room for more items. A private buffer transfers all its claims together.
@@ -288,7 +286,8 @@ fn move_items(list, more, stride) {
             list = base;
         }
     } else {
-        result = array(n + APPEND_SPARE * (more == 1), stride);
+        # Leave room for the next four appends, or a few pieces of a text.
+        result = array(n * stride + (4 * stride | 32) * (more != 0), 1);
         copy(result + 8, list + 8, bytes);
         if slt(0xffffffff, load(list - 8)) { share_copy(list, result, 0, count); }
         drop(list);
@@ -306,7 +305,7 @@ fn private(list, none, more) {
 
 fn append(list, count, more) {
     if !count && load(list - 8) == -1 {
-        list = array(1 + APPEND_SPARE, more >> 2);
+        list = array(5, more >> 2);
         store(list, 1);
     } else {
         list = move_items(list, 1, more >> 2);
@@ -363,12 +362,34 @@ fn swap(list, i, j, stride) {
     return list;
 }
 
-# A private prefix keeps its claims. Only the copied suffix needs new ones.
+# Most pieces of a text are short. If a short one has no claims on other lists, add it to
+# a private list that has room. Whole words can go up to seven bytes past the end.
 fn concat(a, b, stride) {
+    n = load(a);
+    bytes = load(b) * stride;
+    if bytes - 1 < 16 && load32(a - 8) == 1 && !(load(b - 8) + 1 >> 32) {
+        start = n * stride;
+        if slt(start + 39, load(a - 16)) {
+            to = a + start;
+            word = load(b + 8);
+            if bytes > 8 { store(to + 16, load(b + 16)); }
+            store(to + 8, word);
+            store(a, n + load(b));
+            return a;
+        }
+    }
+    return concat_more(a, b, stride);
+}
+
+# A private prefix keeps its claims. Only the copied suffix needs new ones.
+fn concat_more(a, b, stride) {
     n = load(a);
     m = load(b);
     if !m { return a; }
-    if !n && load32(a - 8) != 1 { return hold(b); }
+    if !n && load32(a - 8) != 1 {
+        drop(a);
+        return hold(b);
+    }
     list = a;
     if load32(a - 8) == 1 && slt((n + m) * stride + 23, load(a - 16)) {
         store(a, n + m);
