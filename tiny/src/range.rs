@@ -174,7 +174,7 @@ pub enum Incoming {
 }
 
 impl Incoming {
-    fn parent(self) -> u32 {
+    const fn parent(self) -> u32 {
         match self {
             Self::None => 0,
             Self::One(i) | Self::Loop(i) | Self::Join(i) => i,
@@ -904,4 +904,32 @@ fn ranges_hold() {
         }
     }
     assert!(known > 100_000);
+}
+
+/// For every forward graph on six blocks, compare the edges on the path
+/// with the intersection of all ways to get there.
+#[test]
+fn shared_edges() {
+    let bit = |from: usize, to: usize| 1u32 << (to * (to - 1) / 2 + from);
+    let mut f = Ssa::default();
+    for graph in 0..1u32 << 15 {
+        f.incoming.clear();
+        f.incoming.resize(6, Incoming::None);
+        let mut common = [None; 6];
+        common[0] = Some(0);
+        for to in 1..6 {
+            for from in 0..to {
+                if let Some(prefix) = common[from]
+                    && graph & bit(from, to) != 0
+                {
+                    f.edge(from, to);
+                    let path = prefix | bit(from, to);
+                    *common[to].get_or_insert(path) &= path;
+                }
+            }
+            assert_eq!(f.unreached(to), common[to].is_none());
+            let edges = f.path(to).fold(0, |mask, (a, b)| mask | bit(a, b));
+            assert_eq!(edges, common[to].unwrap_or(0));
+        }
+    }
 }

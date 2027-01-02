@@ -1062,8 +1062,16 @@ the length of `xs` is unknown.
 A natural `n - 1` stops at zero, which takes a branch. It's a plain subtraction if an
 earlier test rules out a smaller `n`, as in `if n == 0 then xs else drop(n - 1, xs)`. The
 test can also compare the two numbers themselves, as in `if a < b then b - a else a - b`.
-[`covers`](src/range.rs) looks for it in the blocks that lead to the subtraction. No test
-is needed if the bounds of both numbers are far enough apart, as in `64 - n % 64`.
+No test is needed if the bounds of both numbers are far enough apart, as in
+`64 - n % 64`.
+
+The inliner and the pass that bounds numbers both keep the [path](src/range.rs)
+to each block as they follow forward jumps. Where two paths join, the block
+links back to the last block they have in common. This lets the inliner find
+a bounds check even if a branch and a join come between the check and the
+update. The emitter follows the links left by the second pass to see which
+comparisons hold at a subtraction. At a loop it can't rely on the values
+passed to the first step, since a later step can change them.
 
 When every call passes a record made in the same place, the compiler can
 look up the values of its fields there. A field can be constant even if
