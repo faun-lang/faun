@@ -269,9 +269,14 @@ impl Tests {
         let most = operand(f, all, by);
         let natural = f.repr[v.index()].unborrowed() == Repr::NAT;
         if most.small() && (natural || limits(f, all, v, by)) {
-            let strict = matches!(op, Bin::Lt | Bin::Gt) == taken;
-            let end = most.max - i64::from(strict);
-            self.narrow(f, all, block, v, Range::new(0, end));
+            let step = i64::from(matches!(op, Bin::Lt | Bin::Gt) == taken);
+            self.narrow(f, all, block, v, Range::new(0, most.max.max(0) - step));
+            // Inside a loop starting at zero, i < n also tells us n isn't zero.
+            let least = all[v.index()].min;
+            let bound = all[by.index()];
+            if bound.min >= 0 && (0..=most.max).contains(&least) {
+                self.narrow(f, all, block, by, Range::new(least + step, bound.max));
+            }
         }
     }
 
@@ -941,4 +946,15 @@ main!(h) -> h.exit!(U8.wrap(small(h.args!().size())))";
             .unwrap();
         assert_eq!(main.ranges[v.index()], Range::new(0, last), "{check}");
     }
+}
+
+#[test]
+fn a_loop_body_knows_the_length_is_positive() {
+    let text = "main!(h) -> h.exit!(U8.wrap(h.args!().fold(0, |sum, s| sum + s.size())))";
+    let program = crate::verify::build("main.fn", text).unwrap();
+    let f = &program.functions[&0];
+    assert!(f.blocks.iter().any(|b| {
+        matches!(b.test(&f.code), Some((Bin::Lt, _, n, yes, _)) if f.tested.iter().any(|t|
+            t.v == n && t.range.min == 1 && wide(t.blocks.start) == yes.index()))
+    }));
 }
