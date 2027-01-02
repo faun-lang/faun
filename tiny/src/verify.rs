@@ -1251,6 +1251,36 @@ main!(h) -> h.exit!(U8.wrap(read(h.args!().map(|x| Str.from_utf8(x).ok_or(\"\"))
 }
 
 #[test]
+fn copy_a_part_only_for_the_error_that_keeps_it() {
+    let text = "number : Str -> Result(Nat, [Bad(Str)])
+number(text) -> Nat.from_str(text).set_error(Bad(text))
+sum : Str -> Result(Nat, [Bad(Str), Other])
+sum(line) -> line.split(\",\") is (
+  [a, b] then Ok(number(a)? + number(b)?)
+  _ then Error(Other)
+)
+main!(h) -> (
+  line = Str.from_utf8(h.args!().first().ok_or([])).ok_or(\"\")
+  shown = sum(line) is (
+    Ok(n) then \"${n}\"
+    Error(Bad(text)) then text
+    Error(Other) then \"\"
+  )
+  h.println!(shown)
+  h.exit!(0)
+)";
+    let program = build("main.fn", text).unwrap();
+    let all = || program.functions.values().flat_map(code);
+    let uses = |op| {
+        all()
+            .filter(|i| matches!(i, Inst::Host(x, _) if *x == op))
+            .count()
+    };
+    assert!(uses(Host::SplitPrefix) > 0 && uses(Host::Sublist) > 0);
+    assert_eq!(uses(Host::CopyPart), 0);
+}
+
+#[test]
 fn mutual_tail_calls_need_no_release_afterwards() {
     let text = "first : (List(Nat), Nat) -> Nat
 first(xs, 0) -> xs.size()

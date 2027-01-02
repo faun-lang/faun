@@ -1,0 +1,63 @@
+# run: 0, 1, 3, 7, 8, 40
+# An error keeps a part of its input, which a success only reads.
+Problem = [BadCell(Str), BadRow(Str), BadWord(Str, Str), Late(List(Nat))]
+
+cell : Str -> Result(Nat, [BadCell(Str)])
+cell(text) -> Nat.from_str(text).set_error(BadCell(text))
+
+row : Str -> Result(Nat, Problem)
+row(line) -> line.split(",") is (
+  [a, b, c] then Ok(cell(a)? * cell(b)? + cell(c)?)
+  [word, other] if word == other then Ok(1)
+  [word, other] then Error(BadWord(other, word))
+  _ then Error(BadRow(line))
+)
+
+# Every step can keep the same part.
+marks : (List(Nat), Str) -> List(Result(Nat, Str))
+marks([], _) -> []
+marks([x, *xs], word) ->
+  [if x % 3 == 0 then Error(word) else Ok(x + word.size()), *marks(xs, word)]
+
+# A loop after the cut can, too.
+checks : (Nat, Str) -> List(Result(Nat, Str))
+checks(n, line) -> line.split(" ") is (
+  [first, *] then
+    List.range(n).map(|i| if i % 4 == 1 then Error(first) else Ok(i + first.size()))
+  [] then []
+)
+
+# The rest of a list, in an error that another one replaces.
+ordered : (List(Nat), Nat) -> Result(Nat, Problem)
+ordered([], last) -> Ok(last)
+ordered([x, *rest], last) -> if x < last then Error(Late(rest)) else ordered(rest, x)
+
+shown : Problem -> Str
+shown(BadCell(text)) -> "cell ${text}"
+shown(BadRow(text)) -> "row ${text}"
+shown(BadWord(a, b)) -> "words ${a} ${b}"
+shown(Late(xs)) -> "late ${xs.size()} ${xs.sum()}"
+
+total : List(Result(Nat, Str)) -> Str
+total(results) -> results.fold("", |text, result| result is (
+  Ok(n) then "${text}${n},"
+  Error(word) then "${text}${word}."
+))
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  lines = ["12,7,1", "3,x4,5", "8,9", "a,a", "1,2,3,4", "90,12,7é", "${n},2,3"]
+  rows = List.range(n).map(|i| row(lines.get(i % 7).ok_or("")) is (
+    Ok(value) then "${value}"
+    Error(problem) then shown(problem)
+  ))
+  list = List.range(n).map(|i| (i * 5) % (n + 2))
+  end = ordered(list, 0) is (
+    Ok(last) then "in order to ${last}"
+    Error(problem) then shown(problem)
+  )
+  word = "${n} words".split(" ").last().ok_or("")
+  all = rows.join("\n")
+  checked = total(checks(n, "one ${n} two"))
+  "${all}\n${end}\n${total(marks(list, word))}\n${checked}"
+))
