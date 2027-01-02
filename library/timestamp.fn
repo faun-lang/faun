@@ -82,9 +82,9 @@ Timestamp : [Timestamp(Int)].(
 
   # Parses an RFC 3339 date and time, with any offset from UTC.
   #
-  # Accepts `T` and `Z` in either case and up to nine decimals of a second.
-  # Returns `Error(Malformed)` for other text, a date or time that does not
-  # exist, and the leap second `23:59:60`, which has no timestamp of its own.
+  # Accepts a four-digit year, `T` and `Z` in either case and up to nine
+  # decimals of a second. The UTC year may fall outside 0000 through 9999.
+  # Returns `Error(Malformed)` for invalid text, dates, times and leap seconds.
   from_rfc3339 : Str -> Result(Timestamp, [Malformed])
   from_rfc3339(text) -> (
     bytes = text.to_utf8()
@@ -102,8 +102,8 @@ Timestamp : [Timestamp(Int)].(
 
   # Formats the moment in UTC with only the fractional digits needed.
   #
-  # Years 0000 through 9999 follow RFC 3339. Earlier years have a minus
-  # sign and later years use more than four digits.
+  # UTC years outside 0000 through 9999 use a minus sign or extra year digits.
+  # Such text is not RFC 3339; `from_rfc3339` rejects it.
   to_rfc3339 : Timestamp -> Str
   to_rfc3339(at) -> (
     seconds = at.to_unix_nanoseconds() / 1000000000
@@ -278,3 +278,10 @@ fraction(nanoseconds) -> ".".concat(trimmed(padded(Int.of_nat(nanoseconds), 9)))
 
 trimmed : Str -> Str
 trimmed(text) -> if text.ends_with("0") then trimmed(text.drop_suffix("0")) else text
+
+expect Timestamp.from_rfc3339("9999-12-31T23:59:59-00:01").map(Timestamp.to_rfc3339)
+  == Ok("10000-01-01T00:00:59Z")
+expect Timestamp.from_rfc3339("10000-01-01T00:00:59Z") == Error(Malformed)
+expect Timestamp.from_rfc3339("0000-01-01T00:00:00+00:01").map(Timestamp.to_rfc3339)
+  == Ok("-0001-12-31T23:59:00Z")
+expect Timestamp.from_rfc3339("-0001-12-31T23:59:00Z") == Error(Malformed)
