@@ -1,0 +1,9 @@
+# run: 0, 2
+# The type of the second list is only known once its items are, and they hold a tuple.
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  items = List.range(n).map(|i| {at: i, key: (i, "s${i}", i), seen: i})
+  marked = items.map(|item| {seen: 7, *item})
+  keys = marked.map(|{key, *}| {key, last: key}).reverse()
+  "${marked} ${keys}"
+))

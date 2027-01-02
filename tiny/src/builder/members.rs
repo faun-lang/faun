@@ -11,6 +11,17 @@ use std::rc::Rc;
 /// What each value holds, if it's such a record or a list of them.
 pub(super) type Holders = Vec<Option<Rc<Holder>>>;
 
+/// What a record or the items of a list hold, before the list has the type for items side
+/// by side.
+pub(super) fn holder(types: &Types, ty: Ty) -> Option<&Rc<Holder>> {
+    let ty = payload(ty).unwrap_or(ty);
+    types.holder(if (RECORDS..=END_LIST).contains(&ty) {
+        ty - STRIDE
+    } else {
+        ty
+    })
+}
+
 struct Writer<'a> {
     old: &'a Ssa,
     holders: &'a Holders,
@@ -24,15 +35,7 @@ struct Writer<'a> {
 impl Builder {
     /// Find the values that hold tuples, or nothing if there are none.
     pub(super) fn holders(&self, types: &Types) -> Holders {
-        let holder = |repr: &Repr| {
-            let ty = repr.ty();
-            let ty = payload(ty).unwrap_or(ty);
-            types.holder(if (RECORDS..=END_LIST).contains(&ty) {
-                ty - STRIDE
-            } else {
-                ty
-            })
-        };
+        let holder = |repr: &Repr| holder(types, repr.ty());
         if !types.holds() || !self.ssa.repr.iter().any(|r| holder(r).is_some()) {
             return vec![];
         }

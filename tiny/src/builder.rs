@@ -105,7 +105,11 @@ impl Resolution {
         }
         if ty <= LAST {
             let ty = if payload(ty).unwrap_or(ty) >= RECORD {
-                types.packed(t, self != Self::Defer)?
+                let packed = types.packed(t, self != Self::Defer)?;
+                // `pack` still needs to know which tuples the items hold.
+                let list = Some(types.stored(ty));
+                let list = list.filter(|&t| members::holder(types, t).is_some());
+                list.unwrap_or(packed)
             } else {
                 ty
             };
@@ -215,6 +219,9 @@ impl Builder {
                 } else {
                     list
                 };
+            }
+            if members::holder(types, slot.ty()).is_some() {
+                self.rows = slot.ty();
             }
             self.open.pop();
         }
