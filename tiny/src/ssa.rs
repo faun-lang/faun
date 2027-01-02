@@ -998,7 +998,7 @@ routines! {
     IntegerPart(F64, INT, BOOL) -> INT,
     Fresh,
     SetWord(LIST, INDEX, ITEM) -> LIST,
-    FromAscii(BYTES, TEXT) -> TEXT,
+    IsAscii(BYTES) -> BOOL,
     IsUtf8(BYTES) -> BOOL,
     NumberText(INT, BOOL) -> TEXT,
     AppendNumber(TEXT, INT, BOOL) -> TEXT,

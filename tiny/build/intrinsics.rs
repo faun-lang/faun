@@ -249,7 +249,7 @@ const RULES: &[(&str, &str, Option<&str>, &str)] = &[
         f([0xf4,*t],0,_,_) -> f(t,3,128,143);
         f([x,*t],Succ(n),l,h) if r_between(x,l,h) then f(t,n,128,191);
         f(_,_,_,_) -> False"),
-    ("Str", "is_ascii", None, "f(x) -> x.r_all(|y| y.r_byte() < 128)"),
+    ("Str", "is_ascii", Some("IsAscii"), "f(x) -> x.r_all(|y| y.r_byte() < 128)"),
     ("Str", "", Some("IsUtf8"), "f(x) -> r_validate(x,0,128,191)"),
     ("Str", "", Some("DecodeUtf8"), "f(x) if Str.r_is_ascii(x) then Ok(Str(x)); f(x) -> if r_validate(x,0,128,191) then Ok(Str(x)) else Error(NotUtf8)"),
     ("Str", "ascii", Some("FromAscii"), "f(x) if x.r_all(|y| y.r_byte() < 128) then Ok(Str(x)) else Error(NotAscii)"),

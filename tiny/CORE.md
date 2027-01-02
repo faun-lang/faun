@@ -474,7 +474,11 @@ write a list of bytes to standard output or standard error.
 check as reading a line. The compiler recognizes the library clauses for
 `Str.is_utf8` and `Str.from_utf8`, including the bounds on continuation
 bytes. A successful conversion keeps the bytes it checked. The other
-branch gives `Error(NotUtf8)`.
+branch gives `Error(NotUtf8)`. Likewise, `Str.is_ascii` and
+`Str.from_ascii` share a check for the first byte above 127. When
+`ok_or` follows either conversion, the check chooses between the input
+and the fallback. The compiler need not build a result or count a
+reference to the chosen text just to pass it on.
 
 The other fields of `Host`, such as `host.files` and `host.listeners`, have
 their code in the library for [Linux](../library/targets/x86_64-linux) and

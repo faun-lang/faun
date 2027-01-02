@@ -4,7 +4,13 @@ check(bytes, expected) -> (
   valid = Str.is_utf8(bytes)
   decoded = Str.from_utf8(bytes)
   kept = decoded.ok_or("other")
-  valid == expected & decoded.is_ok() == expected & (decoded is (
+  chosen = Str.from_utf8(bytes).ok_or(if bytes.is_empty() then "missing" else "other")
+  ascii = Str.from_ascii(bytes)
+  plain = Str.from_ascii(bytes).ok_or("other")
+  ascii.is_ok() == Str.is_ascii(bytes) & (ascii is (
+    Ok(s) then s.to_utf8() == bytes & plain == s
+    Error(NotAscii) then plain == "other"
+  )) & chosen == kept & valid == expected & decoded.is_ok() == expected & (decoded is (
     Ok(s) then s.to_utf8() == bytes & kept == s
     Error(NotUtf8) then kept == "other"
   ))

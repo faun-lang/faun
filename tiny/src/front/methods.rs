@@ -207,28 +207,27 @@ impl Front<'_, '_> {
         if op == Op::Hex {
             return Some((self.ssa.host(Host::HexText, &[value], TEXT), TEXT));
         }
-        if matches!(op, Op::DecodeUtf8 | Op::IsUtf8) {
-            let test = self.ssa.host(Host::IsUtf8, &[value], BOOL);
-            if op == Op::IsUtf8 {
-                return Some((test, BOOL));
-            }
-            let yes = self.ssa.start();
-            let found = self.succeed((value, TEXT), FAILED)?;
-            let no = self.ssa.start();
-            let error = self.known_error("NotUtf8");
-            return self.join(test, (yes, found), (no, error));
+        let (check, error) = if matches!(op, Op::IsAscii | Op::FromAscii) {
+            (Host::IsAscii, "NotAscii")
+        } else {
+            (Host::IsUtf8, "NotUtf8")
+        };
+        let test = self.ssa.host(check, &[value], BOOL);
+        if matches!(op, Op::IsAscii | Op::IsUtf8) {
+            return Some((test, BOOL));
         }
-        if self.peek_method(ty::RESULT) != Some(Op::OkOr) {
-            let def = self.library_def(crate::standard::lookup(ty::STR, "from_ascii")?)?;
-            return self.invoke_values(def, &[(value, BYTES)]);
+        // A caller supplying a fallback only needs to choose between two texts.
+        if self.peek_method(ty::RESULT) == Some(Op::OkOr) {
+            self.method(ty::RESULT)?;
+            let fallback = self.typed(TEXT, next)?;
+            self.end_args()?;
+            return Some((self.ssa.select(test, value, fallback, TEXT), TEXT));
         }
-        self.method(ty::RESULT)?;
-        let fallback = self.typed(TEXT, next)?;
-        self.end_args()?;
-        Some((
-            self.ssa.host(Host::FromAscii, &[value, fallback], TEXT),
-            TEXT,
-        ))
+        let yes = self.ssa.start();
+        let found = self.succeed((value, TEXT), FAILED)?;
+        let no = self.ssa.start();
+        let error = self.known_error(error);
+        self.join(test, (yes, found), (no, error))
     }
 
     pub(super) fn conversion(&mut self, op: Op, tag: &str, next: u16) -> Option<Value> {
@@ -296,8 +295,9 @@ impl Front<'_, '_> {
     }
 
     fn convert(&mut self, op: Op, tag: &str, (v, t): Value, next: u16) -> Option<Value> {
+        use Op::{DecodeUtf8, FromAscii, Hex, IsAscii, IsUtf8};
         Some(match op {
-            Op::Hex | Op::FromAscii | Op::DecodeUtf8 | Op::IsUtf8 => self.decode(op, v, t, next)?,
+            Hex | IsAscii | FromAscii | DecodeUtf8 | IsUtf8 => self.decode(op, v, t, next)?,
             Op::Wrap => self.wrap((v, t), self.frame.file.scalar(tag)?)?,
             Op::Sqrt | Op::ToNat => {
                 let word = self.frame.file.scalar(tag)?;

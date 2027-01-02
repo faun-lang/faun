@@ -348,10 +348,9 @@ fn arg_side(index, fallback) {
     return number;
 }
 
-fn from_ascii(text, fallback) {
+fn is_ascii(text) {
     end = text + 8 + load(text);
-    if skip_ascii(text + 8, end) < end { text = fallback; }
-    return hold(text);
+    return skip_ascii(text + 8, end) == end;
 }
 
 fn hex_digit(digit) {
