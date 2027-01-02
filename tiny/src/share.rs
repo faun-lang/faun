@@ -4,18 +4,17 @@
 use crate::{
     Emitter,
     check::item,
-    check::{BYTES, EMPTY, END_PACKED, INT, NAT, PACKED, RECORD, ROWS, TEXT, Ty, payload},
+    check::{BYTES, EMPTY, END_PACKED, INT, NAT, RECORD, TEXT, TRY, Ty, payload},
     loans::{Loans, Owner, takes},
     overwrite::Overwrites,
     range::{Range, Results, bound},
     ssa::{Args, Bin, End, FunId, Host, Inst, Repr, Ssa, Val, fits, narrow, wide},
 };
 
-pub(crate) fn managed(t: Ty) -> bool {
-    matches!(
-        payload(t).unwrap_or(t),
-        EMPTY | TEXT | RECORD..=ROWS | PACKED..=END_PACKED
-    )
+pub(crate) const fn managed(t: Ty) -> bool {
+    // A packed list always has the bit of a result, and nothing lies between the two.
+    const END: Ty = END_PACKED - TRY;
+    matches!(t & !TRY, EMPTY | TEXT | RECORD..=END)
 }
 
 pub(crate) fn counts(ssa: &Ssa, v: Val) -> bool {
