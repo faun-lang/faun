@@ -330,6 +330,7 @@ impl Front<'_, '_> {
         self.eat(StrStart)?;
         let mut result = None;
         while self.eat(StrEnd).is_none() {
+            let start = self.ssa.ssa().code.len();
             let part = if let Some(text) = self.take(StrText) {
                 let text = faun_syntax::literal::decode_text(text).ok()?;
                 if direct {
@@ -344,7 +345,7 @@ impl Front<'_, '_> {
                 }
                 part
             };
-            result = Some(result.map_or(part, |v| self.ssa.join_text(v, part)));
+            result = Some(result.map_or(part, |v| self.ssa.join_text(v, part, start)));
         }
         Some(if direct {
             Val::NONE
@@ -576,6 +577,7 @@ impl Front<'_, '_> {
     }
 
     fn expected(&mut self, v: Value, ty: Ty) -> Option<Val> {
+        let v = self.materialize(v);
         let (v, t) = self.like(v, ty)?;
         let t = self.settle(t, ty)?;
         self.types.unify(t, ty)?;
