@@ -731,6 +731,7 @@ impl<'a> Front<'a, '_> {
     /// one takes too long to rebuild for a call that needs a pointer.
     pub(super) fn pack_records(&mut self) {
         self.number_types();
+        self.find_chains();
         self.types.flats.reserve(256);
         for file in &self.files {
             for c in &file.constructors {
@@ -738,7 +739,9 @@ impl<'a> Front<'a, '_> {
                     continue;
                 }
                 // A result in a list has a record that says so.
-                if !matches!(c.ty, TUPLES..=PAIR if c.fields.len() < 2) {
+                if !matches!(c.ty, TUPLES..=PAIR if c.fields.len() < 2)
+                    && self.types.chain(c.ty).is_none()
+                {
                     let tag = (c.slot(0) != 0).then_some(Some(Word::Small));
                     let mut flat = *self.types.entry(c.ty);
                     let fields = c.fields.iter().map(|&t| {

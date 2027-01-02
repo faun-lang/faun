@@ -336,8 +336,7 @@ impl Builder {
             }
             return self.host(Host::Concat, &[list, exit.result], ty);
         };
-        let layout = types.layout(ty);
-        let words = crate::check::item(layout).and_then(|t| types.width(t));
+        let words = types.item_width(ty);
         for (i, front) in source.front.iter().enumerate() {
             let made = match *front {
                 Front::List(first) => {

@@ -6,7 +6,6 @@
 
 use super::{Builder, End, Host, Inst, Ssa, Ty, U64, Val, narrow, wide};
 use crate::{
-    check::item,
     check::{Types, numerals},
     ssa::{Args, Bin, Block, FunId, Repr},
 };
@@ -427,9 +426,7 @@ impl Walk<'_> {
 
     /// The index in a list for `at` in the items after `start`.
     fn word(&mut self, list: Val, start: Val, at: Val) -> Val {
-        let list = self.types.layout(self.builder.ty(list));
-        let item = item(list).and_then(|t| self.types.width(t));
-        let Some(words) = item else {
+        let Some(words) = self.types.item_width(self.builder.ty(list)) else {
             return self.after(start, at);
         };
         if let Some((s, a, word)) = self.words
