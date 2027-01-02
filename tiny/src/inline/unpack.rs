@@ -32,11 +32,16 @@ fn parts(f: Body<'_>, v: Val) -> bool {
     f.repr[v.index()].is_record()
 }
 
-/// How many values a function can return. It can often write a new version of a
-/// record that it takes over the old one, so that needs registers.
-fn limit(f: Body<'_>, results: &[Val]) -> usize {
+/// A function can reuse a whole argument for a result of the same type.
+/// If it takes the fields separately there is no such storage to reuse.
+fn limit(f: Body<'_>, results: &[Val], params: &[Shape]) -> usize {
     let ty = |v: Val| payload(f.repr[v.index()].ty()).unwrap_or_else(|| f.repr[v.index()].ty());
-    let takes = |v: Val| parts(f, v) && f.blocks[0].params().any(|p| ty(p) == ty(v));
+    let takes = |v: Val| {
+        parts(f, v)
+            && f.blocks[0]
+                .params()
+                .any(|p| params[p.index()] == Shape::Whole && ty(p) == ty(v))
+    };
     if results.iter().any(|&v| takes(v)) {
         REGISTER_RESULTS
     } else {
@@ -172,7 +177,7 @@ impl Shapes {
             return None;
         }
         self.reset(f, results.len());
-        self.limit = limit(f, results);
+        self.limit = RESULTS;
         let first = Val::new(f.repr.len());
         if returns {
             self.give(f, results, fixed);
@@ -268,6 +273,11 @@ impl Shapes {
             self.forward(f);
         }
         let changed = takes && self.arguments(f);
+        if self.limit == RESULTS
+            && let Some((_, results)) = results
+        {
+            self.limit = limit(f, results, &self.values);
+        }
         for k in 0..self.passed.len() {
             let (x, i) = self.passed[k];
             if self.values[i] == Shape::Whole {
@@ -945,7 +955,7 @@ impl Shape {
 }
 
 impl Writer {
-    /// Report whether splitting a loop exposed another fresh record.
+    /// Report whether splitting a jump argument exposed another fresh record.
     pub(super) fn unpack(&mut self, from: Source<'_>) -> bool {
         let mut nested = false;
         let (f, shapes) = (from.f, from.shapes);
@@ -1049,8 +1059,7 @@ impl Writer {
                 } else {
                     self.apart(from, args, fields)
                 };
-                nested = to.index() <= self.block().index()
-                    && params.any(|p| shapes.split(p))
+                nested = params.any(|p| shapes.split(p))
                     && self.ssa.args(args).iter().any(|&v| self.made(v).is_some());
                 End::Jump(to, args)
             }

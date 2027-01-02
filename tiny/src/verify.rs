@@ -1406,6 +1406,22 @@ fn makes_records(text: &str) -> bool {
 }
 
 #[test]
+fn pass_returned_fields_through_a_join() {
+    no_record_pointer(
+        r#"State = {a: Nat, b: Nat, c: Nat, d: Nat}
+step : (State, Nat) -> (State, Nat)
+step(s, 0) -> ({a: s.a + 1, *s}, s.a)
+step(s, n) -> step({a: s.a + 2, *s}, n - 1)
+main!(h) -> h.run!(|{args}| (
+  n = args.size()
+  s = {a: n, b: 2, c: 3, d: 4}
+  (t, k) = if n == 1 then step(s, n) else step(s, n + 1)
+  "${t.a + t.b + t.c + t.d + k}"
+))"#,
+    );
+}
+
+#[test]
 fn return_the_fields_of_a_record() {
     let text = "Point = {x: Nat, y: Nat}
 at : (List(Point), Nat) -> Point
@@ -1611,7 +1627,16 @@ main!(h) -> (
   s = walk({items: [1, 2, 3], sum: 4, step: 0, left: 6, right: 7}, h.args!().size())
   h.exit!(U8.wrap(s.sum + s.step + s.left + s.right))
 )";
-    let program = build("main.fn", text).unwrap();
+    no_record_pointer(text);
+
+    // Nine fields cannot come back separately. Keep the arguments the same
+    // size by writing the four new fields without reading them.
+    let wide = text
+        .replace("left: Nat", "a: Nat, b: Nat, c: Nat, d: Nat, left: Nat")
+        .replace("left: 6", "a: 0, b: 0, c: 0, d: 0, left: 6")
+        .replace("*s}", "a: 1, b: 2, c: 3, d: 4, *s}")
+        .replace("s.left +", "s.a + s.b + s.c + s.d + s.left +");
+    let program = build("main.fn", &wide).unwrap();
     let walk = &program.functions[&1];
     program.function(walk).unwrap();
     let records = |b: &crate::ssa::Block| {

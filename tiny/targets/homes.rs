@@ -4,7 +4,7 @@
 use crate::emit::{ARGS, Mask, REGS, RESULT, SPARE};
 use faun_tiny::{
     range::{Range, Tested},
-    ssa::{Block, End, Inst, Repr, Ssa, Val, narrow, wide},
+    ssa::{Args, Block, End, Inst, Repr, Ssa, Val, narrow, wide},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,7 +55,8 @@ struct Home {
     locates: bool,
     /// How often innermost loops read it.
     inner: u8,
-    /// The end of the first of those loops.
+    /// The end of the first such loop. With no inner reads, the end
+    /// of the loop that carries this parameter to a later use.
     reader: u32,
 }
 
@@ -63,6 +64,7 @@ struct Home {
 pub(super) type Need = [u32; 2];
 
 /// How many registers a loop needs.
+#[derive(Default)]
 struct Loop {
     /// Where its code ends.
     end: usize,
@@ -88,6 +90,8 @@ struct Call {
     next: Val,
     /// The registers that it changes.
     changes: Mask,
+    /// Arguments that the callee leaves in place.
+    args: Args,
 }
 
 #[derive(Default)]
@@ -122,6 +126,7 @@ pub(super) struct Homes {
     pub(super) renew_kind: Option<i32>,
     arity: usize,
     calls: Vec<Call>,
+    pub(super) passed: Vec<(Val, Mask)>,
     /// The loops that start above that point, by their last block.
     loops: Vec<Loop>,
 }
@@ -238,7 +243,7 @@ impl Homes {
 
     /// Start at the end of a function. Constants need no register. `changes` gives
     /// the registers that an instruction changes if it's a call.
-    pub(super) fn begin(&mut self, f: &Ssa, changes: impl Fn(&Self, Inst) -> Mask) {
+    pub(super) fn begin(&mut self, f: &Ssa, changes: impl Fn(&mut Self, Inst) -> Mask) {
         self.renew_kind = None;
         self.values.clear();
         self.values.extend(f.repr.iter().map(|&ty| Home {
@@ -255,6 +260,29 @@ impl Homes {
         self.frame = 0;
         self.arity = f.arity();
         self.wide.clear();
+        self.parameters(f);
+        self.calls.clear();
+        self.passed.clear();
+        for (at, &(v, inst)) in f.code.iter().enumerate() {
+            let start = self.passed.len();
+            let mask = changes(self, inst);
+            if mask != 0 {
+                let next = f.code[at..].iter().find(|c| c.0 != Val::NONE);
+                self.calls.push(Call {
+                    at,
+                    next: next.map_or(Val::NONE, |c| c.0),
+                    changes: mask,
+                    args: Args::new(start..self.passed.len()),
+                });
+            }
+            if let Inst::Num(n) = inst {
+                self.constant(v, n);
+            }
+        }
+        self.find_loops(f);
+    }
+
+    fn parameters(&mut self, f: &Ssa) {
         for i in 0..f.arity() {
             let loc = argument(i, f.repr[i].float());
             if let Some(r) = loc.register() {
@@ -263,22 +291,6 @@ impl Homes {
                 self.values[i].loc = loc;
             }
         }
-        self.calls.clear();
-        for (at, &(v, inst)) in f.code.iter().enumerate() {
-            let mask = changes(self, inst);
-            if mask != 0 {
-                let next = f.code[at..].iter().find(|c| c.0 != Val::NONE);
-                self.calls.push(Call {
-                    at,
-                    next: next.map_or(Val::NONE, |c| c.0),
-                    changes: mask,
-                });
-            }
-            if let Inst::Num(n) = inst {
-                self.constant(v, n);
-            }
-        }
-        self.find_loops(f);
     }
 
     /// Find the loops and measure how many registers they need, walking backwards.
@@ -305,14 +317,19 @@ impl Homes {
                 && open.last().is_none_or(|l| l.0 != header)
             {
                 open.push((header, self.loops.len()));
+                // Before visiting the body, the reads seen so far are after
+                // the loop. A read in an inner loop takes priority in meet.
+                for p in f.blocks[header].params() {
+                    let home = &mut self.values[p.index()];
+                    if home.read && home.inner == 0 {
+                        home.reader = block.code.end;
+                    }
+                }
                 self.loops.push(Loop {
                     end: wide(block.code.end),
                     first,
-                    now: [0; 2],
-                    most: [0; 2],
-                    outside: [0; 2],
-                    calls: false,
                     innermost: jumps.peek().is_none_or(|&(last, _)| last <= header),
+                    ..Loop::default()
                 });
             }
             self.measure(f, block, &open);
@@ -641,28 +658,58 @@ impl Homes {
         open & if ty.float() { DOUBLES } else { WORDS }
     }
 
-    fn take(&mut self, v: Val, near: u8) -> Loc {
-        let Home { hint, ty, .. } = self.values[v.index()];
-        let mut open = self.open(v, ty);
+    /// A register available on both sides of each call, when possible.
+    /// Also report which registers to prefer if several are free.
+    fn across_calls(&self, v: Val, mut open: Mask) -> Option<(Mask, Mask)> {
+        let Home {
+            ty, inner, reader, ..
+        } = self.values[v.index()];
         let mut near_only = LOCAL;
         let mut fixed = false;
-        if open == 0 || self.outlives(v, open) || self.yields(v, open) {
-            return self.spill(v);
-        }
+        let mut prefer = 0;
         // Avoid what the calls between the definition and this use change.
         for call in self.calls.iter().rev().take_while(|call| call.next > v) {
             near_only = 0;
-            if open & !call.changes != 0 {
-                open &= !call.changes;
+            // If the callee leaves an argument alone, its register can hold
+            // the value on both sides of the call.
+            let mut safe = !call.changes;
+            for &(x, r) in &self.passed[call.args.range()] {
+                if x == v {
+                    safe |= r;
+                    prefer |= r;
+                }
+            }
+            // A parameter needed beyond the loop needn't be saved and
+            // restored each time round if no inner loop reads it.
+            if inner == 0 && call.at < wide(reader) && !ty.float() && safe & WORDS == 0 {
+                return None;
+            }
+            if open & safe != 0 {
+                open &= safe;
             } else if call.changes.is_power_of_two() {
                 // The last register is also the one an instruction needs,
                 // such as RDX for division. Spill once instead of saving it twice.
                 if fixed {
-                    return self.spill(v);
+                    return None;
                 }
                 fixed = true;
             }
         }
+        if open & prefer != 0 {
+            open &= prefer;
+        }
+        Some((open, near_only))
+    }
+
+    fn take(&mut self, v: Val, near: u8) -> Loc {
+        let Home { hint, ty, .. } = self.values[v.index()];
+        let open = self.open(v, ty);
+        if open == 0 || self.outlives(v, open) || self.yields(v, open) {
+            return self.spill(v);
+        }
+        let Some((open, near_only)) = self.across_calls(v, open) else {
+            return self.spill(v);
+        };
         let r = if open >> near & 1 != 0 {
             near
         } else if open >> hint & 1 != 0 {
@@ -722,4 +769,54 @@ impl Homes {
         }
         self.take(p, 0)
     }
+}
+
+#[test]
+fn keep_an_argument_across_a_call() {
+    let register = REGS[0];
+    let x = Val::new(0);
+    let mut homes = Homes {
+        values: vec![Home {
+            ty: Repr::WORD,
+            ..Home::default()
+        }],
+        free: WORDS,
+        calls: vec![Call {
+            at: 0,
+            next: Val::new(1),
+            changes: 1 << register,
+            args: Args::new(0..1),
+        }],
+        passed: vec![(x, 1 << register)],
+        ..Homes::default()
+    };
+    assert_eq!(homes.read(x, REGS[1]), Loc::Reg(register));
+}
+
+#[test]
+fn a_loop_result_can_stay_in_its_slot_across_a_call() {
+    let home = |at, inner, changes| {
+        let mut homes = Homes {
+            values: vec![Home {
+                ty: Repr::WORD,
+                reader: 4,
+                inner,
+                ..Home::default()
+            }],
+            free: WORDS,
+            calls: vec![Call {
+                at,
+                next: Val::new(1),
+                changes,
+                args: Args::default(),
+            }],
+            ..Homes::default()
+        };
+        homes.read(Val::new(0), REGS[0])
+    };
+    assert!(matches!(home(3, 0, WORDS), Loc::Slot(_)));
+    // An inner read, a call after the loop, or a surviving register.
+    assert!(home(3, 1, WORDS).register().is_some());
+    assert!(home(4, 0, WORDS).register().is_some());
+    assert_eq!(home(3, 0, WORDS ^ (1 << REGS[1])), Loc::Reg(REGS[1]));
 }

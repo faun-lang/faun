@@ -52,9 +52,9 @@ impl Code {
 
     /// The registers that an instruction changes if it's a call, including those
     /// of its arguments.
-    fn across(&self, f: &Ssa, homes: &Homes, inst: Inst) -> Mask {
+    fn across(&self, f: &Ssa, homes: &mut Homes, inst: Inst) -> Mask {
         let (callee, args) = match inst {
-            Inst::Call(to, args) => (Callee(to.index()), f.args(args).len()),
+            Inst::Call(to, args) => (Callee(to.index()), f.args(args)),
             Inst::Host(
                 Host::Floor
                 | Host::RotateRight
@@ -66,19 +66,26 @@ impl Code {
                 | Host::Private,
                 _,
             ) => return 0,
-            Inst::Host(routine, args) => (routine.into(), f.args(args).len()),
+            Inst::Host(routine, args) => (routine.into(), f.args(args)),
             Inst::Binary(op, _, b) => {
                 return Self::fixed(Op::Binary(op), matches!(homes.loc(b), Loc::Num(_)));
             }
             _ => return 0,
         };
-        let registers = self.functions.get(callee.0).and_then(|f| f.2.as_ref());
+        let changed = self.changes(callee);
         let mut arguments = 0;
-        for (i, &usual) in REGS[..ARGS].iter().take(args).enumerate() {
-            let r = registers.map_or(0, |rs| rs[i]);
-            arguments |= 1 << if r == 0 { usual } else { r };
+        for (i, &x) in args.iter().take(ARGS).enumerate() {
+            let r = self
+                .parameter(callee, i, homes.double(x))
+                .register()
+                .unwrap();
+            let register = 1 << r;
+            if changed & register == 0 {
+                homes.passed.push((x, register));
+            }
+            arguments |= register;
         }
-        self.changes(callee) | arguments
+        changed | arguments
     }
 
     /// Write a function. Give up and return false if it turns out to need a frame.
@@ -177,7 +184,10 @@ impl Code {
             self.functions[self.caller].2 = Some(registers);
         } else {
             for (i, (p, &to)) in params().zip(&places).enumerate() {
-                self.queue(to, self.parameter(Callee(self.caller), i, p));
+                self.queue(
+                    to,
+                    self.parameter(Callee(self.caller), i, self.homes.double(p)),
+                );
             }
             self.shuffle();
         }
@@ -302,15 +312,10 @@ impl Code {
         let constant = |c: &(Val, Inst)| {
             matches!(c.1, Inst::Num(_)) && self.homes.loc(c.0).register().is_none()
         };
-        let in_place = |(p, &v)| {
-            let [home, from] = [p, v].map(|v| self.homes.loc(v));
-            home == Loc::None || from == home || from == Loc::None && home.register().is_some()
-        };
         let target = &f.blocks[to.index()];
         if to.index() <= index
             || !block.params.is_empty()
             || !f.code[block.range()].iter().all(constant)
-            || !target.params().zip(values).all(in_place)
             || matches!(target.end, End::Return(_)) && f.forwards(target)
         {
             return false;
@@ -319,12 +324,10 @@ impl Code {
         if arm.is_none() && question(f, to.index()).is_some() {
             return false; // The jump itself has to test the value.
         }
-        self.homes.live = self.needs[to.index()];
+        let used = self.jump_needs(to, arm);
         for (p, &v) in target.params().zip(values) {
-            // A value without a home can still get this one.
-            if let home @ (Loc::Reg(_) | Loc::Double(_)) = self.homes.loc(p)
-                && self.homes.read(v, home.register().unwrap()) != home
-            {
+            let home = self.homes.loc(p);
+            if used(home) && self.homes.read(v, home.register().unwrap_or(0)) != home {
                 return false;
             }
         }
@@ -754,13 +757,22 @@ impl Code {
         (self.labels[dest.index()] != AWAY).then_some(dest)
     }
 
+    /// When a jump passes a known tag, only the chosen arm needs its
+    /// arguments. A call before the jump needn't save the other registers.
+    fn jump_needs(&mut self, to: BlockId, arm: Option<BlockId>) -> impl Fn(Loc) -> bool + use<> {
+        let read = arm.map_or(Mask::MAX, |dest| self.needs[dest.index()]);
+        self.homes.live = self.needs[to.index()] & read;
+        move |home| home != Loc::None && home.register().is_none_or(|r| read >> r & 1 != 0)
+    }
+
     fn edge(&mut self, f: &Ssa, index: usize, to: BlockId, values: &[Val]) {
         let target = &f.blocks[to.index()];
         if to.index() < index {
             return self.repeat(f, index, to.index(), values);
         }
-        let dest = self.arm(f, to, values).unwrap_or(to);
-        self.go_on(dest);
+        let arm = self.arm(f, to, values);
+        let used = self.jump_needs(to, arm);
+        self.go_on(arm.unwrap_or(to));
         let last = f.code[f.blocks[index].range()].last().map(|c| c.0);
         let own = |v| last == Some(v);
         let moves = || target.params().zip(values.iter().copied());
@@ -769,7 +781,7 @@ impl Code {
             .chain(moves().filter(|m| own(m.1)))
         {
             let to = self.homes.loc(p);
-            if to != Loc::None {
+            if used(to) {
                 if own(v) {
                     self.homes.borrow(v, to);
                 }
@@ -1090,4 +1102,25 @@ fn large_arm(f: &Ssa, id: usize) -> Option<(usize, usize)> {
         }
     });
     ok.then_some((start, end))
+}
+
+#[test]
+fn a_call_before_a_jump_saves_only_what_its_arm_reads() {
+    let [left, right, argument] = [REGS[0], REGS[1], REGS[2]];
+    // The join itself needs both outer values. Its parameter gets a
+    // register from the jump, so that register isn't live before it.
+    let mut code = Code {
+        frame: true,
+        needs: vec![1 << left | 1 << right, 1 << left | 1 << argument],
+        ..Code::default()
+    };
+    let join = BlockId::new(0);
+    let used = code.jump_needs(join, Some(BlockId::new(1)));
+    assert!(used(Loc::Reg(argument)));
+    assert!(!used(Loc::Reg(right)));
+    assert!(used(Loc::Slot(-8)));
+    assert_eq!(code.saved(WORDS), 1 << left);
+    let used = code.jump_needs(join, None);
+    assert!(used(Loc::Reg(argument)));
+    assert_eq!(code.saved(WORDS), 1 << left | 1 << right);
 }

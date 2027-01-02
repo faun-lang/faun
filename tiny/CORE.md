@@ -1384,6 +1384,14 @@ zeros and empty lists for the fields, and the caller releases none of them after
 testing the status. If a caller needs the whole result, such as to store it in a
 list, it puts the parts back together on the path where the call succeeded.
 
+When a function returns a record of the same type as an argument,
+it can often overwrite that argument. The compiler therefore favors
+returning the fields only if they fit in registers. When the function
+already takes the fields separately, it has no record to overwrite.
+It can then return up to eight values. At a join, splitting a pair such as
+`(state, next)` can reveal another fresh record in `state`. The compiler
+can pass its fields on through the join too.
+
 The caller reads just the fields the function uses, even if a branch would have
 skipped some. That's only possible for a type with one constructor, since another
 variant may not have the field.
@@ -1926,8 +1934,18 @@ reads the old one any more. In `f(n - 1, b * 3)`, neither needs a move.
 Results use `rax`, `r14`, `xmm0` and `xmm1` in order. The caller saves the
 registers that the callee can change if the path after the call reads them. The emitter notes which registers
 each function writes, and assumes an unknown function writes them all.
-An argument that already is in its register doesn't count, unless the callee uses
-the register again. Each helper has its own list of registers too. The build
+In `f(x) + x` the caller needs `x` after the call. If `f` leaves its
+argument in place, the caller prefers that register for `x`. Other values
+must leave it free or be saved while the call uses it.
+When a jump passes a known tag, it can skip the test at the join. Only
+the arm it takes decides which registers a call before the jump must save.
+
+If a loop passes a number to the code after it, a call in the loop can
+force a save and a restore every time round. When the call leaves no
+register for the number and no innermost loop reads it, the number can
+keep a slot in the frame instead.
+
+Each helper has its own list of registers too. The build
 finds it, along with the helpers that it calls.
 A tail jump shuffles arguments into the registers and slots that the callee
 expects. A jump to another function discards the current frame. A jump to

@@ -684,14 +684,14 @@ impl Code {
     }
 
     /// Zero stands for the usual register at that argument position.
-    pub(super) fn parameter(&self, callee: Callee, i: usize, x: Val) -> Loc {
+    pub(super) fn parameter(&self, callee: Callee, i: usize, double: bool) -> Loc {
         if let Some((_, _, Some(rs))) = self.functions.get(callee.0)
             && i < ARGS
             && rs[i] != 0
         {
             return Loc::from_register(rs[i]);
         }
-        argument(i, callee.routine().is_none() && self.homes.double(x))
+        argument(i, callee.routine().is_none() && double)
     }
 
     /// The registers to save around a call. Moving an argument into place changes
@@ -700,7 +700,7 @@ impl Code {
         let own = callee.0 == self.caller;
         let mut changed = if own { 0 } else { self.changes(callee) };
         for (i, &x) in args.iter().enumerate().take(ARGS) {
-            let to = self.parameter(callee, i, x);
+            let to = self.parameter(callee, i, self.homes.double(x));
             if self.homes.loc(x) != to {
                 changed |= to.register().map_or(0, |r| 1 << r);
             }
@@ -725,7 +725,7 @@ impl Code {
         let first = callee.0 == self.caller && self.functions[self.caller].2.is_none();
         let mut registers = [0; ARGS];
         for (i, &x) in args.iter().enumerate() {
-            let to = self.parameter(callee, i, x);
+            let to = self.parameter(callee, i, self.homes.double(x));
             let from = self.homes.read(x, to.register().unwrap_or(0));
             // An unchanged parameter of a recursive call can stay where it is
             // if no other argument needs that register.
