@@ -1,0 +1,21 @@
+# run: 0, 3
+# Joining a repeated item or a number's text can skip making it, but not if it has a name.
+Box : [Empty, Full(List(Nat), Nat)]
+
+full : Nat -> Box
+full(n) -> Full(List.range(n), n)
+
+show : Box -> Str
+show(Empty) -> "empty"
+show(Full(xs, n)) -> "${xs} ${n}"
+
+main!(host) -> host.run!(|{args}| (
+  n = args.get(1).try_map(Nat.from_utf8).ok_or(0)
+  sevens = List.repeat(7, n)
+  joined = [n].concat(sevens)
+  twice = sevens.concat(sevens)
+  digits = "${n}"
+  text = "n=${digits}"
+  box = show(full(n))
+  "${joined} ${sevens} ${twice} ${text} ${digits} ${box}"
+))

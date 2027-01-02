@@ -580,9 +580,10 @@ impl Builder {
         }
         self.bind(Inst::Host(routine, args), ty)
     }
-    /// The item and count of a list of repeated items, if that was just made. It's gone then.
-    pub(crate) fn repeated(&mut self, list: Val) -> Option<(Val, Val)> {
-        let (v, Inst::Host(Host::RepeatWord, args)) = *self.ssa.code.last()? else {
+    /// The item and count of a list of repeated items, if that was just made after
+    /// `start`. It's gone then. An older one can have a name.
+    pub(crate) fn repeated(&mut self, list: Val, start: usize) -> Option<(Val, Val)> {
+        let (v, Inst::Host(Host::RepeatWord, args)) = *self.ssa.code.get(start..)?.last()? else {
             return None;
         };
         (v == list).then_some(())?;
@@ -593,9 +594,10 @@ impl Builder {
         Some((x, count))
     }
 
-    /// Add to a text. The digits of a number go straight to the end of it.
-    pub(crate) fn join_text(&mut self, text: Val, part: Val) -> Val {
-        let (values, routine) = match self.ssa.code.last() {
+    /// Add to a text. The digits of a number go straight to the end of it,
+    /// if their own text was made after `start`, since an older one can have a name.
+    pub(crate) fn join_text(&mut self, text: Val, part: Val, start: usize) -> Val {
+        let (values, routine) = match self.ssa.code[start..].last() {
             Some(&(v, Inst::Host(Host::NumberText, args))) if v == part => {
                 let &[number, signed] = self.ssa.args(args) else {
                     unreachable!()

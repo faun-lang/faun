@@ -111,9 +111,11 @@ impl Front<'_, '_> {
         def
     }
 
-    pub(super) fn concat(&mut self, a: Value, b: Value) -> Option<Value> {
+    /// Join two lists. The code for the second begins at `start`.
+    pub(super) fn concat(&mut self, a: Value, b: Value, start: usize) -> Option<Value> {
+        let b = self.materialize(b);
         let t = self.types.common(b.1, a.1)?;
-        let v = if let Some((x, count)) = self.ssa.repeated(b.0) {
+        let v = if let Some((x, count)) = self.ssa.repeated(b.0, start) {
             self.repeat_onto((a.0, t), x, count)
         } else {
             self.ssa.host(Host::Concat, &[a.0, b.0], t)

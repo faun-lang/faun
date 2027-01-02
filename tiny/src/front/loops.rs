@@ -364,9 +364,9 @@ impl Front<'_, '_> {
                 self.end_args()?;
                 return Some(list);
             }
+            let start = self.ssa.ssa().code.len();
             let other = self.written(Some(t), next)?;
-            let other = self.materialize(other);
-            let list = self.concat((v, t), other)?;
+            let list = self.concat((v, t), other, start)?;
             self.end_args()?;
             return Some(list);
         }
