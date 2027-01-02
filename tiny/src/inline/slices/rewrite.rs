@@ -2,7 +2,7 @@
 use super::super::{Bodies, Body, Function};
 use super::late::END;
 use super::splits::Split;
-use super::{SIZE, START, cuts, record};
+use super::{SIZE, START, cuts, list, record};
 use crate::ssa::{Args, Bin, Block, End, FunId, Host, Inst, Repr, Ssa, Val, narrow, wide};
 
 /// What a value becomes: a list, where a part of it starts and how long that is. What
@@ -294,7 +294,13 @@ impl<'a> Rewriter<'a> {
                 self.copied(v, part)
             }
             Inst::Field(x, i) if record(self.f.repr[x.index()]).is_some() => {
-                let needs = self.field_needs(x, i);
+                // An unreachable arm can read a number where the only
+                // constructor left in the program stores a slice.
+                let needs = if list(repr) {
+                    self.field_needs(x, i)
+                } else {
+                    0
+                };
                 let (x, i) = (self.name(x), self.field(x, i));
                 let first = self.push(Inst::Field(x, i), repr);
                 let part = self.others(needs, first, |n| Some(Inst::Field(x, i + n)));

@@ -1023,6 +1023,24 @@ fn compare_part_of_a_list_in_place() {
 }
 
 #[test]
+fn only_the_string_variant_needs_a_slice() {
+    let text = r#"Value : [Label(Str), Number(U64), Empty]
+main!(h) -> h.run!(|{args}| (
+  text = "a=b".split_once("=") is (
+    Ok({before: _, after: s}) then s
+    Error(_) then ""
+  )
+  x = if args.size() > 1 then Label(text) else Empty
+  x is (
+    Number(n) then "${n.to_nat()}"
+    Label(_) then "label"
+    Empty then "empty"
+  )
+))"#;
+    assert!(verify("main.fn", text));
+}
+
+#[test]
 fn walk_named_slices_and_both_inputs_of_map2() {
     let text = "main!(h) -> (
   n = h.args!().size()
