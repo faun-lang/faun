@@ -2,7 +2,9 @@
 //!
 //! `xs.flat_map(|x| if f(x) then [x, x] else [])` makes a list for every step, a list
 //! of those, and then copies them all. If each row is a new list of a known length,
-//! the loop counts the words so far instead, and a row's items go after them.
+//! the loop counts the words so far instead, and a row's items go after them. Any other
+//! row is added to the result in its own step, which [`joined`](super::joined) can do
+//! without making the row.
 use super::Body;
 use crate::ssa::{Args, Bin, BlockId, End, Host, Inst, Repr, Ssa, Val};
 
@@ -25,35 +27,51 @@ struct Flat {
     empty: Vec<usize>,
     /// Parameters that get a row from either arm of a branch.
     joins: Vec<Val>,
+    /// The length of the longest row, or 0 if it isn't known.
     most: i64,
 }
 
 pub(super) fn flatten(ssa: &mut Ssa) {
     let mut end = ssa.code.len();
-    let grows = |&(_, op): &(Val, Inst)| matches!(op, Inst::Host(Host::Flatten | Host::Append, _));
+    let mut joins = false;
+    let grows = |&(_, op): &(Val, Inst)| {
+        matches!(
+            op,
+            Inst::Host(Host::Flatten | Host::Append | Host::Concat, _)
+        )
+    };
     while let Some(at) = ssa.code[..end].iter().rposition(grows) {
         let before = ssa.code.len();
-        if matches!(ssa.code[at].1, Inst::Host(Host::Append, _)) {
+        if matches!(ssa.code[at].1, Inst::Host(Host::Concat, _)) {
+            joins = true;
+        } else if matches!(ssa.code[at].1, Inst::Host(Host::Append, _)) {
             grow(ssa, at);
         } else if let Some(flat) = Flat::find(ssa, at) {
             // The ranges are those of the last function.
             ssa.ranges.clear();
-            flat.write(ssa, at);
+            if flat.most == 0 {
+                flat.join(ssa, at);
+            } else {
+                flat.write(ssa, at);
+            }
         }
         end = at + ssa.code.len() - before;
+    }
+    if joins {
+        super::joined::join(ssa);
     }
 }
 
 /// The block with this place in its code.
-fn block(ssa: &Ssa, at: usize) -> Option<usize> {
+pub(super) fn block(ssa: &Ssa, at: usize) -> Option<usize> {
     ssa.blocks.iter().position(|b| b.range().contains(&at))
 }
 
-fn defined(ssa: &Ssa, v: Val) -> Option<usize> {
+pub(super) fn defined(ssa: &Ssa, v: Val) -> Option<usize> {
     ssa.code.iter().position(|c| c.0 == v)
 }
 
-fn empty(ssa: &Ssa, v: Val) -> bool {
+pub(super) fn empty(ssa: &Ssa, v: Val) -> bool {
     let made = defined(ssa, v).map(|at| ssa.code[at].1);
     matches!(made, Some(Inst::Literal(from, to)) if from == to)
 }
@@ -66,8 +84,10 @@ impl Flat {
         }
         let uses = Body::of(ssa).read_counts();
         let (mut flat, last, header) = Self::of_loop(ssa, &uses, at)?;
-        let known = flat.source(ssa, &uses, flat.row, (last, None), header);
-        (known && flat.most > 0).then_some(flat)
+        if !flat.source(ssa, &uses, flat.row, (last, None), header) {
+            flat.most = 0;
+        }
+        Some(flat)
     }
 
     /// The loop that makes the rows, with its last block and its header.
@@ -200,6 +220,34 @@ impl Flat {
         Some(())
     }
 
+    /// Add each row to the end of the result in the loop.
+    fn join(self, ssa: &mut Ssa, at: usize) {
+        let (result, Inst::Host(_, args)) = ssa.code[at] else {
+            unreachable!()
+        };
+        let empty = ssa.args(args)[1];
+        let repr = ssa.repr[result.index()];
+        let (joined, made) = (ssa.code[self.store].0, defined(ssa, self.rows).unwrap());
+        let args = ssa.arguments([self.count, self.row]);
+        ssa.code[self.store].1 = Inst::Host(Host::Concat, args);
+        ssa.operands[self.next] = joined;
+        ssa.repr[joined.index()] = repr;
+        ssa.repr[self.count.index()] = repr;
+        ssa.rename(|v| if v == result { self.count } else { v });
+        ssa.forget(at);
+        // The loop starts with the empty list that `flat_map` joins the rows with.
+        ssa.code[made].1 = ssa.code[defined(ssa, empty).unwrap()].1;
+        ssa.repr[self.rows.index()] = ssa.repr[empty.index()];
+        let (header, place) = ssa.parameter(self.count).unwrap();
+        for i in 0..header {
+            if let End::Jump(to, args) = ssa.blocks[i].end
+                && to.index() == header
+            {
+                ssa.operands[args.range().start + place] = self.rows;
+            }
+        }
+    }
+
     fn write(self, ssa: &mut Ssa, at: usize) {
         let result = ssa.code[at].0;
         let words = match ssa.repr[result.index()] {
@@ -214,9 +262,7 @@ impl Flat {
         for &i in &self.empty {
             ssa.operands[i] = self.count;
         }
-        let unused = ssa.code[self.store].0;
-        ssa.code[self.store].1 = Inst::Num(0);
-        ssa.repr[unused.index()] = Repr::NUMERAL;
+        ssa.forget(self.store);
         self.move_items(ssa, at, words);
         let at = defined(ssa, self.rows).unwrap();
         let Inst::Host(_, args) = ssa.code[at].1 else {
@@ -278,9 +324,7 @@ impl Flat {
     /// The result has as many items as the loop counted.
     fn end(&self, ssa: &mut Ssa, mut at: usize, words: i64) {
         let result = ssa.code[at].0;
-        let rename = |v: Val| if v == result { self.rows } else { v };
-        ssa.operands.iter_mut().for_each(|v| *v = rename(*v));
-        ssa.code.iter_mut().for_each(|c| c.1.rename(rename));
+        ssa.rename(|v| if v == result { self.rows } else { v });
         let mut length = self.count;
         if words > 1 {
             let words = number(ssa, at, words);
@@ -294,14 +338,14 @@ impl Flat {
     }
 }
 
-fn number(ssa: &mut Ssa, at: usize, n: i64) -> Val {
+pub(super) fn number(ssa: &mut Ssa, at: usize, n: i64) -> Val {
     let v = insert(ssa, at, Inst::Num(n));
     ssa.repr[v.index()] = Repr::NUMERAL;
     v
 }
 
 /// Put an instruction that gives a word in front of the one at `at`.
-fn insert(ssa: &mut Ssa, at: usize, inst: Inst) -> Val {
+pub(super) fn insert(ssa: &mut Ssa, at: usize, inst: Inst) -> Val {
     let i = block(ssa, at).unwrap();
     let v = ssa.make_room(i, at);
     ssa.code[at].1 = inst;
