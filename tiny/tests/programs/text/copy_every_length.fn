@@ -1,0 +1,26 @@
+# Copies move 16 bytes at a time, so try each length and each start.
+check : (List(U8), Nat) -> Nat
+check(bytes, n) -> (
+  part = bytes.slice(0, n)
+  joined = part.concat(bytes.drop(n))
+  if joined == bytes & part.size() == n
+  then part.fold(7, |h, b| (h * 31 + b.to_nat()) % 1000003)
+  else 0
+)
+
+# Put a letter of two bytes after `n` others. Without its last byte it isn't text.
+decode : (List(U8), Nat) -> Nat
+decode(text, n) -> (
+  bytes = text.slice(0, n).concat("é".to_utf8())
+  whole = Str.from_utf8(bytes.concat(text.slice(0, n % 20)))
+  broken = Str.from_utf8(bytes.slice(0, n + 1))
+  (if whole.is_ok() then 1 else 0) + (if broken.is_ok() then 10 else 0)
+)
+
+main!(host) -> (
+  text = "The quick brown fox jumps over the lazy dog, and then the dog sleeps until noon."
+  bytes = text.to_utf8()
+  host.println!("${List.range(81).map(|n| check(bytes, n))}")
+  host.println!("${List.range(81).map(|n| decode(bytes, n))}")
+  host.exit!(0)
+)

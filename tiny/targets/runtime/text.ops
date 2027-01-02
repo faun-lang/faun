@@ -481,6 +481,10 @@ fn find_byte(at, end, byte) {
 
 fn skip_ascii(at, end) {
     high = ONES << 7;
+    while at + 16 <= end {
+        if (load(at) | load(at + 8)) & high { break; }
+        at = at + 16;
+    }
     while at < end {
         found = load(at) & high;
         if found {

@@ -139,9 +139,8 @@ fn array(count, stride) {
         if count >> 40 { exit 1; }
         return large_array(count, count * stride + 24);
     }
-    size = count * stride + 24;
+    size = count * stride + 39 & -16;
     if size > SMALL_MAX { return large_array(count, size); }
-    size = size + 15 & -16;
     head = heap + size;
     value = load(head + SLOTS);
     if !value { return fresh_array(count, size); }
@@ -716,23 +715,22 @@ fn copy(to, from, bytes) {
         }
         return 0;
     }
-    while bytes > 32 {
-        store(to, load(from));
-        store(to + 8, load(from + 8));
-        store(to + 16, load(from + 16));
-        store(to + 24, load(from + 24));
-        to = to + 32;
-        from = from + 32;
-        bytes = bytes - 32;
-    }
-    if bytes > 8 {
-        store(to, load(from));
-        if bytes > 16 {
-            store(to + 8, load(from + 8));
-            store(to + bytes - 16, load(from + bytes - 16));
+    if bytes > 16 {
+        while bytes > 32 {
+            copy16(to, from, 0);
+            copy16(to, from, 16);
+            to = to + 32;
+            from = from + 32;
+            bytes = bytes - 32;
         }
+        if bytes > 16 { copy16(to, from, 0); }
+        bytes = bytes - 16;
+        copy16(to + bytes, from + bytes, 0);
+        return 0;
     }
-    store(to + bytes - 8, load(from + bytes - 8));
+    store(to, load(from));
+    bytes = bytes - 8;
+    store(to + bytes, load(from + bytes));
 }
 
 fn fill(to, value, count) {

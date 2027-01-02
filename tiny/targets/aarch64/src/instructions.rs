@@ -142,6 +142,12 @@ impl Code {
         self.unary(0x3100_0400, ZERO, Self::source(a, X0)); // cmn w, 1
         self.bring(a, X0);
     }
+    /// Copy 16 bytes between addresses at the same offset.
+    pub(super) fn copy_double_word(&mut self, to: u8, from: u8, offset: i32) {
+        let offset = (offset.cast_unsigned() / 16) << 10;
+        self.unary(0x3d80_0000 | offset, 0, to); // str q
+        self.unary(0x3dc0_0000 | offset, 0, from); // ldr q
+    }
     pub(super) fn load_word(&mut self, to: u8, list: Loc, index: Loc, offset: i32) {
         let base = Self::source(list, X0);
         if offset == 0 {

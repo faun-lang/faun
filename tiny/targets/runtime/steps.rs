@@ -34,6 +34,8 @@ pub(crate) enum Op {
     /// Load the word at an address plus eight times the second input.
     Item,
     Store(u8),
+    /// Copy 16 bytes to the first address from the second, both with the same offset.
+    Copy,
 }
 
 /// Opcode, result slot, two input slots and an immediate. Slot zero means
