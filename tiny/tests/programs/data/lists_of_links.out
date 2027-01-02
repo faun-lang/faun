@@ -1,0 +1,12 @@
+> no arguments
+Link(1, Link(2, Link(3, Link(4, Link(5, Link(6, Link(7, Link(8, Link(9, End))))))))) Link(9, Link(8, Link(7, Link(6, Link(5, Link(4, Link(3, Link(2, Link(1, End))))))))) Link(2, Link(4, Link(6, Link(8, End)))) Link(2, Link(12, Link(30, Link(56, Link(9, End)))))
+True False False
+More(More(More(More(More(Empty, Green), Blue), Red), Green), Blue) 13 False
+path s1=10 s2=20 s3=30 s4=40
+Row(Link(0, Link(1, Link(2, End))), Row(Link(0, Link(1, End)), Row(Link(0, End), Bottom)))
+[Pick(1, Pick(2, Start)), Pick(2, Start), Pick(1, Start), Start]
+[Link(1, Link(2, Link(3, Link(4, Link(5, Link(6, Link(7, Link(8, Link(9, End))))))))), Link(9, Link(8, Link(7, Link(6, Link(5, Link(4, Link(3, Link(2, Link(1, End))))))))), End, Link(2, Link(4, Link(6, Link(8, End))))] [1, 9, 99, 2]
+[[[Link(2, Link(4, Link(6, Link(8, End))))], []]] False
+Over(Under(Over(Under(Out, In), Over(In, Out)), Under(Over(In, Out), Under(Out, In))), Over(Under(Over(In, Out), Under(Out, In)), Over(Under(Out, In), Over(In, Out)))) Under(Over(Under(Out, In), Over(In, Out)), Under(Over(In, Out), Under(Out, In)))
+up ?
+6 then Link(5, Link(4, Link(3, Link(2, Link(1, End))))) False

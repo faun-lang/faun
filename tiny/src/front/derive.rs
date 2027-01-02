@@ -434,6 +434,11 @@ impl<'a> Front<'a, '_> {
     /// Compare or hash values of a declared type.
     fn derive_record(&mut self, derived: Derived, pairs: Pairs, owner: Ty, t: Ty) -> Option<Value> {
         let template = self.types.template(t);
+        if derived == Derived::Equals
+            && let Some(list) = self.types.chain(t)
+        {
+            return self.derive_list(derived, (pairs.a, list), (pairs.b, list));
+        }
         let all: Vec<_> = self.constructors(template).collect();
         if derived == Derived::Compare {
             self.ordered(t, all.is_empty())?;

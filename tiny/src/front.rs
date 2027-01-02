@@ -4,6 +4,7 @@
 mod boxed;
 mod builders;
 mod cases;
+mod chains;
 mod derive;
 mod host;
 mod inspect;
@@ -581,7 +582,7 @@ impl<'a, 's> Front<'a, 's> {
         let mut tagged = Tagged::default();
         for index in [0, 256] {
             for c in self.files.iter().flat_map(|f| &f.constructors) {
-                if c.index == index && c.variants != 1 && !self.types.plain(c.ty) {
+                if c.index == index && c.variants != 1 && self.types.stored(c.ty) == c.ty {
                     tagged.set(c.ty, index == 0);
                 }
             }

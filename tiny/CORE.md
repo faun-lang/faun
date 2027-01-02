@@ -1498,6 +1498,18 @@ whole between that field and a list. The choice depends only on the declaration,
 the front end makes it before inference ends. `Builder::resolve` finds which words
 hold pointers once the arguments of the type are known.
 
+A linked list such as `Numbers : [End, Link(U32, Numbers)]` can also be a list, with
+the numbers side by side. A long one takes less memory and a loop over it follows no
+pointers. But `Link(x, rest)` copies `rest` if something else still uses it, and a
+cell for each number could share it. So [chains.rs](src/front/chains.rs) reads the
+tokens of the functions in the file that declares the type. Each `Link(x, rest)` must
+be a step of a loop, which is a function that calls itself or a lambda that gets
+`rest` as a parameter, and nothing else there can use `rest`. Only the representation
+changes. `Types::stored` gives the type of the list, and the patterns and
+constructors of `Numbers` read and build it. A file without such a type skips all
+this. Lists of up to about 1,000 items often take longer this way, since a cell
+can reuse the one that a pattern just matched.
+
 A recursive function can build a list of points for another function that sums
 only their `y` coordinates. If the sum needs the points in reverse order,
 the list must stay. [Before inlining](src/inline/columns.rs), every read of a

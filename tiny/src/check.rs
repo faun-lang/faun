@@ -103,6 +103,11 @@ pub(super) const fn item(t: Ty) -> Option<Ty> {
     })
 }
 
+/// What the lists in a list hold, or the type itself if it isn't a list.
+const fn leaf(t: Ty) -> Ty {
+    (t - TEXT) % STRIDE + TEXT
+}
+
 pub(super) const fn list_of(t: Ty) -> Option<Ty> {
     Some(match t {
         EMPTY => ROWS,
@@ -348,6 +353,8 @@ pub(super) struct Types {
     pub(super) nested: Vec<bool>,
     /// How many bits each declared type takes whose values are numbers, or 0.
     pub(super) numbers: Vec<u8>,
+    /// The declared types that are stored as lists, with the type of each list.
+    pub(super) chains: Vec<(Ty, Ty)>,
 }
 impl Types {
     /// How many bits a value takes in a number that holds several, if it can be there.
@@ -370,11 +377,37 @@ impl Types {
         if !(RECORD..=END_LIST).contains(&inner) {
             return t;
         }
-        let leaf = (inner - TEXT) % STRIDE + TEXT;
+        let leaf = leaf(inner);
+        if let Some(list) = self.chain(leaf) {
+            // Deeper lists hold pointers either way.
+            let deep = inner - leaf + list > END_LIST;
+            return if deep {
+                t
+            } else {
+                self.stored(t - leaf + list)
+            };
+        }
         match self.bits(leaf) {
             Some(n) if leaf >= RECORD => t - leaf + minimum(n.into()),
             _ => t,
         }
+    }
+    /// The type of the list that stores values of this type, if one does.
+    pub(super) fn chain(&self, t: Ty) -> Option<Ty> {
+        Some(self.chains.iter().find(|c| c.0 == t)?.1)
+    }
+    /// Store the values of a declared type in a list. That can't work if an item has
+    /// another value of the type in the same way.
+    pub(super) fn add_chain(&mut self, t: Ty, list: Ty) {
+        let mut next = Some(list);
+        while let Some(list) = next {
+            let leaf = leaf(list);
+            if leaf == t {
+                return;
+            }
+            next = self.chain(leaf);
+        }
+        self.chains.push((t, list));
     }
     /// The word for a field that takes this one before some types become numbers.
     pub(super) fn stored_word(&self, word: Word) -> Option<Word> {
@@ -425,6 +458,11 @@ impl Types {
     /// How many words the items of a list have, if it has no pointers to them.
     pub(super) fn width(&self, item: Ty) -> Option<u8> {
         Some(self.flat(item)?.width)
+    }
+    /// The same for a list with type `t`, or a type that is stored as one.
+    pub(super) fn item_width(&mut self, t: Ty) -> Option<u8> {
+        let t = self.layout(t);
+        self.width(item(self.chain(t).unwrap_or(t))?)
     }
     /// The type in a finished function of a list with its items side by side, or
     /// nothing while an argument that can be a pointer has no type.

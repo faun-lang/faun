@@ -1,0 +1,122 @@
+# Each of these types is stored as a list, unless a comment says otherwise.
+Chain : [End, Link(Nat, Chain)].(
+  equals : (Chain, Chain) -> Bool
+  inspect : Chain -> Str
+  hash_into : (Chain, h) -> h where Hasher(h)
+
+  range : (Nat, Nat) -> Chain
+  range(a, b) -> if a >= b then End else Link(a, range(a + 1, b))
+
+  onto : (Chain, Chain) -> Chain
+  onto(End, done) -> done
+  onto(Link(x, rest), done) -> rest.onto(Link(x, done))
+
+  evens : Chain -> Chain
+  evens(End) -> End
+  evens(Link(x, rest)) -> if x % 2 == 0 then Link(x, rest.evens()) else rest.evens()
+
+  pairs : Chain -> Chain
+  pairs(Link(a, Link(b, rest))) -> Link(a * b, rest.pairs())
+  pairs(short) -> short
+)
+
+Color : [Red, Green, Blue].(
+  inspect : Color -> Str
+  equals : (Color, Color) -> Bool
+)
+
+color : Nat -> Color
+color(0) -> Red
+color(1) -> Green
+color(_) -> Blue
+
+# The rest comes first here.
+Stack : [More(Stack, Color), Empty].(
+  inspect : Stack -> Str
+  equals : (Stack, Stack) -> Bool
+
+  paint : Nat -> Stack
+  paint(0) -> Empty
+  paint(n) -> More(paint(n - 1), color(n % 3))
+
+  reds : (Stack, Nat) -> Nat
+  reds(Empty, n) -> n
+  reds(More(rest, Red), n) -> rest.reds(n + 1)
+  reds(More(rest, _), n) -> rest.reds(n)
+)
+
+Path : [Done, Step({x: Nat, label: Str}, Path)]
+
+walk : (Nat, Path) -> Path
+walk(0, path) -> path
+walk(n, path) -> walk(n - 1, Step({x: n * 10, label: "s${n}"}, path))
+
+show : (Path, Str) -> Str
+show(Done, text) -> text
+show(Step({x, label}, rest), text) -> show(rest, "${text} ${label}=${x}")
+
+# A chain of chains.
+Table : [Bottom, Row(Chain, Table)].(
+  inspect : Table -> Str
+
+  rows : Nat -> Table
+  rows(0) -> Bottom
+  rows(n) -> Row(Chain.range(0, n), rows(n - 1))
+)
+
+# This uses `before` more than once, so it has cells.
+Choice : [Start, Pick(Nat, Choice)].(
+  inspect : Choice -> Str
+
+  both : (Choice, Nat) -> List(Choice)
+  both(before, 0) -> [before]
+  both(before, n) -> Pick(n, before).both(n - 1).concat(before.both(n - 1))
+)
+
+# Each of these holds the other.
+Outer : [Out, Over(Inner, Outer)].(
+  inspect : Outer -> Str
+
+  nest : Nat -> Outer
+  nest(0) -> Out
+  nest(n) -> Over(Inner.nest(n - 1), nest(n - 1))
+)
+
+Inner : [In, Under(Outer, Inner)].(
+  inspect : Inner -> Str
+
+  nest : Nat -> Inner
+  nest(0) -> In
+  nest(n) -> Under(Outer.nest(n - 1), nest(n - 1))
+)
+
+split : (Chain, Nat) -> Result((Nat, Chain), [TooShort])
+split(End, _) -> Error(TooShort)
+split(Link(x, rest), 0) -> Ok((x, rest))
+split(Link(_, rest), n) -> split(rest, n - 1)
+
+main!(host) -> (
+  n = host.args!().size()
+  numbers = Chain.range(n, n + 9)
+  back = numbers.onto(End)
+  host.println!("${numbers} ${back} ${numbers.evens()} ${numbers.pairs()}")
+  host.println!("${back.onto(End) == numbers} ${back == numbers} ${End == numbers.evens()}")
+  host.println!("${Stack.paint(5)} ${Stack.paint(40).reds(0)} ${Stack.paint(3) == Stack.paint(4)}")
+  host.println!(show(walk(4, Done), "path"))
+  host.println!("${Table.rows(3)}")
+  host.println!("${Start.both(2)}")
+  lists = [numbers, back, End].append(numbers.evens())
+  host.println!("${lists} ${lists.map(|c| if c is Link(x, _) then x else 99)}")
+  deep = [[[numbers.evens()], []]]
+  host.println!("${deep} ${deep == deep.map(|xs| xs.append([]).drop_while(|x| x == []))}")
+  host.println!("${Outer.nest(4)} ${Inner.nest(3)}")
+  seen = Map.empty.insert(numbers, "up").insert(back, "down")
+  (up, none) = (seen.get(back.onto(End)).ok_or("?"), seen.get(End).ok_or("?"))
+  host.println!("${up} ${none}")
+  found = split(back, 3) is (
+    Ok((x, rest)) then "${x} then ${rest}"
+    Error(TooShort) then "too short"
+  )
+  host.println!("${found} ${split(back, 30).is_ok()}")
+  host.exit!(0)
+)

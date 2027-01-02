@@ -741,12 +741,14 @@ main!(h) -> h.exit!(U8.wrap(seek([1, 2], U64.wrap(h.args!().size() % 2 + 1), 0))
 
 #[test]
 fn fill_a_field_from_the_next_step() {
-    let text = "Chain : [End, Link(Nat, Chain)]
+    let text = "Chain : [End, Stop, Link(Nat, Chain)]
 step : (Chain, Nat) -> Chain
 step(End, _) -> End
+step(Stop, _) -> Stop
 step(Link(x, rest), n) -> CALL
 sum : Chain -> Nat
 sum(End) -> 0
+sum(Stop) -> 1
 sum(Link(x, rest)) -> x + sum(rest)
 main!(h) -> h.exit!(U8.wrap(sum(step(Link(h.args!().size(), Link(2, End)), 3))))";
     let returns = |call: &str| {
@@ -2083,7 +2085,7 @@ main!(h) -> h.exit!(U8.wrap(quoted(List.repeat(34, h.args!().size())).size()))";
 
 #[test]
 fn read_a_pattern_field_after_its_guard() {
-    let text = "Tree : [Leaf, Node(Tree, Nat)]
+    let text = "Tree : [Leaf, Bud, Node(Tree, Nat)]
 find : (Tree, Nat) -> Nat
 find(Node(a, m), n) if n < m then find(a, n)
 find(_, n) -> n

@@ -1044,6 +1044,9 @@ impl<'a> Front<'a, '_> {
     }
 
     pub(super) fn has_tag(&mut self, v: Val, c: &Constructor<'a>) -> Val {
+        if let Some(test) = self.has_link(v, c) {
+            return test;
+        }
         let tag = self.case_of(v, c.ty);
         let index = self.ssa.int(c.index.into());
         self.ssa.binary(Bin::Eq, tag, index, BOOL)
@@ -1613,6 +1616,9 @@ impl<'a> Front<'a, '_> {
         if let Some(&(_, tag)) = known {
             return tag;
         }
+        if let Some(index) = self.link_index(v, t) {
+            return index;
+        }
         if !self.types.plain(t) {
             return self.field_of(v, 0, U32);
         }
@@ -1630,6 +1636,10 @@ impl<'a> Front<'a, '_> {
     pub(super) fn field_of(&mut self, base: Val, i: usize, t: Ty) -> Val {
         let key = (base, narrow(i));
         if let Some(&(_, v)) = self.known[self.frame.known..].iter().find(|k| k.0 == key) {
+            return v;
+        }
+        if let Some(v) = self.link_field(base, i, t) {
+            self.known.push((key, v));
             return v;
         }
         let owner = self.ssa.ssa().repr[base.index()].ty();
@@ -2034,7 +2044,7 @@ impl<'a> Front<'a, '_> {
     }
 
     fn build_fields(&mut self, c: &Constructor<'a>, fields: &[Value], ty: Ty) -> Value {
-        if let Some(v) = self.pack(c, fields) {
+        if let Some(v) = self.pack(c, fields).or_else(|| self.link(c, fields)) {
             return (v, ty);
         }
         if fields.is_empty() {
