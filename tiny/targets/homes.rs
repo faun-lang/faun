@@ -138,23 +138,6 @@ pub(super) const WORDS: Mask = {
     mask
 };
 
-/// The first header, and the last blocks of the loops without a loop in them.
-fn innermost(f: &Ssa) -> (usize, Vec<usize>) {
-    let (mut top, mut end, mut last) = (usize::MAX, 0, vec![]);
-    for (i, block) in f.blocks.iter().enumerate() {
-        if let End::Jump(to, _) = block.end
-            && to.index() <= i
-        {
-            top = top.min(to.index());
-            if to.index() >= end {
-                end = i;
-                last.push(i);
-            }
-        }
-    }
-    (top, last)
-}
-
 /// Where the caller puts an argument.
 pub(super) fn argument(i: usize, double: bool) -> Loc {
     if double && i < ARGS {
@@ -301,19 +284,27 @@ impl Homes {
     /// Find the loops and measure how many registers they need, walking backwards.
     fn find_loops(&mut self, f: &Ssa) {
         self.loops.clear();
-        let (top, innermost) = innermost(f);
-        if innermost.is_empty() {
-            return;
-        }
+        let mut jumps = f
+            .blocks
+            .iter()
+            .enumerate()
+            .rev()
+            .filter_map(|(i, b)| match b.end {
+                End::Jump(to, _) if to.index() <= i => Some((i, to.index())),
+                _ => None,
+            })
+            .peekable();
         // The header of each loop around the block, and its place in `loops`.
         let mut open: Vec<(usize, usize)> = vec![];
-        for (i, block) in f.blocks.iter().enumerate().skip(top).rev() {
-            if let End::Jump(to, _) = block.end
-                && to.index() <= i
-                && let Some(first) = f.blocks[to.index()].params().next()
-                && open.last().is_none_or(|l| l.0 != to.index())
+        for (i, block) in f.blocks.iter().enumerate().rev() {
+            if open.is_empty() && jumps.peek().is_none() {
+                break;
+            }
+            if let Some((_, header)) = jumps.next_if(|&(last, _)| last == i)
+                && let Some(first) = f.blocks[header].params().next()
+                && open.last().is_none_or(|l| l.0 != header)
             {
-                open.push((to.index(), self.loops.len()));
+                open.push((header, self.loops.len()));
                 self.loops.push(Loop {
                     end: wide(block.code.end),
                     first,
@@ -321,7 +312,7 @@ impl Homes {
                     most: [0; 2],
                     outside: [0; 2],
                     calls: false,
-                    innermost: innermost.contains(&i),
+                    innermost: jumps.peek().is_none_or(|&(last, _)| last <= header),
                 });
             }
             self.measure(f, block, &open);
@@ -400,8 +391,11 @@ impl Homes {
     /// It has met the header of a loop.
     fn close(&mut self, start: usize, l: usize, outer: Option<usize>) {
         let Loop { end, most, .. } = self.loops[l];
-        self.loops[l].calls =
-            (self.calls.iter()).any(|c| (start..end).contains(&c.at) && c.changes.count_ones() > 1);
+        let at = self.calls.partition_point(|c| c.at < start);
+        self.loops[l].calls = self.calls[at..]
+            .iter()
+            .take_while(|c| c.at < end)
+            .any(|c| c.changes.count_ones() > 1);
         if let Some(outer) = outer {
             let outer = &mut self.loops[outer];
             for (bank, n) in most.into_iter().enumerate() {
